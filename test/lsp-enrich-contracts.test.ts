@@ -60,7 +60,7 @@ async function fixture(t: TestContext) {
     return { name, line, character };
   });
   const server = join(bin, "server.cjs");
-  const rpc = fileURLToPath(import.meta.resolve("vscode-jsonrpc/node.js"));
+  const rpc = fileURLToPath(import.meta.resolve("vscode-jsonrpc/node"));
   const uri = pathToFileURL(sourcePath).href;
   const outsideUri = pathToFileURL(join(root + "-outside", "source.ts")).href;
   // The server answers call hierarchy only at a declaration's exact name position.
