@@ -72,6 +72,7 @@ Built on Trail-Code 0.28.0. Sections below this one are upstream's.
 
 ### Fixed
 
+- **`blast` module labels no longer cut an emoji in half.** A long concept name with no word break cut at 30 UTF-16 units could end in a lone surrogate; the cut now falls before a character that straddles the limit.
 - A language server that never answers can no longer extend the readiness wait past its configured deadline.
 - **PHP group `use` imports and 2 R extraction checks now match the language rules.** Depth extraction now keeps the group namespace prefix on `use App\Models\{User, Post};` import specifiers (including nested qualified clauses), ignores `UseMethod()` calls without a string-literal `generic` argument when collecting S3 generics, and skips plain `#` comment lines instead of ending a preceding roxygen block.
 - **`callers` quotes the call, not the import, for a name imported under another name.** For a caller whose file imports the definition, as `from pkg.util import helper as h` or `import { helper as h } from "./util"`, the quoted line was the import line, or nothing when the caller was a function that calls `h(...)`. It is now the first line in the caller that uses the name or its alias outside an import, in `trail callers` and `gg-query callers`; the import line is quoted only when no other line uses it.
