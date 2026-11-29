@@ -220,4 +220,19 @@ describe("annotation and attribute references", () => {
       { name: "User", specifier: "App\\Models\\User" },
     ]);
   });
+
+  test("PHP aliases for global classes stay global inside a namespace", () => {
+    const file = "app/Controller.php";
+    const result = extractFile(file, [
+      "<?php",
+      "namespace App\\Http;",
+      "use GlobalRoute as Route;",
+      "#[Route]",
+      "class Controller {}",
+    ].join("\n"), "php");
+    assert.deepEqual(references(result, `${file}#Controller`), [
+      { name: "GlobalRoute", specifier: "GlobalRoute" },
+    ]);
+  });
+
 });
