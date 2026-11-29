@@ -141,6 +141,11 @@ struct RunArgs {
     /// Print each symbol's score and its first 10 misses on stderr.
     #[arg(long)]
     verbose: bool,
+    /// Score a repository from the answers an earlier run in the same --work folder kept, when
+    /// the same tool version, Node and commit gave every one, so a stopped run carries on. A
+    /// version ending -dirty (uncommitted changes) is always asked again.
+    #[arg(long)]
+    resume: bool,
     /// The Node that runs the tool.
     #[arg(long, default_value = "node")]
     node: OsString,
@@ -239,7 +244,7 @@ fn run_command(bench: PathBuf, args: RunArgs) -> Result<String, String> {
         repos,
         work,
         verbose: args.verbose,
-        resume: false,
+        resume: args.resume,
     })
 }
 
