@@ -515,3 +515,29 @@ test("swift: an ambiguous implicit-self widening drops rather than guesses", asy
     "ambiguous bare name resolves to nothing, never a guess",
   );
 });
+
+test("swift: chained and call-result receivers stay unresolved", async () => {
+  const source = `
+class Leaf { func save() {} }
+class Repo {
+  let leaf = Leaf()
+  func makeLeaf() -> Leaf { leaf }
+}
+class Shelf {
+  let repo = Repo()
+  func fromField() { self.repo.leaf.save() }
+  func fromFactory() { self.repo.makeLeaf().save() }
+}
+`;
+  const unknown = extract(source).rawEdges
+    .filter((edge) => edge.relation === "calls" && edge.name === "save")
+    .map(({ viaMember, recvType }) => ({ viaMember, recvType }));
+  assert.deepEqual(unknown, [
+    { viaMember: true, recvType: undefined },
+    { viaMember: true, recvType: undefined },
+  ]);
+
+  const graph = await buildSwift({ "Shelf.swift": source });
+  const calls = callEdges(graph).filter((edge) => edge.from === "fromField" || edge.from === "fromFactory");
+  assert.deepEqual(calls, [{ from: "fromFactory", to: "makeLeaf" }]);
+});
