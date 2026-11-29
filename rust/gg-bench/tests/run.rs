@@ -132,6 +132,10 @@ fn the_tool_runs_in_a_scratch_home_with_an_empty_input() {
     let copy = f.work.join("run").join("patched").join("demo");
     let copy = copy.to_str().unwrap();
     let home = f.work.join("home").join("patched");
+    // --version runs first, in the caller's own environment, not the scratch home.
+    assert_eq!(calls[0]["args"], json!(["--version"]));
+    assert_ne!(calls[0]["home"], json!(home.to_str().unwrap()));
+    let calls = &calls[1..];
     assert_eq!(
         calls[0]["args"],
         json!(["build", copy, "--no-gitignore", "--no-ignore"])
@@ -151,9 +155,7 @@ fn the_tool_runs_in_a_scratch_home_with_an_empty_input() {
         calls[2]["args"],
         json!(["callers", "quiet", copy, "--json"])
     );
-    // --version runs in the caller's own environment, not the scratch home.
-    assert_eq!(calls[3]["args"], json!(["--version"]));
-    assert_ne!(calls[3]["home"], json!(home.to_str().unwrap()));
+    assert_eq!(calls.len(), 3);
     assert!(!Path::new(copy).exists(), "the scored copy is removed");
 }
 
@@ -164,7 +166,7 @@ fn paths_under_a_work_folder_with_dots_read_as_nodes_join_gave_them() {
     let mut options = f.options(false);
     options.work = f.work.join("x").join("..");
     run(&options).unwrap();
-    let calls = calls(&f.tool);
+    let calls = &calls(&f.tool)[1..];
     let copy = f.work.join("run").join("patched").join("demo");
     let home = f.work.join("home").join("patched");
     assert_eq!(calls[0]["args"][1], json!(copy.to_str().unwrap()));
@@ -191,6 +193,79 @@ fn each_builds_answers_are_kept_for_scoring_again() {
             Value::Null,
             "an answer with no JSON is kept as null"
         );
+    }
+}
+
+/// The arguments of each call the fake tool recorded since the last call to this, then forgets them.
+fn take_calls(tool: &Path) -> Vec<Value> {
+    let taken = calls(tool).into_iter().map(|c| c["args"].clone()).collect();
+    fs::remove_file(tool.with_file_name("calls.jsonl")).unwrap();
+    taken
+}
+
+fn builds(calls: &[Value]) -> usize {
+    calls.iter().filter(|args| args[0] == "build").count()
+}
+
+#[test]
+fn a_stopped_run_resumes_from_the_answers_the_same_build_kept() {
+    let f = fixture();
+    let first = run(&f.options(true)).unwrap();
+    assert_eq!(builds(&take_calls(&f.tool)), 2);
+    let again = run(&f.options(true)).unwrap();
+    assert_eq!(
+        take_calls(&f.tool),
+        [json!(["--version"]), json!(["--version"])],
+        "nothing is built or asked again"
+    );
+    assert_eq!(again.split_once('\n').unwrap().1, f.report());
+    assert_eq!(first.split_once('\n').unwrap().1, f.report());
+}
+
+#[test]
+fn answers_kept_by_another_version_or_commit_or_cut_short_are_asked_again() {
+    let f = fixture();
+    run(&f.options(false)).unwrap();
+    let kept = f.work.join("answers").join("patched");
+    let stamp = kept.join("demo.stamp");
+    assert_eq!(
+        fs::read_to_string(&stamp).unwrap(),
+        format!("1.2.3\n{}\n", f.sha)
+    );
+    take_calls(&f.tool);
+    let changes = [
+        Some(format!("9.9.9\n{}\n", f.sha)),
+        Some(format!("1.2.3\n{}\n", "0".repeat(40))),
+        Some(String::new()),
+        None,
+    ];
+    for change in changes {
+        match &change {
+            Some(text) => fs::write(&stamp, text).unwrap(),
+            None => fs::remove_file(&stamp).unwrap(),
+        }
+        run(&f.options(false)).unwrap();
+        assert_eq!(builds(&take_calls(&f.tool)), 1, "{change:?}");
+        run(&f.options(false)).unwrap();
+        assert_eq!(builds(&take_calls(&f.tool)), 0, "{change:?}, then kept");
+    }
+    // An answer set without every truth symbol.
+    fs::write(kept.join("demo.json"), r#"{"run": null}"#).unwrap();
+    run(&f.options(false)).unwrap();
+    assert_eq!(builds(&take_calls(&f.tool)), 1);
+}
+
+#[test]
+fn a_tool_whose_version_is_unknown_is_always_asked_again() {
+    let f = fixture();
+    fs::write(
+        &f.tool,
+        FAKE_TOOL.replace("console.log('fake\\n1.2.3')", ""),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        run(&f.options(false)).unwrap();
+        assert_eq!(builds(&take_calls(&f.tool)), 1);
     }
 }
 
