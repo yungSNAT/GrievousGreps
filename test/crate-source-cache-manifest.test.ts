@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { resolveCrateSource } from "../src/graph/crate-source.js";
+import { readCargoTargets } from "../src/graph/cargo-targets.js";
 
 const version = "1.2.3";
 const origin = "https://example.invalid/alpha";
@@ -62,3 +63,21 @@ for (const { kind, parents, member, source } of fixtures) {
     assert.equal(oversized.path, undefined);
   });
 }
+
+test("Cargo manifests holding a 64-bit integer past 2^53 in their metadata still read, as Cargo reads them", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "gg-crate-bigint-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const crate = join(repo, "alpha");
+  const workspace = `[workspace]\nmembers = ["alpha"]\n[workspace.package]\nversion = "${version}"\n\n[workspace.metadata.release]\nbuild-id = 9223372036854775807\n`;
+  const member = '[package]\nname = "alpha"\nversion.workspace = true\n\n[package.metadata.fuzz]\nseed = 9007199254740993\n';
+  mkdirSync(crate, { recursive: true });
+  writeFileSync(join(repo, "Cargo.toml"), workspace);
+  writeFileSync(join(crate, "Cargo.toml"), member);
+  writeFileSync(join(repo, "Cargo.lock"), `version = 4\n[[package]]\nname = "alpha"\nversion = "${version}"\n`);
+  const found = resolveCrateSource({ crateName: "alpha", repo, cargoHome: join(repo, "cargo-home") }).matches[0];
+  assert.equal(found.status, "found", found.hint);
+  assert.equal(found.path, realpathSync(crate));
+  const errors: string[] = [];
+  readCargoTargets(new Map([[".", workspace], ["alpha", member]]), errors);
+  assert.deepEqual(errors, []);
+});
