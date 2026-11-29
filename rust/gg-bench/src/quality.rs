@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::run::read_json;
+use crate::run::{normal, read_json};
 
 const KINDS: [&str; 12] = [
     "file",
@@ -39,7 +39,8 @@ pub fn find(arg: &str) -> Option<PathBuf> {
     if arg.ends_with(".json") {
         return Some(PathBuf::from(arg)).filter(|p| p.exists());
     }
-    let dir = Path::new(arg).join("graft");
+    // Normalised, as the script's `path.join` gave it: `.` reads `graft/...`, `x/../repo` reads `repo/...`.
+    let dir = normal(&Path::new(arg).join("graft"));
     [
         dir.join(".graph").join("wiring.json"),
         dir.join("wiring.json"),
@@ -57,16 +58,31 @@ fn text(value: Option<&Value>) -> String {
     }
 }
 
-/// Counts in first-seen order, as a JavaScript `Map` keeps them.
-fn bump(counts: &mut Vec<(String, u64)>, key: String) {
+/// Counts in first-seen order, as a JavaScript `Map` keeps them: a missing field and the string
+/// `"undefined"` are different keys.
+fn bump<'a>(counts: &mut Vec<(Option<&'a Value>, u64)>, key: Option<&'a Value>) {
     match counts.iter_mut().find(|(k, _)| *k == key) {
         Some((_, n)) => *n += 1,
         None => counts.push((key, 1)),
     }
 }
 
-fn object(counts: Vec<(String, u64)>) -> Value {
-    Value::Object(counts.into_iter().map(|(k, n)| (k, json!(n))).collect())
+/// The counts as `Object.fromEntries` gives them: a key printed twice keeps its first place and
+/// its last count, and array-index keys ('2') come first in numeric order.
+fn object(counts: Vec<(Option<&Value>, u64)>) -> Value {
+    let mut map = Map::new();
+    for (k, n) in counts {
+        map.insert(text(k), json!(n));
+    }
+    let index = |k: &str| {
+        k.parse::<u32>()
+            .ok()
+            .filter(|i| *i != u32::MAX && i.to_string() == k)
+    };
+    let (mut first, rest): (Vec<_>, Vec<_>) =
+        map.into_iter().partition(|(k, _)| index(k).is_some());
+    first.sort_by_key(|(k, _)| index(k));
+    Value::Object(first.into_iter().chain(rest).collect())
 }
 
 /// A whole percentage, or null when there is nothing to divide by.
@@ -83,10 +99,16 @@ fn percent(part: usize, whole: usize) -> Value {
 fn empty_name(name: Option<&Value>) -> bool {
     match name {
         None | Some(Value::Null | Value::Bool(false)) => true,
-        Some(Value::String(s)) => s.trim().is_empty(),
+        Some(Value::String(s)) => s.trim_matches(js_space).is_empty(),
         Some(Value::Number(n)) => n.as_f64() == Some(0.0),
         Some(_) => false,
     }
+}
+
+/// What JavaScript's `trim` strips (WhiteSpace and LineTerminator): Unicode's White_Space, which
+/// Rust's `trim` uses, without U+0085 and with U+FEFF.
+fn js_space(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
 }
 
 /// A `Lx-Ly` span's problem, if it has one.
@@ -214,24 +236,22 @@ fn orphans(symbols: &[&Value], edges: &[Value], ids: &HashSet<String>) -> usize 
 /// The report for the graph at `path`.
 pub fn report(path: &Path) -> Result<Value, String> {
     let graph: Value = read_json(path)?;
-    let list = |name: &str| graph[name].as_array().cloned().unwrap_or_default();
+    let list = |name: &str| graph[name].as_array().map_or(&[][..], Vec::as_slice);
     let (nodes, edges) = (list("nodes"), list("edges"));
     let ids: HashSet<String> = nodes.iter().map(|n| key(n.get("id"))).collect();
+    let unknown = json!("?");
     let (mut by_kind, mut by_origin, mut by_rel, mut by_conf) = (vec![], vec![], vec![], vec![]);
-    for n in &nodes {
-        bump(&mut by_kind, text(n.get("kind")));
+    for n in nodes {
+        bump(&mut by_kind, n.get("kind"));
         let origin = n.get("origin").filter(|o| !o.is_null());
-        bump(
-            &mut by_origin,
-            origin.map_or_else(|| "?".to_owned(), |o| text(Some(o))),
-        );
+        bump(&mut by_origin, Some(origin.unwrap_or(&unknown)));
     }
-    for e in &edges {
-        bump(&mut by_rel, text(e.get("relation")));
-        bump(&mut by_conf, text(e.get("confidence")));
+    for e in edges {
+        bump(&mut by_rel, e.get("relation"));
+        bump(&mut by_conf, e.get("confidence"));
     }
     by_kind.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-    let f = findings(&nodes, &edges, &ids);
+    let f = findings(nodes, edges, &ids);
     let calls: Vec<&Value> = edges.iter().filter(|e| e["relation"] == "calls").collect();
     let resolved = calls
         .iter()
