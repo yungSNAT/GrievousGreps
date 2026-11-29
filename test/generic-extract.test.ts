@@ -694,6 +694,49 @@ test("a Gleam qualified call resolves through the import, never by bare name", a
   }
 });
 
+test("a renamed Gleam import resolves calls and values unless a local shadows it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "graft-gleam-alias-"));
+  try {
+    mkdirSync(join(dir, "src", "app"), { recursive: true });
+    writeFileSync(
+      join(dir, "src", "app", "thing.gleam"),
+      `pub fn helper(n: Int) { n }
+pub fn other(n: Int) { n }
+`,
+    );
+    writeFileSync(
+      join(dir, "src", "app.gleam"),
+      `import app/thing.{helper as convert, other} as t
+
+pub fn qualified(n) { t.helper(n) }
+pub fn unrenamed(n) { other(n) }
+pub fn direct(n) { convert(n) }
+pub fn piped(n) { n |> convert }
+pub fn callbacks() { [convert] }
+pub fn shadow(convert, n) {
+  let value = convert(n)
+  #(value, [convert])
+}
+`,
+    );
+    const built = await buildGraph(dir, { reuse: false });
+    const graph = readGraph(wiringPath(built.contextDir));
+    assert.ok(graph);
+    const edges = graph.edges
+      .filter(({ relation }) => relation === "calls" || relation === "references")
+      .map(({ source, relation, target }) => [source, relation, target]);
+    assert.deepEqual(edges.sort(), [
+      ["src/app.gleam#callbacks", "references", "src/app/thing.gleam#helper"],
+      ["src/app.gleam#direct", "calls", "src/app/thing.gleam#helper"],
+      ["src/app.gleam#piped", "calls", "src/app/thing.gleam#helper"],
+      ["src/app.gleam#qualified", "calls", "src/app/thing.gleam#helper"],
+      ["src/app.gleam#unrenamed", "calls", "src/app/thing.gleam#other"],
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a Gleam call with no import to back it is dropped, not guessed", async () => {
   const dir = mkdtempSync(join(tmpdir(), "graft-gleam-drop-"));
   try {
