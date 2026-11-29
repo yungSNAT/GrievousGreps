@@ -258,7 +258,7 @@ pub fn report(path: &Path) -> Result<Value, String> {
         .filter(|e| ids.contains(&key(e.get("target"))))
         .count();
     let symbols: Vec<&Value> = nodes.iter().filter(|n| n["kind"] != "file").collect();
-    let orphans = orphans(&symbols, &edges, &ids);
+    let orphans = orphans(&symbols, edges, &ids);
     Ok(json!({
         "graph": path.display().to_string(),
         "nodes": nodes.len(),
