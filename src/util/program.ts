@@ -167,7 +167,7 @@ function rules(opts: FindOptions) {
   for (const dir of work) {
     const root = id(p.parse(real(dir) ?? p.resolve(dir)).root);
     // As written and by real path: on POSIX `lk/../wk` is beside the folder lk points to.
-    for (const at of new Set([p.resolve(dir), real(dir) ?? p.resolve(dir)])) {
+    for (const at of new Set([p.resolve(dir), p.resolve(real(dir) ?? dir)])) {
       const key = id(at);
       if (key === null) {
         unknown = true;
