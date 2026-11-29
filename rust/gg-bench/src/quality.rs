@@ -230,7 +230,7 @@ pub fn report(path: &Path) -> Result<Value, String> {
         bump(&mut by_rel, text(e.get("relation")));
         bump(&mut by_conf, text(e.get("confidence")));
     }
-    by_kind.sort_by(|a, b| b.1.cmp(&a.1));
+    by_kind.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
     let f = findings(&nodes, &edges, &ids);
     let calls: Vec<&Value> = edges.iter().filter(|e| e["relation"] == "calls").collect();
     let resolved = calls
