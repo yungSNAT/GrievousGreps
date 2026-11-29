@@ -233,21 +233,26 @@ fn orphans(symbols: &[&Value], edges: &[Value], ids: &HashSet<String>) -> usize 
         .count()
 }
 
-/// The report for the graph at `path`.
-pub fn report(path: &Path) -> Result<Value, String> {
-    let graph: Value = read_json(path)?;
+/// The graph's nodes and edges. A missing or null list is empty, as in the script; a null graph,
+/// any other non-list or an element that is not an object made the script throw, so it must not
+/// pass as an empty graph.
+fn lists<'a>(graph: &'a Value, path: &Path) -> Result<(&'a [Value], &'a [Value]), String> {
     let not_a_graph = |why: &str| format!("{} is not a graph: {why}", path.display());
     if graph.is_null() {
         return Err(not_a_graph("it holds null"));
     }
-    // A missing or null list is empty, as in the script; any other non-list, or an element that
-    // is not an object, made the script throw, so it must not pass as an empty graph.
     let list = |name: &str| match &graph[name] {
         Value::Null => Ok(&[][..]),
         Value::Array(items) if items.iter().all(Value::is_object) => Ok(items.as_slice()),
         _ => Err(not_a_graph(&format!("{name} is not a list of objects"))),
     };
-    let (nodes, edges) = (list("nodes")?, list("edges")?);
+    Ok((list("nodes")?, list("edges")?))
+}
+
+/// The report for the graph at `path`.
+pub fn report(path: &Path) -> Result<Value, String> {
+    let graph: Value = read_json(path)?;
+    let (nodes, edges) = lists(&graph, path)?;
     let ids: HashSet<String> = nodes.iter().map(|n| key(n.get("id"))).collect();
     let unknown = json!("?");
     let (mut by_kind, mut by_origin, mut by_rel, mut by_conf) = (vec![], vec![], vec![], vec![]);
