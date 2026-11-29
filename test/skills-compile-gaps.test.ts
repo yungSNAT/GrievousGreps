@@ -63,15 +63,16 @@ before(() => { dir = tmpRepo("compile-gaps"); });
 after(() => { rmSync(dir, { recursive: true, force: true }); });
 
 describe("helper scripts run from a scratch folder", () => {
-  test("a helper that ran is copied in, and two steps running it share one copy", () => {
+  test("direct and shell invocations share one copy of a helper", () => {
     const p = script(dir, "one", "bump.sh", "#!/bin/sh\necho bumping the version\n");
-    const c = ok(compileRun(sheet(ship([bash(p), bash(p, " --again")]), [p]), OPTS));
+    const c = ok(compileRun(sheet(ship([call(p, { kind: "step" }), bash(p), bash(p, " --again")]), [p]), OPTS));
     assert.equal(c.helpers.length, 1);
     assert.equal(c.helpers[0]!.file, "bump.sh");
     assert.equal(c.helpers[0]!.from, p);
     assert.match(c.helpers[0]!.content, /echo bumping the version/);
     const cmds = c.steps.map((s) => s.cmd);
     const copy = `$HOME/.trail/skills/${c.name}/scripts/bump.sh`;
+    assert.ok(cmds.includes(copy), cmds.join("\n"));
     assert.ok(cmds.some((s) => s.includes(`bash ${copy}`) && !s.includes("--again")), cmds.join("\n"));
     assert.ok(cmds.some((s) => s.includes(`bash ${copy} --again`)), cmds.join("\n"));
     // The scratch path itself and the placeholder for the skill folder are gone.
@@ -171,6 +172,12 @@ describe("refusals", () => {
     assert.match(r.detail, /npm run release-all/);
   });
 
+  test("a truncated legacy call with sensitive text has a generic refusal", () => {
+    const cmd = "npm run build -- --source=https://fixture:fake@example.test";
+    const s = sheet(ship([call(cmd, { kind: "step", truncated: true })]));
+    assert.deepEqual(compileRun(s, OPTS), { ok: false, reason: "truncated", detail: "a command" });
+  });
+
   test("an unexpected error is reported as a bug, not thrown", () => {
     const boom = compileRun(sheet(ship([])), { ...OPTS, taken: () => { throw new Error("store unreadable"); } });
     assert.deepEqual(boom, { ok: false, reason: "never-save", detail: "bug: store unreadable" });
@@ -183,4 +190,12 @@ describe("refusals", () => {
     assert.equal(c.name, "ship-widget");
     assert.equal(c.source.commands, 3);
   });
+});
+
+test("a recovered failure does not put a scratch path in the skill advice", () => {
+  const failed = call("npm run build", { failed: true, errorLine: "missing input /tmp/scratchpad/config.json" });
+  const c = ok(compileRun(sheet(ship([failed, call("npm run build:clean")])), OPTS));
+  assert.equal(c.leftOut.failed, 1);
+  assert.ok(c.steps.some((s) => s.cmd === "npm run build:clean"));
+  assert.deepEqual(c.ifFails, []);
 });
