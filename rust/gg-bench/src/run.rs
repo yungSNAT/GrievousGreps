@@ -374,15 +374,20 @@ fn kept(
         .then_some(answers)
 }
 
-/// Keeps the answers for `gg-bench score` and a resumed run. The stamp is removed first and
-/// written last, so a file a stop cut short, or one another build is rewriting, is never reused.
-fn keep(file: &Path, stamp: &str, answers: serde_json::Map<String, Value>) -> Result<(), String> {
+/// Keeps the answers for `gg-bench score` and, when it has a stamp, a resumed run. The stamp is
+/// removed first and written last, so a file a stop cut short, or one another build is rewriting,
+/// is never reused.
+fn keep(
+    file: &Path,
+    stamp: Option<&str>,
+    answers: serde_json::Map<String, Value>,
+) -> Result<(), String> {
     let stamp_file = file.with_extension("stamp");
     match fs::remove_file(&stamp_file) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => fs::write(file, format!("{:#}\n", Value::Object(answers))),
     }
-    .and_then(|()| fs::write(&stamp_file, stamp))
+    .and_then(|()| stamp.map_or(Ok(()), |stamp| fs::write(&stamp_file, stamp)))
     .map_err(|e| format!("cannot write {}: {e}", file.display()))
 }
 
@@ -400,7 +405,6 @@ fn score_repo(
     let file = dir.join(format!("{}.json", repo.name));
     let stamp = format!("{version}\n{}\n", repo.sha);
     let (mut scores, mut unreadable) = (Vec::new(), 0);
-    let mut build = None;
     if let Some(answers) = kept(&file, &stamp, &truth) {
         eprintln!(
             "benchmark: {label} {}: scoring the answers kept in {}",
@@ -425,8 +429,9 @@ fn score_repo(
             scores.push(score);
             answers.insert(symbol.clone(), answer.unwrap_or(Value::Null));
         }
-        keep(&file, &stamp, answers)?;
-        build = Some(started);
+        // No stamp for a set with no readable answer, so the next run asks again.
+        let readable = unreadable < scores.len();
+        keep(&file, readable.then_some(stamp.as_str()), answers)?;
     }
     // A broken tool must not pass as a recall of 0.00.
     if unreadable == scores.len() {
@@ -435,9 +440,8 @@ fn score_repo(
             repo.name
         ));
     }
-    if let Some(build) = build {
-        remove(&build.copy)?;
-    }
+    // The copy Build::start made, or one a run stopped before removing.
+    remove(&under(&opts.work, &["run", label, &repo.name]))?;
     Ok(summarise(&scores))
 }
 
