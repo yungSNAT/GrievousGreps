@@ -405,13 +405,35 @@ class Renderer {
         $formatter->prefix();
         $formatter?->suffix();
         self::trimOutput();
+        \App\Text\Formatter::normalise();
+        ($callback())->prepare();
+        ($callback)::reset();
         $callback();
         return \App\text\escape("hello");
     }
 }
 `, "php");
-  assert.deepEqual(callsFrom(result, `${file}#Renderer.render`).map((e) => [e.name, e.viaMember]), [
-    ["prefix", true], ["suffix", true], ["trimOutput", true], ["escape", false],
+  assert.deepEqual(callsFrom(result, `${file}#Renderer.render`).map((e) => [e.name, e.viaMember, e.recvType]), [
+    ["prefix", true, "Formatter"], ["suffix", true, "Formatter"], ["trimOutput", true, "Renderer"],
+    ["normalise", true, "Formatter"], ["prepare", true, undefined], ["reset", true, undefined],
+    ["escape", false, undefined],
+  ]);
+});
+
+test("Go types one-hop method receivers and leaves other expressions untyped", () => {
+  const file = "worker.go";
+  const result = extractFile(file, `package worker
+type Client struct{}
+type Pool struct { client Client }
+type Service struct { client Client; pool Pool }
+func (s *Service) Run() {
+  s.client.Flush()
+  s.pool.client.Reset()
+  (&s.client).Restart()
+}
+`, "go");
+  assert.deepEqual(callsFrom(result, `${file}#Service.Run`).map((e) => [e.name, e.viaMember, e.recvType]), [
+    ["Flush", true, "Client"], ["Reset", true, undefined], ["Restart", true, undefined],
   ]);
 });
 
