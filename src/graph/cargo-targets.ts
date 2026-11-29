@@ -6,6 +6,9 @@ type Table = Record<string, unknown>;
 export const isTable = (v: unknown): v is Table => typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof Date);
 const optionalString = (v: unknown) => v === undefined || typeof v === "string";
 
+/** TOML integers as Cargo reads them: 64-bit, so one past 2^53 (a seed or id in `[package.metadata]`) is a BigInt, not an error. */
+export const TOML_OPTIONS = { integersAsBigInt: "asNeeded" } as const;
+
 /** The kinds of target Cargo can find by itself, and the folder it finds each in. */
 const KINDS = [["test", "tests"], ["example", "examples"], ["bench", "benches"]] as const;
 
@@ -51,7 +54,7 @@ export function readCargoTargets(manifests: ReadonlyMap<string, string | null>, 
       continue;
     }
     try {
-      docs.set(dir, parse(text));
+      docs.set(dir, parse(text, TOML_OPTIONS));
     } catch (err) {
       unsure(dir, `not TOML (${err instanceof Error ? err.message.split("\n")[0] : String(err)})`);
     }
