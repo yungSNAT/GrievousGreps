@@ -1,0 +1,16 @@
+{
+  "transcripts": 2,
+  "graft_turns": 6,
+  "reported": 5,
+  "silent": 1,
+  "reported_pct": 83.3,
+  "stated_call_count": 4,
+  "median_saved_per_turn": 1100,
+  "fidelity": {
+    "exact": 3,
+    "over": 1,
+    "under": 1
+  },
+  "implausible_turns": 1,
+  "implausible_max": 2500000
+}
