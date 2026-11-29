@@ -184,6 +184,64 @@ describe("LspClient with a fake language server", () => {
   });
 });
 
+function clientWithProbe(reply: () => Promise<unknown>): LspClient {
+  return Object.assign(Object.create(LspClient.prototype), {
+    ready: true,
+    callTimeoutMs: 250,
+    canWrite: () => true,
+    didOpen: () => {},
+    conn: { sendRequest: reply },
+  });
+}
+
+test("waitUntilReady respects its budget across polling and requests", async (t) => {
+  const cases = [
+    { name: "empty reply", reply: () => Promise.resolve([]) },
+    { name: "no reply", reply: () => new Promise(() => {}) },
+  ];
+  for (const { name, reply } of cases) {
+    await t.test(name, async ({ mock }) => {
+      let now = 0;
+      mock.method(performance, "now", () => now);
+      mock.timers.enable({ apis: ["setTimeout"] });
+      const client = clientWithProbe(reply);
+      let ready: boolean | undefined;
+      void client.waitUntilReady(join(dir, "budget.js"), { line: 0, character: 0 }, 40).then((result) => { ready = result; });
+
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      now = 40;
+      mock.timers.tick(40);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.equal(ready, false);
+    });
+  }
+});
+
+test("waitUntilReady checks when a ready reply arrives before the timer callback", async (t) => {
+  for (const [elapsed, expected] of [[39, true], [40, false]] as const) {
+    await t.test(`reply at ${elapsed} ms`, async ({ mock }) => {
+      let now = 0;
+      mock.method(performance, "now", () => now);
+      const client = clientWithProbe(async () => {
+        now = elapsed;
+        return [{}];
+      });
+      assert.equal(await client.waitUntilReady(join(dir, "budget.js"), { line: 0, character: 0 }, 40), expected);
+    });
+  }
+});
+
+test("waitUntilReady rounds fractional request budgets up", async ({ mock }) => {
+  let reads = 0;
+  mock.method(performance, "now", () => reads++ === 0 ? 0 : 0.5);
+  const timer = mock.method(globalThis, "setTimeout");
+  const client = clientWithProbe(async () => [{}]);
+
+  assert.equal(await client.waitUntilReady(join(dir, "budget.js"), { line: 0, character: 0 }, 40), true);
+  assert.equal(timer.mock.calls[0]?.arguments[1], 40);
+});
+
 test("a server that doesn't exist: initialize returns false and queries return nothing", async () => {
   const client = new LspClient(join(dir, "no-such-language-server"), ["--stdio"], dir, "javascript", 300);
   try {
