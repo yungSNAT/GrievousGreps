@@ -89,6 +89,11 @@ describe("shortLabel", () => {
     );
   });
 
+  test("never cuts an emoji or other astral character in half", () => {
+    // 29 UTF-16 units, then 🚀 (2 units), with no space or clause break to cut at.
+    assert.equal(shortLabel("DeploymentOrchestrationEngine🚀Launcher"), "DeploymentOrchestrationEngine…");
+  });
+
   test("uses the available width when a word break would cut too much", () => {
     assert.equal(
       shortLabel("DependencyGraph CrossWorkspaceReconciliation"),
