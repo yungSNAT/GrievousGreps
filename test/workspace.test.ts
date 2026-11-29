@@ -997,11 +997,12 @@ test("workspace skeleton & MCP graft_file_api: routes by child path prefix and r
     }
     if (childLinked) {
       assert.throws(() => federateSkeleton(p, undefined, "repoB/src/b.ts"), /symlink/i);
-      // readWorkspace drops an index naming a linked child, so the MCP tool answers from the parent's own
-      // (absent) graph: an error that reads nothing behind the link.
+      // The MCP tool refuses the workspace by name, rather than answering from the parent's own (absent)
+      // graph, and reads nothing behind the link.
       const mcpChildLink = await callTool(p, "graft_file_api", { file: "repoB/src/b.ts" });
       assert.equal(mcpChildLink.isError, true);
-      assert.match(mcpChildLink.text, /no wiring graph/);
+      assert.match(mcpChildLink.text, /refusing to follow a symlink: .*repoB/);
+      assert.doesNotMatch(mcpChildLink.text, /no wiring graph/);
       assert.doesNotMatch(mcpChildLink.text, /betaHandler/);
     }
   } finally {
