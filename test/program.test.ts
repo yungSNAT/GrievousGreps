@@ -412,6 +412,7 @@ test("admitted (POSIX): .. after a link in a program's path is taken from the li
   symlinkSync(join(top, "deep", "node_modules", "x"), join(top, "r", "lk"));
   // The system opens deep/node_modules/.bin/<name>, a package runner's folder, though the path cleaned reads r/.bin.
   assert.equal(admitted(`${top}/r/lk/../.bin/${name}`, { cwd: join(top, "elsewhere") }), false);
+  assert.equal(admitted(`${top}/gone/lk/../${name}`, { cwd: join(top, "elsewhere") }), false, "a program in a folder that does not exist");
 });
 
 test("admitted (Windows): .. is taken out of the path as written before links are followed, as Windows does", { skip: !win }, (t) => {
