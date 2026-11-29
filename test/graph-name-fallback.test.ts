@@ -143,3 +143,65 @@ test("a Python name the file defines twice does not resolve to the top-level one
   const files = { "app/use.py": "def helper():\n    return 1\n\ndef outer():\n    def helper():\n        return 2\n    return helper()\n" };
   assert.deepEqual(pythonCalls(files, "app/use.py#outer"), []);
 });
+
+function rustEdges(files: Record<string, string>, source: string): string[] {
+  const extracted = Object.entries(files).map(([path, text]) => extractGeneric(path, text, "rust"));
+  return resolveEdges(extracted.flatMap((x) => x.nodes), extracted.flatMap((x) => x.rawEdges))
+    .filter((e) => e.source === source && e.relation === "calls")
+    .map((e) => `${e.target} ${e.confidence}`)
+    .sort();
+}
+
+test("a Rust method call on an untyped receiver links to the file's one method of that name only as inferred", () => {
+  // `n.clone()` clones a String; the file's own `clone` is Config's, from its Clone impl.
+  const files = {
+    "src/config.rs": `pub struct Config {
+    name: String,
+}
+
+impl Clone for Config {
+    fn clone(&self) -> Config {
+        Config { name: String::new() }
+    }
+}
+
+pub fn names(list: &[String]) -> Vec<String> {
+    list.iter().map(|n| n.clone()).collect()
+}
+`,
+  };
+  const edges = rustEdges(files, "src/config.rs#names");
+  assert.ok(edges.some((e) => e.startsWith("src/config.rs#") && e.includes("clone")), edges.join(", "));
+  assert.deepEqual(edges.filter((e) => e.includes("clone") && !e.endsWith(" inferred")), []);
+});
+
+test("a Rust macro call with no path does not link to a macro_rules! in another file's test module", () => {
+  // ripgrep's globset defines a `matches!` test helper inside `mod tests`; std's `matches!` elsewhere is not it.
+  const files = {
+    "src/glob.rs": `pub fn is_glob(c: char) -> bool {
+    c == '*'
+}
+
+#[cfg(test)]
+mod tests {
+    macro_rules! matches {
+        ($name:ident) => {
+            #[test]
+            fn $name() {}
+        };
+    }
+
+    matches!(star);
+}
+`,
+    "src/macros.rs": "macro_rules! log_it {\n    ($e:expr) => {\n        $e\n    };\n}\n",
+    "src/lib.rs": `pub fn kind(c: char) -> bool {
+    log_it!(c);
+    matches!(c, '*' | '?')
+}
+`,
+  };
+  const edges = rustCalls(files, "src/lib.rs#kind");
+  assert.deepEqual(edges.filter((e) => e.startsWith("src/glob.rs#")), []);
+  assert.deepEqual(edges.filter((e) => e.startsWith("src/macros.rs#")), ["src/macros.rs#log_it"], "a top-level macro_rules! in another file still links");
+});
