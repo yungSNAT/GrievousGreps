@@ -721,6 +721,8 @@ test("a Gleam function that is piped into or passed as a value is not an orphan"
       join(dir, "src", "app", "thing.gleam"),
       `pub const limit = 3
 
+pub type RemoteStatus { Available }
+
 pub fn piped(n: Int) -> Int { n }
 
 pub fn handed(n: Int) -> Int { n }
@@ -731,7 +733,9 @@ pub fn name(n: Int) -> Int { n }
     writeFileSync(
       join(dir, "src", "app.gleam"),
       `import gleam/list
-import app/thing.{piped as convert}
+import app/thing.{piped as convert, type RemoteStatus as ImportedStatus}
+
+pub type StatusAlias = ImportedStatus
 
 pub fn local(n: Int) -> Int { n }
 
@@ -782,6 +786,7 @@ pub fn unwrap(s: Shape) {
     assert.deepEqual(from("src/app.gleam#piped_alias"), ["calls src/app/thing.gleam#piped"]);
     assert.deepEqual(from("src/app.gleam#alias_value"), ["references src/app/thing.gleam#piped"]);
     assert.deepEqual(from("src/app.gleam#shadow_alias"), []);
+    assert.deepEqual(from("src/app.gleam#StatusAlias"), ["references src/app/thing.gleam#RemoteStatus"]);
 
     // In `show` and `apply`, `thing` is a parameter that shadows the import. Read
     // as a value, `thing.name` is a record field — not app/thing's `name`. Applied,

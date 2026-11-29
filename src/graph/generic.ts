@@ -1431,16 +1431,16 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
   };
   visit(root, null, NONE);
 
-  // Resolve bare tags to this file or one import. Use the same conservative
-  // local-binding check for renamed imports as for piped and passed values.
+  // The initial Gleam tags are named, bare calls and references. Resolve them
+  // using the same local-binding check as for piped and passed values.
   for (let i = tagCount - 1; i >= 0; i--) {
     const e = rawEdges[i];
-    if ((e.relation !== "calls" && e.relation !== "references") || e.specifier || !e.name) continue;
-    const imported = byName.get(e.name);
-    if (imported && (imported.name === e.name || !localsBySource.get(e.source)?.has(e.name))) {
+    const name = e.name!;
+    const imported = byName.get(name);
+    if (imported && (imported.name === name || !localsBySource.get(e.source)?.has(name))) {
       e.name = imported.name;
       e.specifier = imported.module;
-    } else if (!imported && ownNames.has(e.name)) {
+    } else if (!imported && ownNames.has(name)) {
       e.specifier = ownModule;
     } else {
       rawEdges.splice(i, 1);
