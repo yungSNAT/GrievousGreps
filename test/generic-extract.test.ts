@@ -694,49 +694,6 @@ test("a Gleam qualified call resolves through the import, never by bare name", a
   }
 });
 
-test("a renamed Gleam import resolves calls and values unless a local shadows it", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "graft-gleam-alias-"));
-  try {
-    mkdirSync(join(dir, "src", "app"), { recursive: true });
-    writeFileSync(
-      join(dir, "src", "app", "thing.gleam"),
-      `pub fn helper(n: Int) { n }
-pub fn other(n: Int) { n }
-`,
-    );
-    writeFileSync(
-      join(dir, "src", "app.gleam"),
-      `import app/thing.{helper as convert, other} as t
-
-pub fn qualified(n) { t.helper(n) }
-pub fn unrenamed(n) { other(n) }
-pub fn direct(n) { convert(n) }
-pub fn piped(n) { n |> convert }
-pub fn callbacks() { [convert] }
-pub fn shadow(convert, n) {
-  let value = convert(n)
-  #(value, [convert])
-}
-`,
-    );
-    const built = await buildGraph(dir, { reuse: false });
-    const graph = readGraph(wiringPath(built.contextDir));
-    assert.ok(graph);
-    const edges = graph.edges
-      .filter(({ relation }) => relation === "calls" || relation === "references")
-      .map(({ source, relation, target }) => [source, relation, target]);
-    assert.deepEqual(edges.sort(), [
-      ["src/app.gleam#callbacks", "references", "src/app/thing.gleam#helper"],
-      ["src/app.gleam#direct", "calls", "src/app/thing.gleam#helper"],
-      ["src/app.gleam#piped", "calls", "src/app/thing.gleam#helper"],
-      ["src/app.gleam#qualified", "calls", "src/app/thing.gleam#helper"],
-      ["src/app.gleam#unrenamed", "calls", "src/app/thing.gleam#other"],
-    ]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("a Gleam call with no import to back it is dropped, not guessed", async () => {
   const dir = mkdtempSync(join(tmpdir(), "graft-gleam-drop-"));
   try {
@@ -774,7 +731,7 @@ pub fn name(n: Int) -> Int { n }
     writeFileSync(
       join(dir, "src", "app.gleam"),
       `import gleam/list
-import app/thing
+import app/thing.{piped as convert}
 
 pub fn local(n: Int) -> Int { n }
 
@@ -785,6 +742,11 @@ pub fn run(xs: List(Int), cb) {
   list.map(xs, cb)
   n + thing.limit
 }
+
+pub fn direct_alias(n) { convert(n) }
+pub fn piped_alias(n) { n |> convert }
+pub fn alias_value() { [convert] }
+pub fn shadow_alias(convert, n) { #(convert(n), [convert]) }
 
 pub fn show(thing) { thing.name }
 
@@ -815,6 +777,11 @@ pub fn unwrap(s: Shape) {
 
     // `cb` is a parameter: nothing to point at, piped or passed.
     assert.equal(run.find((e) => e.endsWith("#cb") || e.endsWith(" cb")), undefined);
+
+    assert.deepEqual(from("src/app.gleam#direct_alias"), ["calls src/app/thing.gleam#piped"]);
+    assert.deepEqual(from("src/app.gleam#piped_alias"), ["calls src/app/thing.gleam#piped"]);
+    assert.deepEqual(from("src/app.gleam#alias_value"), ["references src/app/thing.gleam#piped"]);
+    assert.deepEqual(from("src/app.gleam#shadow_alias"), []);
 
     // In `show` and `apply`, `thing` is a parameter that shadows the import. Read
     // as a value, `thing.name` is a record field — not app/thing's `name`. Applied,
