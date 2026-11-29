@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use gg_bench::run::{
-    Options, absolute, copy_tree, parse_result, run, run_tool, select_repos, utc_date,
+    Options, absolute, copy_tree, node_version, parse_result, run, run_tool, select_repos, utc_date,
 };
 use serde_json::{Value, json};
 
@@ -93,6 +93,7 @@ impl Fixture {
             repos: select_repos(&self.bench, None).unwrap(),
             work: self.work.clone(),
             verbose: true,
+            resume: false,
         }
     }
 
@@ -207,64 +208,114 @@ fn builds(calls: &[Value]) -> usize {
     calls.iter().filter(|args| args[0] == "build").count()
 }
 
+impl Fixture {
+    /// The options with `--resume`.
+    fn resumed(&self, baseline: bool) -> Options {
+        Options {
+            resume: true,
+            ..self.options(baseline)
+        }
+    }
+
+    /// The fake tool answering every symbol, so its answer set is stamped complete.
+    fn answer_every_symbol(&self, version: &str) {
+        let tool = FAKE_TOOL
+            .replace("rest[0] === 'quiet'", "false")
+            .replace("1.2.3", version);
+        fs::write(&self.tool, tool).unwrap();
+    }
+
+    fn stamp(&self) -> PathBuf {
+        self.work.join("answers").join("patched").join("demo.stamp")
+    }
+}
+
 #[test]
 fn a_stopped_run_resumes_from_the_answers_the_same_build_kept() {
     let f = fixture();
-    let first = run(&f.options(true)).unwrap();
+    f.answer_every_symbol("1.2.3");
+    let first = run(&f.resumed(true)).unwrap();
     assert_eq!(builds(&take_calls(&f.tool)), 2);
-    let again = run(&f.options(true)).unwrap();
+    let again = run(&f.resumed(true)).unwrap();
     assert_eq!(
         take_calls(&f.tool),
         [json!(["--version"]), json!(["--version"])],
         "nothing is built or asked again"
     );
-    assert_eq!(again.split_once('\n').unwrap().1, f.report());
-    assert_eq!(first.split_once('\n').unwrap().1, f.report());
+    assert_eq!(
+        again.split_once('\n').unwrap().1,
+        first.split_once('\n').unwrap().1
+    );
 }
 
 #[test]
-fn answers_kept_by_another_version_or_commit_or_cut_short_are_asked_again() {
+fn without_resume_every_run_builds_and_asks_again() {
     let f = fixture();
-    run(&f.options(false)).unwrap();
-    let kept = f.work.join("answers").join("patched");
-    let stamp = kept.join("demo.stamp");
+    f.answer_every_symbol("1.2.3");
+    for _ in 0..2 {
+        run(&f.options(false)).unwrap();
+        assert_eq!(builds(&take_calls(&f.tool)), 1);
+    }
+    assert!(f.stamp().exists(), "the stamp is kept for a later --resume");
+}
+
+#[test]
+fn answers_kept_by_another_version_node_or_commit_or_cut_short_are_asked_again() {
+    let f = fixture();
+    f.answer_every_symbol("1.2.3");
+    run(&f.resumed(false)).unwrap();
+    let node = node_version(OsStr::new("node")).unwrap();
     assert_eq!(
-        fs::read_to_string(&stamp).unwrap(),
-        format!("1.2.3\n{}\n", f.sha)
+        fs::read_to_string(f.stamp()).unwrap(),
+        format!("1.2.3\n{node}\n{}\n", f.sha)
     );
     take_calls(&f.tool);
     let changes = [
-        Some(format!("9.9.9\n{}\n", f.sha)),
-        Some(format!("1.2.3\n{}\n", "0".repeat(40))),
+        Some(format!("9.9.9\n{node}\n{}\n", f.sha)),
+        Some(format!("1.2.3\nv0.0.0\n{}\n", f.sha)),
+        Some(format!("1.2.3\n{node}\n{}\n", "0".repeat(40))),
         Some(String::new()),
         None,
     ];
     for change in changes {
         match &change {
-            Some(text) => fs::write(&stamp, text).unwrap(),
-            None => fs::remove_file(&stamp).unwrap(),
+            Some(text) => fs::write(f.stamp(), text).unwrap(),
+            None => fs::remove_file(f.stamp()).unwrap(),
         }
-        run(&f.options(false)).unwrap();
+        run(&f.resumed(false)).unwrap();
         assert_eq!(builds(&take_calls(&f.tool)), 1, "{change:?}");
-        run(&f.options(false)).unwrap();
+        run(&f.resumed(false)).unwrap();
         assert_eq!(builds(&take_calls(&f.tool)), 0, "{change:?}, then kept");
     }
-    // An answer set without every truth symbol.
-    fs::write(kept.join("demo.json"), r#"{"run": null}"#).unwrap();
-    run(&f.options(false)).unwrap();
-    assert_eq!(builds(&take_calls(&f.tool)), 1);
+    let answers = f.stamp().with_extension("json");
+    // An answer set without every truth symbol, then one a stop cut short under a valid stamp.
+    for text in [r#"{"run": null}"#, r#"{"run":"#] {
+        fs::write(&answers, text).unwrap();
+        run(&f.resumed(false)).unwrap();
+        assert_eq!(builds(&take_calls(&f.tool)), 1, "{text}");
+    }
 }
 
 #[test]
 fn a_tool_whose_version_is_unknown_is_always_asked_again() {
     let f = fixture();
-    fs::write(
-        &f.tool,
-        FAKE_TOOL.replace("console.log('fake\\n1.2.3')", ""),
-    )
-    .unwrap();
+    let tool = FAKE_TOOL
+        .replace("console.log('fake\\n1.2.3')", "")
+        .replace("rest[0] === 'quiet'", "false");
+    fs::write(&f.tool, tool).unwrap();
     for _ in 0..2 {
-        run(&f.options(false)).unwrap();
+        run(&f.resumed(false)).unwrap();
+        assert_eq!(builds(&take_calls(&f.tool)), 1);
+    }
+}
+
+#[test]
+fn a_build_with_uncommitted_changes_is_always_asked_again() {
+    let f = fixture();
+    // A rebuilt working tree prints the same version line, so it cannot tell 2 builds apart.
+    f.answer_every_symbol("0.28.0+gg.abc1234-dirty");
+    for _ in 0..2 {
+        run(&f.resumed(false)).unwrap();
         assert_eq!(builds(&take_calls(&f.tool)), 1);
     }
 }
@@ -294,26 +345,58 @@ fn a_tool_with_no_readable_answer_is_broken_not_a_recall_of_zero() {
 }
 
 #[test]
-fn a_run_with_no_readable_answer_is_asked_again_once_the_tool_recovers() {
+fn a_set_with_an_unreadable_answer_is_not_stamped_and_is_asked_again() {
     let f = fixture();
-    fs::write(&f.tool, FAKE_TOOL.replace("rest[0] === 'quiet'", "true")).unwrap();
-    run(&f.options(false)).unwrap_err();
+    // The fixture's `quiet` symbol gets no JSON, as a killed `callers` child would give.
+    run(&f.resumed(false)).unwrap();
+    assert!(!f.stamp().exists());
     take_calls(&f.tool);
-    fs::write(&f.tool, FAKE_TOOL).unwrap();
-    run(&f.options(false)).unwrap();
+    run(&f.resumed(false)).unwrap();
     assert_eq!(builds(&take_calls(&f.tool)), 1);
 }
 
 #[test]
 fn a_resumed_run_removes_a_graph_copy_a_stop_left_behind() {
     let f = fixture();
-    run(&f.options(false)).unwrap();
+    f.answer_every_symbol("1.2.3");
+    run(&f.resumed(false)).unwrap();
     take_calls(&f.tool);
     let copy = f.work.join("run").join("patched").join("demo");
     fs::create_dir_all(copy.join("graft")).unwrap();
-    run(&f.options(false)).unwrap();
+    run(&f.resumed(false)).unwrap();
     assert_eq!(builds(&take_calls(&f.tool)), 0);
     assert!(!copy.exists(), "the copy is removed");
+}
+
+#[test]
+fn a_second_run_in_the_same_work_folder_is_refused_whilst_the_first_runs() {
+    let f = fixture();
+    let slow_build = "if (cmd === 'build') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);\nif (cmd === '--version')";
+    fs::write(
+        &f.tool,
+        FAKE_TOOL.replace("if (cmd === '--version')", slow_build),
+    )
+    .unwrap();
+    let options = f.options(false);
+    let first = std::thread::spawn(move || run(&options));
+    let log = f.tool.with_file_name("calls.jsonl");
+    while !fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("\"build\"")
+    {
+        assert!(!first.is_finished(), "the first run ended before building");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let lock = f.work.join("run.lock");
+    assert_eq!(
+        run(&f.options(false)).unwrap_err(),
+        format!(
+            "another gg-bench run holds {}; wait for it to finish or pass another --work.",
+            lock.display()
+        )
+    );
+    first.join().unwrap().unwrap();
+    run(&f.options(false)).unwrap();
 }
 
 #[test]

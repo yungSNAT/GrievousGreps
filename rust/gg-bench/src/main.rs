@@ -239,6 +239,7 @@ fn run_command(bench: PathBuf, args: RunArgs) -> Result<String, String> {
         repos,
         work,
         verbose: args.verbose,
+        resume: false,
     })
 }
 

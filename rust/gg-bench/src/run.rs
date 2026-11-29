@@ -29,6 +29,8 @@ pub struct Options {
     pub repos: Vec<Repo>,
     pub work: PathBuf,
     pub verbose: bool,
+    /// Score a repository from the answers an earlier run in `work` kept for the same build.
+    pub resume: bool,
 }
 
 /// An absolute path as given; any other made absolute against the working folder, with `.` and
