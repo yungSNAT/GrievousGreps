@@ -165,15 +165,18 @@ function rules(opts: FindOptions) {
   // A working folder of no identity (stat failed, or no file number) could be any share: then no share is used.
   let unknown = false;
   for (const dir of work) {
-    const key = id(p.resolve(dir));
-    if (key === null) {
-      unknown = true;
-      continue;
-    }
     const root = id(p.parse(real(dir) ?? p.resolve(dir)).root);
-    treeIds.set(key, key === homeId || key === root);
-    volumes.add(volume(key));
-    if (root !== null) roots.add(root);
+    // As written and by real path: on POSIX `lk/../wk` is beside the folder lk points to.
+    for (const at of new Set([p.resolve(dir), real(dir) ?? p.resolve(dir)])) {
+      const key = id(at);
+      if (key === null) {
+        unknown = true;
+        continue;
+      }
+      treeIds.set(key, key === homeId || key === root);
+      volumes.add(volume(key));
+      if (root !== null) roots.add(root);
+    }
   }
   /** Whether folder `dir`, however spelled, is a working folder or under one by identity. A share's
    * path stops at the share, which can stand inside a working folder, so a share on a working
@@ -275,7 +278,8 @@ export const findProgram = (name: string, opts: FindOptions = {}): string | null
 export function admitted(file: string, opts: FindOptions = {}): boolean {
   const { win, p, real, allows } = rules(opts);
   const dir = p.dirname(p.resolve(file));
-  return absolute(file, win) && allows(file, [dir, real(dir) ?? dir]);
+  // The parent as written too: on POSIX `lk/../bin` is beside the folder lk points to, not beside lk.
+  return absolute(file, win) && allows(file, [dir, real(dir) ?? dir, real(p.dirname(file)) ?? dir]);
 }
 
 const isBare = (name: string) => !name.includes("/") && !(process.platform === "win32" && name.includes("\\"));
