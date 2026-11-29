@@ -5,4 +5,5 @@ pub mod lsp;
 pub mod process;
 pub mod run;
 pub mod score;
+pub mod tally;
 pub mod truth;

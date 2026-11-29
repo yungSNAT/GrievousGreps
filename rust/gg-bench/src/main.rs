@@ -52,6 +52,16 @@ enum Command {
     /// hit@1, hit@3 and hit@10, then every question with no relevant file among the first 3.
     /// The answers are kept under the work folder's `answers/`.
     Ask(AskArgs),
+    /// Of the turns in Claude Code's transcripts that used the tool, how many closed with the
+    /// one-line tally of what it saved, how close the number was to its footers' sum and whether
+    /// it named the call count. Both the graft and trail names count.
+    TallyAudit {
+        /// The transcripts folder; by default Claude Code's for this directory.
+        dir: Option<String>,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// The retrieval set beside this crate: semble's, as vendored in benchmark/ask/semble.
@@ -158,6 +168,23 @@ fn work_folder(work: Option<PathBuf>) -> Result<PathBuf, String> {
     )?;
     fs::create_dir_all(&work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
     Ok(work)
+}
+
+fn tally_audit(dir: Option<String>, json: bool) -> ExitCode {
+    let dir = dir.unwrap_or_else(|| gg_bench::tally::default_dir().display().to_string());
+    if !Path::new(&dir).exists() {
+        eprintln!("no transcripts at {dir}");
+        return ExitCode::FAILURE;
+    }
+    match gg_bench::tally::report(Path::new(&dir)) {
+        Ok(report) if json => println!("{report:#}"),
+        Ok(report) => print!("{}", gg_bench::tally::render(&report, &dir)),
+        Err(e) => {
+            eprintln!("tally-audit: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn lsp_command(bench: PathBuf, args: LspArgs) -> Result<String, String> {
@@ -287,6 +314,7 @@ fn main() -> ExitCode {
         Command::Lsp(args) => lsp_command(cli.bench, args),
         Command::LspTruth(args) => lsp_truth_command(cli.bench, args),
         Command::Ask(args) => ask_command(args),
+        Command::TallyAudit { dir, json } => return tally_audit(dir, json),
     };
     match result {
         Ok(out) => {
