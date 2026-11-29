@@ -77,19 +77,29 @@ export function workspacePath(root: string, override?: string): string {
  * path, a symlink — would point federated queries at another tree, so the whole
  * index is treated as foreign. */
 export function readWorkspace(root: string, override?: string): WorkspaceV1 | null {
-  const path = workspacePath(root, override);
   try {
-    const text = readFileInside(trustedBaseFor(root, contextDirFor(root, override)), path);
-    if (text === null) return null;
-    const parsed = JSON.parse(text) as Partial<WorkspaceV1>;
-    if (parsed.version !== 1 || !Array.isArray(parsed.children)) return null;
-    const children = parsed.children.map(String);
-    if (!children.every(isChildName)) return null;
-    for (const c of children) resolveInside(root, c); // throws on a symlinked child; a removed one is fine
-    return { version: 1, children };
+    return loadWorkspace(root, override);
   } catch {
     return null;
   }
+}
+
+/** {@link readWorkspace}, but an index listing a child that is a symlink throws, naming it,
+ * so a query refuses the workspace instead of answering from the parent's own graph. */
+export function loadWorkspace(root: string, override?: string): WorkspaceV1 | null {
+  let children: string[];
+  try {
+    const text = readFileInside(trustedBaseFor(root, contextDirFor(root, override)), workspacePath(root, override));
+    if (text === null) return null;
+    const parsed = JSON.parse(text) as Partial<WorkspaceV1>;
+    if (parsed.version !== 1 || !Array.isArray(parsed.children)) return null;
+    children = parsed.children.map(String);
+    if (!children.every(isChildName)) return null;
+  } catch {
+    return null;
+  }
+  for (const c of children) resolveInside(root, c); // throws on a symlinked child; a removed one is fine
+  return { version: 1, children };
 }
 
 const isChildName = (c: string): boolean => c !== "" && c !== "." && c !== ".." && !/[\\/:]/.test(c);
