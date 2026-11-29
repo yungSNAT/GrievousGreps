@@ -494,6 +494,34 @@ func use(store: Store) {
   assert.equal(byId.get(loadTargets[0]!.target)?.arity, 1, "…to the one-parameter overload");
 });
 
+test("swift: omitted optional arguments do not erase the only matching overload", async () => {
+  const graph = await buildSwift({
+    "Store.swift": `
+class Store {
+  func load() {}
+  func load(_ id: Int, from region: String = "") {}
+  func collect(_ ids: Int..., labels: String...) {}
+  func collect(_ ids: Double..., labels: String..., stamp: Int) {}
+}
+`,
+    "Main.swift": `
+func use(store: Store) {
+  store.load()
+  store.collect()
+}
+`,
+  });
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const targets = graph.edges
+    .filter((edge) => edge.relation === "calls" && byId.get(edge.source)?.name === "use")
+    .map((edge) => {
+      const target = byId.get(edge.target)!;
+      return `${target.name}/${target.arity}`;
+    })
+    .sort();
+  assert.deepEqual(targets, ["collect/1", "load/0"]);
+});
+
 test("swift: super.method() resolves to the parent class's method", async () => {
   const graph = await buildSwift({
     "Base.swift": `
