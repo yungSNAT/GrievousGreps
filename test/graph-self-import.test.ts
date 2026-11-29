@@ -973,6 +973,8 @@ pub fn loops(x: Foo) { while x.ready() { x.go(); } }
 pub fn matched(x: Foo, b: bool) { match b { true => x.go(), _ => {} } }
 pub fn shadow(x: Foo, o: Option<Bar>) { if let Some(x) = o { x.go(); } }
 pub fn chain(x: Foo, o: Option<Bar>) { while let Some(x) = o { x.go(); } }
+pub fn chained_shadow(x: Foo, o: Option<Bar>, ready: bool) { if ready && let Some(x) = o { x.go(); } }
+pub fn chained_binding(x: Foo, o: Option<Bar>, ready: bool) { while let Some(_other) = o && ready { x.go(); break; } }
 `,
   });
   const go = "src/lib.rs#go";
@@ -981,6 +983,8 @@ pub fn chain(x: Foo, o: Option<Bar>) { while let Some(x) = o { x.go(); } }
   assert.deepEqual(calls(graph, "src/lib.rs#matched"), [go]);
   assert.deepEqual(calls(graph, "src/lib.rs#shadow"), [], "`if let` rebinds it");
   assert.deepEqual(calls(graph, "src/lib.rs#chain"), [], "`while let` rebinds it");
+  assert.deepEqual(calls(graph, "src/lib.rs#chained_shadow"), [], "a later let in the chain can rebind it");
+  assert.deepEqual(calls(graph, "src/lib.rs#chained_binding"), [go], "an unrelated binding retains the outer type");
 });
 
 test("Rust: an Option or Result is its inner type only once it is unwrapped", async (t) => {
