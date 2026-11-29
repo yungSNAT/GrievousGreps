@@ -294,6 +294,29 @@ fn a_tool_with_no_readable_answer_is_broken_not_a_recall_of_zero() {
 }
 
 #[test]
+fn a_run_with_no_readable_answer_is_asked_again_once_the_tool_recovers() {
+    let f = fixture();
+    fs::write(&f.tool, FAKE_TOOL.replace("rest[0] === 'quiet'", "true")).unwrap();
+    run(&f.options(false)).unwrap_err();
+    take_calls(&f.tool);
+    fs::write(&f.tool, FAKE_TOOL).unwrap();
+    run(&f.options(false)).unwrap();
+    assert_eq!(builds(&take_calls(&f.tool)), 1);
+}
+
+#[test]
+fn a_resumed_run_removes_a_graph_copy_a_stop_left_behind() {
+    let f = fixture();
+    run(&f.options(false)).unwrap();
+    take_calls(&f.tool);
+    let copy = f.work.join("run").join("patched").join("demo");
+    fs::create_dir_all(copy.join("graft")).unwrap();
+    run(&f.options(false)).unwrap();
+    assert_eq!(builds(&take_calls(&f.tool)), 0);
+    assert!(!copy.exists(), "the copy is removed");
+}
+
+#[test]
 fn a_checkout_at_another_commit_is_refused() {
     let f = fixture();
     let checkout = f.work.join("repos").join("demo");
