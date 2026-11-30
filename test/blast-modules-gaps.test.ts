@@ -94,6 +94,12 @@ describe("shortLabel", () => {
     assert.equal(shortLabel("DeploymentOrchestrationEngine🚀Launcher"), "DeploymentOrchestrationEngine…");
   });
 
+  test("never cuts a flag or a skin-toned emoji apart", () => {
+    // 28 UTF-16 units, then a 4-unit sequence that straddles the limit.
+    assert.equal(shortLabel("DeploymentOrchestrationEngin🇦🇺Launcher"), "DeploymentOrchestrationEngin…");
+    assert.equal(shortLabel("DeploymentOrchestrationEngin👍🏽Launcher"), "DeploymentOrchestrationEngin…");
+  });
+
   test("uses the available width when a word break would cut too much", () => {
     assert.equal(
       shortLabel("DependencyGraph CrossWorkspaceReconciliation"),
