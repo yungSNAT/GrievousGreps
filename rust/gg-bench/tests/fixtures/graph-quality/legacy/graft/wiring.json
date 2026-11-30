@@ -1,0 +1,14 @@
+{
+  "nodes": [
+    { "id": "a.ts", "name": "a.ts", "kind": "file", "span": "L1-L20", "origin": "tree-sitter" },
+    { "id": "a.ts#run", "name": "run", "kind": "function", "span": "L2-L5", "origin": "tree-sitter" },
+    { "id": "a.ts#main", "name": "main", "kind": "function", "span": "L7-L12", "origin": "lsp" },
+    { "id": "a.ts#Box", "name": "Box", "kind": "class", "span": "L14-L20" }
+  ],
+  "edges": [
+    { "source": "a.ts", "target": "a.ts#run", "relation": "contains", "confidence": "extracted" },
+    { "source": "a.ts#main", "target": "a.ts#run", "relation": "calls", "confidence": "lsp_resolved" },
+    { "source": "a.ts#run", "target": "a.ts#run", "relation": "calls", "confidence": "inferred" },
+    { "source": "a.ts", "target": "node:fs", "relation": "imports", "confidence": "extracted" }
+  ]
+}

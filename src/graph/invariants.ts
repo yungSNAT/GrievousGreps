@@ -18,7 +18,7 @@
  * fixture) can assert on them explicitly.
  *
  * Pure and dependency-free so it can run in a test, in `graft check`, or over a
- * `wiring.json` read straight off disk. `scripts/graph-quality.mjs` keeps its own
+ * `wiring.json` read straight off disk. `rust/gg-bench/src/quality.rs` keeps its own
  * standalone copy on purpose, so the CLI report still works when `dist/` is stale.
  */
 import type { GraphV1 } from "./types.js";

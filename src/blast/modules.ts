@@ -81,7 +81,13 @@ export function shortLabel(label: string): string {
   // No usable joint: a word-boundary cut, marked, because this one really does stop
   // mid-phrase and a reader must not take the fragment for the whole name.
   const cut = bare.lastIndexOf(" ", MAX_LABEL);
-  return `${bare.slice(0, cut > MAX_LABEL / 2 ? cut : MAX_LABEL).trimEnd()}…`;
+  // A character that straddles the limit (an emoji, a flag, a skin-toned hand) goes whole.
+  let limit = 0;
+  for (const { index } of new Intl.Segmenter().segment(bare)) {
+    if (index > MAX_LABEL) break;
+    limit = index;
+  }
+  return `${bare.slice(0, cut > MAX_LABEL / 2 ? cut : limit).trimEnd()}…`;
 }
 
 /** The parent directory of a directory label, or "" at the top level. */
