@@ -22,11 +22,12 @@ function pythonCalls(files: Record<string, string>, source: string): string[] {
     .sort();
 }
 
-function rustCalls(files: Record<string, string>, source: string): string[] {
+/** The calls `source` makes, each with its confidence when `graded`. */
+function rustCalls(files: Record<string, string>, source: string, graded = false): string[] {
   const extracted = Object.entries(files).map(([path, text]) => extractGeneric(path, text, "rust"));
   return resolveEdges(extracted.flatMap((x) => x.nodes), extracted.flatMap((x) => x.rawEdges))
     .filter((e) => e.source === source && e.relation === "calls")
-    .map((e) => e.target)
+    .map((e) => (graded ? `${e.target} ${e.confidence}` : e.target))
     .sort();
 }
 
@@ -144,14 +145,6 @@ test("a Python name the file defines twice does not resolve to the top-level one
   assert.deepEqual(pythonCalls(files, "app/use.py#outer"), []);
 });
 
-function rustEdges(files: Record<string, string>, source: string): string[] {
-  const extracted = Object.entries(files).map(([path, text]) => extractGeneric(path, text, "rust"));
-  return resolveEdges(extracted.flatMap((x) => x.nodes), extracted.flatMap((x) => x.rawEdges))
-    .filter((e) => e.source === source && e.relation === "calls")
-    .map((e) => `${e.target} ${e.confidence}`)
-    .sort();
-}
-
 test("a Rust method call on an untyped receiver links to the file's one method of that name only as inferred", () => {
   // `n.clone()` clones a String; the file's own `clone` is Config's, from its Clone impl.
   const files = {
@@ -170,13 +163,13 @@ pub fn names(list: &[String]) -> Vec<String> {
 }
 `,
   };
-  const edges = rustEdges(files, "src/config.rs#names");
+  const edges = rustCalls(files, "src/config.rs#names", true);
   assert.ok(edges.some((e) => e.startsWith("src/config.rs#") && e.includes("clone")), edges.join(", "));
   assert.deepEqual(edges.filter((e) => e.includes("clone") && !e.endsWith(" inferred")), []);
 });
 
 test("a Rust macro call with no path does not link to a macro_rules! in another file's test module", () => {
-  // ripgrep's globset defines a `matches!` test helper inside `mod tests`; std's `matches!` elsewhere is not it.
+  // A crate's `matches!` test helper inside `mod tests` is not std's `matches!` elsewhere.
   const files = {
     "src/glob.rs": `pub fn is_glob(c: char) -> bool {
     c == '*'
@@ -204,4 +197,105 @@ mod tests {
   const edges = rustCalls(files, "src/lib.rs#kind");
   assert.deepEqual(edges.filter((e) => e.startsWith("src/glob.rs#")), []);
   assert.deepEqual(edges.filter((e) => e.startsWith("src/macros.rs#")), ["src/macros.rs#log_it"], "a top-level macro_rules! in another file still links");
+});
+
+test("a Rust macro_rules! in a function does not reach another file", () => {
+  const files = {
+    "src/glob.rs": "fn helper() {\n    macro_rules! matches {\n        ($n:ident) => {};\n    }\n}\n",
+    "src/lib.rs": "pub fn kind(c: char) -> bool {\n    matches!(c, '*')\n}\n",
+  };
+  assert.deepEqual(rustCalls(files, "src/lib.rs#kind"), []);
+});
+
+test("a Rust macro call in the file of a macro_rules! that shadows another does not pick the outer one", () => {
+  const files = {
+    "src/lib.rs": `macro_rules! m {
+    () => { 1 };
+}
+
+mod tests {
+    macro_rules! m {
+        () => { 2 };
+    }
+
+    fn t() {
+        m!();
+    }
+}
+`,
+  };
+  assert.deepEqual(rustCalls(files, "src/lib.rs#t", true), []);
+});
+
+test("a Rust macro_rules! in an inline module reaches its child module files, #[macro_use] and #[macro_export]", () => {
+  const files = {
+    // The Rust Reference's textual-scope example: `mod uses_macro;` inside `mod has_macro`.
+    "src/lib.rs": `mod has_macro {
+    macro_rules! m {
+        () => {};
+    }
+
+    mod uses_macro;
+}
+
+#[macro_use]
+mod used {
+    macro_rules! u {
+        () => {};
+    }
+}
+
+mod mac {
+    #[macro_export]
+    macro_rules! x {
+        () => {};
+    }
+}
+`,
+    "src/has_macro/uses_macro.rs": "pub fn f() {\n    m!();\n}\n",
+    "src/other.rs": "pub fn g() {\n    m!();\n    u!();\n    x!();\n}\n",
+  };
+  assert.deepEqual(rustCalls(files, "src/has_macro/uses_macro.rs#f", true), ["src/lib.rs#m inferred"]);
+  assert.deepEqual(rustCalls(files, "src/other.rs#g", true), ["src/lib.rs#u inferred", "src/lib.rs#x inferred"]);
+});
+
+test("a Rust call outside the block of its file's own nested macro_rules! links only as inferred", () => {
+  const files = {
+    "src/glob.rs": `pub fn is_glob(c: char) -> bool {
+    matches!(c, '*' | '?')
+}
+
+mod tests {
+    macro_rules! matches {
+        ($($t:tt)*) => {};
+    }
+
+    fn star() {
+        matches!(star);
+    }
+}
+`,
+  };
+  assert.deepEqual(rustCalls(files, "src/glob.rs#is_glob", true), ["src/glob.rs#matches inferred"]);
+  assert.deepEqual(rustCalls(files, "src/glob.rs#star", true), ["src/glob.rs#matches extracted"]);
+});
+
+test("a Rust method call on a generic receiver links to a method of that name only as inferred", () => {
+  const files = {
+    "src/config.rs": `pub struct Config;
+
+impl Clone for Config {
+    fn clone(&self) -> Config {
+        Config
+    }
+}
+
+pub fn dup<T: Clone>(x: &T) -> T {
+    x.clone()
+}
+`,
+  };
+  const edges = rustCalls(files, "src/config.rs#dup", true);
+  assert.ok(edges.some((e) => e.includes("clone")), edges.join(", "));
+  assert.deepEqual(edges.filter((e) => !e.endsWith(" inferred")), []);
 });
