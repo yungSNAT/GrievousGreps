@@ -69,10 +69,12 @@ Built on Trail-Code 0.28.0. Sections below this one are upstream's.
 
 - **`trail upgrade`**, which would have installed upstream's package over this build, now refuses.
 - **Upstream's deployment, blast workflows and branding images.** `.github/upstream-removed.txt` lists them.
+- **`scripts/graph-quality.mjs`.** `gg-bench graph-quality [<wiring.json | repository>] [--json] [--strict]` in `rust/gg-bench` prints the same reports and exit codes for a graph of objects, and exits 1 on a graph the script threw on (a file holding `null`, a `nodes` or `edges` that is not a list, or a `null` element). It also exits 1 on any other element that is not an object, which the script counted as a node or edge with no fields. An unknown argument now exits 2.
 
 ### Fixed
 
 - **The skill's `callers` section names the node id form.** It listed bare, qualified and package-qualified symbols only, though `callers` has accepted a `path#symbol` node id since #174.
+- **A `..` after a link is taken as the system takes it when trail picks a program to start.** A working folder written as `lk/../wk` is now also known by its real folder's identity, so a bind mount of that folder on PATH is passed over; and an absolute program path such as `r/lk/../.bin/tool` is judged by the folder it really opens, so a `node_modules/.bin` or Yarn bin folder reached that way is refused.
 - A language server that never answers can no longer extend the readiness wait past its configured deadline.
 - **PHP group `use` imports and 2 R extraction checks now match the language rules.** Depth extraction now keeps the group namespace prefix on `use App\Models\{User, Post};` import specifiers (including nested qualified clauses), ignores `UseMethod()` calls without a string-literal `generic` argument when collecting S3 generics, and skips plain `#` comment lines instead of ending a preceding roxygen block.
 - **`callers` quotes the call, not the import, for a name imported under another name.** For a caller whose file imports the definition, as `from pkg.util import helper as h` or `import { helper as h } from "./util"`, the quoted line was the import line, or nothing when the caller was a function that calls `h(...)`. It is now the first line in the caller that uses the name or its alias outside an import, in `trail callers` and `gg-query callers`; the import line is quoted only when no other line uses it.

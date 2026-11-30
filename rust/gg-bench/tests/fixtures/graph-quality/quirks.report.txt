@@ -1,0 +1,14 @@
+graph-quality — quirks.json
+  nodes 4 (3 symbols) · edges 4
+  kinds:      7=1 function=2 file=1
+  origin:     2=1 lsp=2 ?=1
+  relations:  contains=1 calls=3
+  confidence: undefined=1 extracted=1
+  calls resolved: 3/3 (100%)
+  orphan symbols: 0/3 (0%)
+  INVARIANTS: FAIL ✗ (5 violations, 0 dangling)
+     - empty name: q.ts#a
+     - bad kind '7': q.ts#b
+     - bad confidence 'undefined'
+     - bad confidence 'undefined'
+     - bad confidence 'undefined'
