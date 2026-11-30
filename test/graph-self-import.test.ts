@@ -173,6 +173,20 @@ test("Rust: a crate's name is read as TOML: `[project]`, a dotted or quoted key 
   assert.deepEqual(calls(graph, "crates/app/src/main.rs#main"), ["crates/dotted/src/lib.rs#go", "crates/old/src/lib.rs#go", "crates/quoted/src/lib.rs#go"]);
 });
 
+// Both crates define `go`, so only alpha's name, read past its big integer, settles the call.
+test("Rust: a crate whose manifest holds an integer past 2^53-1 keeps its name", async (t) => {
+  const graph = await build(t, {
+    "Cargo.toml": `[workspace]\nmembers = ["crates/*"]\n`,
+    "crates/alpha/Cargo.toml": `[package]\nname = "alpha"\n\n[package.metadata.fuzz]\nseed = 9007199254740993\n`,
+    "crates/alpha/src/lib.rs": "pub fn go() {}\n",
+    "crates/beta/Cargo.toml": `[package]\nname = "beta"\n`,
+    "crates/beta/src/lib.rs": "pub fn go() {}\n",
+    "crates/app/Cargo.toml": `[package]\nname = "app"\n`,
+    "crates/app/src/main.rs": "fn main() { alpha::go(); }\n",
+  });
+  assert.deepEqual(calls(graph, "crates/app/src/main.rs#main"), ["crates/alpha/src/lib.rs#go"]);
+});
+
 test("Rust: a dependency named by a dotted or quoted key is outside the repo", async (t) => {
   const graph = await build(t, {
     "Cargo.toml": `dependencies."http" = "1"\n[package]\nname = "app"\n`,

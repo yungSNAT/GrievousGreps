@@ -73,7 +73,8 @@ test("Cargo manifests holding a 64-bit integer past 2^53 in their metadata still
   mkdirSync(crate, { recursive: true });
   writeFileSync(join(repo, "Cargo.toml"), workspace);
   writeFileSync(join(crate, "Cargo.toml"), member);
-  writeFileSync(join(repo, "Cargo.lock"), `version = 4\n[[package]]\nname = "alpha"\nversion = "${version}"\n`);
+  // A stray key Cargo ignores in a lockfile is read past too.
+  writeFileSync(join(repo, "Cargo.lock"), `version = 4\nstray = 9007199254740993\n[[package]]\nname = "alpha"\nversion = "${version}"\n`);
   const found = resolveCrateSource({ crateName: "alpha", repo, cargoHome: join(repo, "cargo-home") }).matches[0];
   assert.equal(found.status, "found", found.hint);
   assert.equal(found.path, realpathSync(crate));
