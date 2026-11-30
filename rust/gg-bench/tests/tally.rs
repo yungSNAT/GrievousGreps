@@ -65,7 +65,10 @@ fn a_missing_folder_exits_1() {
 
 #[test]
 fn the_default_folder_is_claude_codes_for_the_current_directory() {
-    let (home, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // An underscore and a space, which Claude Code's folder name turns into '-' as it does
+    // every character that is not an ASCII letter or digit (a drive's ':' and '\' included).
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::Builder::new().prefix("a_b c").tempdir().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_gg-bench"))
         .arg("tally-audit")
         .current_dir(cwd.path())
@@ -73,8 +76,12 @@ fn the_default_folder_is_claude_codes_for_the_current_directory() {
         .env("USERPROFILE", home.path())
         .output()
         .unwrap();
-    // As the script's join(homedir(), ".claude", "projects", slug) gave it.
-    let slug = cwd.path().to_string_lossy().replace(['/', '.'], "-");
+    let slug: String = cwd
+        .path()
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
     let dir = home.path().join(".claude").join("projects");
     let want = format!("{}{MAIN_SEPARATOR_STR}{slug}", dir.display());
     assert_eq!(
