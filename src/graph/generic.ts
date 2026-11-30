@@ -323,6 +323,7 @@ export function extractGeneric(rel: string, source: string, langName: string): E
   const spanSeen = new Set<number>();
   // Rust definitions, the inline module each sits in, and whether a `#[cfg(…)]` sits on each.
   const rustItems: { id: string; at: number; cfg: boolean; mod: string }[] = [];
+  const rustMacroScopes: NonNullable<RawEdge["rustMacroScopes"]> = [];
   // Mint one definition node from a whole-definition tree node. Shared by both
   // the tags.scm path and the walker fallback so id/span/signature/body_text are
   // built identically.
@@ -351,6 +352,8 @@ export function extractGeneric(rel: string, source: string, langName: string): E
     });
     defs.push({ id, startIndex: whole.startIndex, endIndex: whole.endIndex, ...(owner ? { owner } : {}) });
     if (langName === "rust") rustItems.push({ id, at: whole.startIndex, cfg: rustCfgGated(whole), mod: rustInlineModule(whole) });
+    const scope = whole.type === "macro_definition" ? rustMacroScope(whole, rel) : undefined;
+    if (scope) rustMacroScopes.push([id, scope]);
   };
 
   if (entry.query) {
@@ -374,6 +377,7 @@ export function extractGeneric(rel: string, source: string, langName: string): E
       .filter((d) => d.cfg || macroRegions.some((r) => r.start <= d.at && d.at < r.end))
       .map((d): [string, string] => [d.id, d.mod]);
     if (cfgItems.length) rawEdges.push({ source: rel, relation: "imports", file: rel, rustCfgItems: cfgItems });
+    if (rustMacroScopes.length) rawEdges.push({ source: rel, relation: "imports", file: rel, rustMacroScopes });
     for (const { macro, start, end } of macroRegions) {
       const ids = defs.filter((d) => start <= d.startIndex && d.startIndex < end).map((d) => d.id);
       if (ids.length) rawEdges.push({ source: rel, relation: "imports", file: rel, rustMacroItems: { macro, ids } });
@@ -1010,15 +1014,38 @@ function rustInlineModule(item: TsNode): string {
   return names.join("::");
 }
 
+/** Where a `macro_rules!` in a function or an inline module stays in scope: the rows of the
+ * block its textual scope ends with, and for a module the folder holding its child module files
+ * (null for a function, which has none). Undefined when it reaches past its file: at the top
+ * level, under `#[macro_export]`, or with `#[macro_use]` on each module it sits in. */
+function rustMacroScope(def: TsNode, rel: string): { lines: [number, number]; folder: string | null } | undefined {
+  if (rustAttr(def, /^#\[\s*macro_export\b/)) return undefined;
+  for (let at = def.parent; at; at = at.parent) {
+    const lines: [number, number] = [at.startPosition.row + 1, at.endPosition.row + 1];
+    if (at.type === "function_item") return { lines, folder: null };
+    if (at.type !== "mod_item" || rustAttr(at, /^#\[\s*macro_use\b/)) continue;
+    // `mod a { mod b; }` in src/lib.rs reads b from src/a/b.rs; in src/x.rs, from src/x/a/b.rs.
+    const base = /(?:^|\/)(?:lib|main|mod)\.rs$/.test(rel) ? rel.slice(0, rel.lastIndexOf("/") + 1) : `${rel.slice(0, -3)}/`;
+    const mods = [rustInlineModule(at), at.childForFieldName?.("name")?.text ?? ""].filter(Boolean);
+    return { lines, folder: `${base}${mods.join("/").replaceAll("::", "/")}/` };
+  }
+  return undefined;
+}
+
 /** Whether a Rust item carries a `#[cfg(…)]` among the attributes right above it. */
 function rustCfgGated(item: TsNode): boolean {
+  return rustAttr(item, /^#\[\s*cfg\s*\(/);
+}
+
+/** Whether a Rust item carries an attribute matching `attr` among those right above it. */
+function rustAttr(item: TsNode, attr: RegExp): boolean {
   const parent = item.parent;
   const count = parent?.namedChildCount ?? 0;
   let i = 0;
   while (i < count && parent!.namedChild?.(i)?.startIndex !== item.startIndex) i++;
   for (let j = i - 1; j >= 0; j--) {
     const sibling = parent!.namedChild?.(j);
-    if (sibling?.type === "attribute_item" && /^#\[\s*cfg\s*\(/.test(sibling.text)) return true;
+    if (sibling?.type === "attribute_item" && attr.test(sibling.text)) return true;
     if (sibling?.type !== "attribute_item" && sibling?.type !== "line_comment" && sibling?.type !== "block_comment") return false;
   }
   return false;

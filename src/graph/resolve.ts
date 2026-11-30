@@ -407,6 +407,7 @@ export function resolveEdges(
     }
   };
   const cfgGated = new Map(rawEdges.flatMap((e) => e.rustCfgItems ?? []));
+  const macroScopes = new Map(rawEdges.flatMap((e) => e.rustMacroScopes ?? []));
   const modUses = new Map(rawEdges.flatMap((e) => (e.rustModUses ? [[e.file, e.rustModUses] as const] : [])));
   const rustPathCtx: RustPathCtx = {
     crates: opts.rustCrateDirs ?? new Map(), targets: opts.rustTargets ?? { off: new Map(), unknown: new Map(), listed: new Set(), dropped: new Set(), unsure: new Set() },
@@ -862,9 +863,11 @@ export function resolveEdges(
         const local = free(perFileName.get(e.file)?.get(e.name!));
         const inModule = (path: string) =>
           !e.onlyModules || e.onlyModules.some((m) => path.endsWith(`/${m}.rs`) || path.includes(`/${m}/`));
-        // A macro_rules! inside a function or an inline module is in scope only to the end of
-        // that block, so a call in another file never reaches it (ripgrep's `matches!` test helper).
-        const global = free(globalName.get(e.name!)).filter((n) => reachable(e.file, n.path) && inModule(n.path) && !(isMacro(n) && rustEnclosed(n, perFileName)));
+        // A macro_rules! in a function or an inline module is in scope to the end of that block,
+        // which another file reaches only as one of that module's child module files.
+        const scope = (n: NodeV1) => macroScopes.get(n.id);
+        const global = free(globalName.get(e.name!)).filter((n) => reachable(e.file, n.path) && inModule(n.path)
+          && (n.path === e.file || !scope(n) || e.file.startsWith(scope(n)!.folder ?? "\0")));
         // Arms by name only for a call with no path: a path the follower above could not
         // settle may lead to a re-export or outside the repository, not to these arms.
         const one = (list: NodeV1[]) => (list.length === 1 || (e.rustForm === "free" && !e.rustPath && rustCfgArms(list, rustPathCtx.cfgGated)) ? list : undefined);
@@ -872,10 +875,15 @@ export function resolveEdges(
         // that name: `.clone()`, `.as_ref()` and `.and_then()` were right 1 of 10 in ripgrep.
         // A generic parameter keeps the name, as its bound, not its name, says what it has.
         const generic = !!e.rustChain?.type && /^[A-Z]\d?$/.test(e.rustChain.type);
-        // In its own file such a method is still a guess: a file implementing Clone does not own `.clone()` on a String.
-        const untyped = e.rustForm === "method" && !generic;
-        const only = one(local) ?? (untyped ? undefined : one(global));
-        if (only) for (const arm of only) add(e.source, arm.id, "calls", stated(local.length && !untyped ? "extracted" : "inferred"));
+        const only = one(local) ?? (e.rustForm === "method" && !generic ? undefined : one(global));
+        // A method by name alone is a guess even in its own file (a file implementing Clone does not
+        // own `.clone()` on a String or a `T`), as is a file's own macro called outside its block.
+        const inBlock = (n: NodeV1) => {
+          const lines = scope(n)?.lines;
+          const [from, to] = lines ? byId.get(e.source)!.span.match(/\d+/g)!.map(Number) : [];
+          return !lines || (lines[0] <= from! && to! <= lines[1]);
+        };
+        if (only) for (const arm of only) add(e.source, arm.id, "calls", stated(local.length && e.rustForm !== "method" && inBlock(arm) ? "extracted" : "inferred"));
         else if (global.length > 1 && e.rustForm === "free") opts.unresolvedCalls?.push({ source: e.source, name: e.name!, through: e.rustPath ?? `${global.length} definitions of that name` });
         continue;
       }
@@ -895,17 +903,6 @@ export function resolveEdges(
     }
   }
   return out;
-}
-
-/** Whether `node` sits in the body of a function or module of its own file. */
-function rustEnclosed(node: NodeV1, perFileName: Map<string, Map<string, NodeV1[]>>): boolean {
-  const lines = (span: string) => span.match(/\d+/g)!.map(Number); // "L12-L30"
-  const [from, to] = lines(node.span);
-  return [...perFileName.get(node.path)!.values()].flat().some((o) => {
-    if (o === node || (o.kind !== "function" && o.kind !== "module")) return false;
-    const [a, b] = lines(o.span);
-    return a <= from && to <= b;
-  });
 }
 
 function push<T>(map: Map<string, T[]>, key: string, val: T): void {
