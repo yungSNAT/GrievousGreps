@@ -1026,7 +1026,7 @@ function rustMacroScope(def: TsNode, rel: string): { lines: [number, number]; fo
     if (at.type !== "mod_item" || rustAttr(at, /^#\[\s*macro_use\b/)) continue;
     // `mod a { mod b; }` in src/lib.rs reads b from src/a/b.rs; in src/x.rs, from src/x/a/b.rs.
     const base = /(?:^|\/)(?:lib|main|mod)\.rs$/.test(rel) ? rel.slice(0, rel.lastIndexOf("/") + 1) : `${rel.slice(0, -3)}/`;
-    const mods = [rustInlineModule(at), at.childForFieldName?.("name")?.text ?? ""].filter(Boolean);
+    const mods = [rustInlineModule(at), at.childForFieldName!("name")!.text].filter(Boolean);
     return { lines, folder: `${base}${mods.join("/").replaceAll("::", "/")}/` };
   }
   return undefined;
