@@ -1,0 +1,43 @@
+{
+  "graph": "clean.json",
+  "nodes": 4,
+  "symbolNodes": 3,
+  "edges": 4,
+  "byKind": {
+    "function": 2,
+    "file": 1,
+    "class": 1
+  },
+  "byOrigin": {
+    "tree-sitter": 2,
+    "lsp": 1,
+    "?": 1
+  },
+  "byRelation": {
+    "contains": 1,
+    "calls": 2,
+    "imports": 1
+  },
+  "byConfidence": {
+    "extracted": 2,
+    "lsp_resolved": 1,
+    "inferred": 1
+  },
+  "resolution": {
+    "calls": 2,
+    "resolvedToNode": 2,
+    "resolvedPct": 100,
+    "unresolvedExternalImports": 1
+  },
+  "connectivity": {
+    "orphanSymbolNodes": 1,
+    "orphanPct": 33
+  },
+  "invariants": {
+    "ok": true,
+    "danglingEdges": 0,
+    "selfLoopCalls": 1,
+    "violations": 0,
+    "sample": []
+  }
+}

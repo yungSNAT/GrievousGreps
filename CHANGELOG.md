@@ -69,6 +69,7 @@ Built on Trail-Code 0.28.0. Sections below this one are upstream's.
 
 - **`trail upgrade`**, which would have installed upstream's package over this build, now refuses.
 - **Upstream's deployment, blast workflows and branding images.** `.github/upstream-removed.txt` lists them.
+- **`scripts/graph-quality.mjs`.** `gg-bench graph-quality [<wiring.json | repository>] [--json] [--strict]` in `rust/gg-bench` prints the same reports and exit codes for a graph of objects, and exits 1 on a graph the script threw on (a file holding `null`, a `nodes` or `edges` that is not a list, or a `null` element). It also exits 1 on any other element that is not an object, which the script counted as a node or edge with no fields. An unknown argument now exits 2.
 
 ### Fixed
 
