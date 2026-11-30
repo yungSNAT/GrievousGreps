@@ -28,7 +28,7 @@ import {
   federateGrep,
   federateMap,
   federateSkeleton,
-  readWorkspace,
+  loadWorkspace,
 } from '../graph/workspace.js';
 import { recordLookup } from '../cloud/lookup-activity.js';
 import { canonicalToolName } from './tool-names.js';
@@ -265,7 +265,7 @@ export async function callTool(
 ): Promise<{ text: string; isError: boolean }> {
   try {
     const name = canonicalToolName(requestedName);
-    const ws = readWorkspace(root, dirOverride);
+    const ws = loadWorkspace(root, dirOverride); // a linked child is refused, not answered from the parent
     // Freshness first: an answer that cites file:line has to be about the code as
     // it is right now, including edits nobody has committed (or even saved through
     // this agent). ~3ms when nothing moved; a structural, $0 rebuild when it did.
