@@ -26,10 +26,15 @@ struct Turn {
     stated_calls: bool,
 }
 
-/// Claude Code's folder for the current directory, as the script named it.
+/// Claude Code's folder for the current directory: every character of its path that is not an
+/// ASCII letter or digit becomes '-', so `C:\Code\a_b` is `C--Code-a-b`.
 pub fn default_dir() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let slug = cwd.to_string_lossy().replace(['/', '.'], "-");
+    let slug: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
     let mut dir = std::env::home_dir()
         .unwrap_or_default()
         .join(".claude")
