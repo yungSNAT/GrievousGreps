@@ -72,6 +72,7 @@ Built on Trail-Code 0.28.0. Sections below this one are upstream's.
 
 ### Fixed
 
+- **The skill's `callers` section names the node id form.** It listed bare, qualified and package-qualified symbols only, though `callers` has accepted a `path#symbol` node id since #174.
 - **A `..` after a link is taken as the system takes it when trail picks a program to start.** A working folder written as `lk/../wk` is now also known by its real folder's identity, so a bind mount of that folder on PATH is passed over; and an absolute program path such as `r/lk/../.bin/tool` is judged by the folder it really opens, so a `node_modules/.bin` or Yarn bin folder reached that way is refused.
 - A language server that never answers can no longer extend the readiness wait past its configured deadline.
 - **PHP group `use` imports and 2 R extraction checks now match the language rules.** Depth extraction now keeps the group namespace prefix on `use App\Models\{User, Post};` import specifiers (including nested qualified clauses), ignores `UseMethod()` calls without a string-literal `generic` argument when collecting S3 generics, and skips plain `#` comment lines instead of ending a preceding roxygen block.
