@@ -170,6 +170,9 @@ describe("walkDir filtering", () => {
     try {
       const files = walkDir(root, undefined, { followNestedRepos: true });
       assert.ok(files.includes(join(child, "inner.ts")));
+      // With no other git on PATH the walk falls back to the filesystem.
+      process.env.PATH = join(root, "tools");
+      assert.ok(walkDir(root, undefined, { followNestedRepos: true }).includes(join(child, "inner.ts")));
     } finally {
       process.env.PATH = path;
     }
