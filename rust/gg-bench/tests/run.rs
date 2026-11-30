@@ -331,6 +331,10 @@ fn a_path_resolves_dots_by_name() {
         absolute(Path::new("a/../b/./c")).unwrap(),
         cwd.join("b").join("c")
     );
+    assert_eq!(
+        gg_bench::run::under(Path::new("/"), &["..", "x"]),
+        Path::new("/x")
+    );
 }
 
 #[test]

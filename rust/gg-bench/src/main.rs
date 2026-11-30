@@ -52,6 +52,19 @@ enum Command {
     /// hit@1, hit@3 and hit@10, then every question with no relevant file among the first 3.
     /// The answers are kept under the work folder's `answers/`.
     Ask(AskArgs),
+    /// Report a built graph's shape (nodes by kind and origin, edges by relation and confidence,
+    /// call resolution, orphan symbols) and check its structural invariants.
+    GraphQuality {
+        /// A `wiring.json`, or a repository with `graft/.graph/wiring.json` or `graft/wiring.json`.
+        #[arg(default_value = ".")]
+        graph: String,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Exit 1 when an invariant fails.
+        #[arg(long)]
+        strict: bool,
+    },
 }
 
 /// The retrieval set beside this crate: semble's, as vendored in benchmark/ask/semble.
@@ -279,6 +292,29 @@ fn score_command(bench: &Path, name: &str, answers_path: &Path) -> Result<String
     Ok(format!("{report:#}\n"))
 }
 
+fn graph_quality(graph: &str, json: bool, strict: bool) -> ExitCode {
+    let Some(path) = gg_bench::quality::find(graph) else {
+        eprintln!("no graph found at {graph} (run `graft build` first)");
+        return ExitCode::from(2);
+    };
+    let report = match gg_bench::quality::report(&path) {
+        Ok(report) => report,
+        Err(e) => {
+            eprintln!("graph-quality: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if json {
+        println!("{report:#}");
+    } else {
+        print!("{}", gg_bench::quality::render(&report));
+    }
+    if strict && report["invariants"]["ok"] != true {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
@@ -287,6 +323,11 @@ fn main() -> ExitCode {
         Command::Lsp(args) => lsp_command(cli.bench, args),
         Command::LspTruth(args) => lsp_truth_command(cli.bench, args),
         Command::Ask(args) => ask_command(args),
+        Command::GraphQuality {
+            graph,
+            json,
+            strict,
+        } => return graph_quality(&graph, json, strict),
     };
     match result {
         Ok(out) => {

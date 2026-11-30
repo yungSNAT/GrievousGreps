@@ -1,0 +1,10 @@
+graph-quality — clean.json
+  nodes 4 (3 symbols) · edges 4
+  kinds:      function=2 file=1 class=1
+  origin:     tree-sitter=2 lsp=1 ?=1
+  relations:  contains=1 calls=2 imports=1
+  confidence: extracted=2 lsp_resolved=1 inferred=1
+  calls resolved: 2/2 (100%)
+  orphan symbols: 1/3 (33%)
+  INVARIANTS: OK ✓
+  note: 1 self-loop calls
