@@ -21,7 +21,7 @@
  * CLI print/exit wrappers and the per-child build orchestration live in
  * `workspace-cli.ts`; `mcp/tools.ts` calls the federate* functions directly.
  */
-import { existsSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { readFileInside, resolveInside, trustedBaseFor, writeFileInside } from "../util/safe-fs.js";
 import { contextDirFor } from "../context/node-file.js";
@@ -77,19 +77,39 @@ export function workspacePath(root: string, override?: string): string {
  * path, a symlink — would point federated queries at another tree, so the whole
  * index is treated as foreign. */
 export function readWorkspace(root: string, override?: string): WorkspaceV1 | null {
-  const path = workspacePath(root, override);
   try {
-    const text = readFileInside(trustedBaseFor(root, contextDirFor(root, override)), path);
-    if (text === null) return null;
-    const parsed = JSON.parse(text) as Partial<WorkspaceV1>;
-    if (parsed.version !== 1 || !Array.isArray(parsed.children)) return null;
-    const children = parsed.children.map(String);
-    if (!children.every(isChildName)) return null;
-    for (const c of children) resolveInside(root, c); // throws on a symlinked child; a removed one is fine
-    return { version: 1, children };
+    return loadWorkspace(root, override);
   } catch {
     return null;
   }
+}
+
+/** {@link readWorkspace}, but an index listing a child that is a symlink throws, naming it,
+ * so a query refuses the workspace instead of answering from the parent's own graph. */
+export function loadWorkspace(root: string, override?: string): WorkspaceV1 | null {
+  let children: string[];
+  try {
+    const text = readFileInside(trustedBaseFor(root, contextDirFor(root, override)), workspacePath(root, override));
+    if (text === null) return null;
+    const parsed = JSON.parse(text) as Partial<WorkspaceV1>;
+    if (parsed.version !== 1 || !Array.isArray(parsed.children)) return null;
+    children = parsed.children.map(String);
+    if (!children.every(isChildName)) return null;
+  } catch {
+    return null;
+  }
+  for (const c of children) {
+    let linked: boolean;
+    try {
+      linked = lstatSync(join(root, c)).isSymbolicLink();
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; // a removed child is fine
+      return null; // a name the file system refuses, as for any other foreign index
+    }
+    // The child's name only: the workspace's own location stays out of a tool's answer.
+    if (linked) throw new Error(`refusing to follow a symlink: ${c}`);
+  }
+  return { version: 1, children };
 }
 
 const isChildName = (c: string): boolean => c !== "" && c !== "." && c !== ".." && !/[\\/:]/.test(c);
