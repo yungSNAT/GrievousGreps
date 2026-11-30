@@ -9,6 +9,7 @@ import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
+import { TOML_OPTIONS } from "./cargo-targets.js";
 import {
   containedRealpath,
   MAX_LOCKFILE_BYTES,
@@ -159,7 +160,7 @@ function scanLockfiles(
 
 function parseCargoLock(lockPath: string): LockPackage[] {
   const raw = readBoundedRegularFile(lockPath, MAX_LOCKFILE_BYTES);
-  const parsed = parseToml(raw) as { package?: unknown };
+  const parsed = parseToml(raw, TOML_OPTIONS) as { package?: unknown };
   if (!Array.isArray(parsed.package)) return [];
   const pkgs: LockPackage[] = [];
   for (const item of parsed.package) {

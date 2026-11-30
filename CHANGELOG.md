@@ -72,7 +72,7 @@ Built on Trail-Code 0.28.0. Sections below this one are upstream's.
 
 ### Fixed
 
-- **A `Cargo.toml` with a 64-bit integer past 2^53 is read again.** Such a value in `[package.metadata]` or `[workspace.metadata]` (a seed or build id) made the whole manifest unreadable, so its crate's name, targets and `crate-source` lookup were lost; integers now read as Cargo reads them.
+- **A `Cargo.toml` or `Cargo.lock` with a 64-bit integer past 2^53-1 is read again.** Such a value in `[package.metadata]` or `[workspace.metadata]` (a seed or build id) made the whole manifest unreadable, so its crate's name, targets and `crate-source` lookup were lost. The 64-bit signed integers Cargo reads are now read; larger ones are accepted too, though Cargo refuses them.
 - **The skill's `callers` section names the node id form.** It listed bare, qualified and package-qualified symbols only, though `callers` has accepted a `path#symbol` node id since #174.
 - A language server that never answers can no longer extend the readiness wait past its configured deadline.
 - **PHP group `use` imports and 2 R extraction checks now match the language rules.** Depth extraction now keeps the group namespace prefix on `use App\Models\{User, Post};` import specifiers (including nested qualified clauses), ignores `UseMethod()` calls without a string-literal `generic` argument when collecting S3 generics, and skips plain `#` comment lines instead of ending a preceding roxygen block.

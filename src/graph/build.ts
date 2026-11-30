@@ -361,7 +361,7 @@ function readRustCrates(root: string, repoFiles: string[], errors: string[]): { 
     if (text === null) continue;
     let doc: Record<string, unknown>;
     try {
-      doc = parseToml(text, { ...TOML_OPTIONS, integersAsBigInt: false }); // red-first only: reverted next commit
+      doc = parseToml(text, TOML_OPTIONS);
     } catch {
       continue; // readCargoTargets reports a manifest that is not TOML
     }
