@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -29,6 +30,9 @@ pub struct Options {
     pub repos: Vec<Repo>,
     pub work: PathBuf,
     pub verbose: bool,
+    /// Score a repository from the answers an earlier run in `work` kept for the same build
+    /// (`--resume`). Off by default: a rebuilt working tree prints the same version line.
+    pub resume: bool,
 }
 
 /// An absolute path as given; any other made absolute against the working folder, with `.` and
@@ -359,29 +363,89 @@ impl<'a> Build<'a> {
     }
 }
 
+/// The answers an earlier run in this work folder kept for the repository, when the same known
+/// tool version answered under the same Node at the same commit and every truth symbol has one,
+/// so a stopped run resumes where it stopped. Any other kept file is asked again, as is a version
+/// ending `-dirty`: a working tree rebuilt with other changes prints the same line.
+fn kept(
+    file: &Path,
+    stamp: &str,
+    truth: &[(String, Entry)],
+) -> Option<serde_json::Map<String, Value>> {
+    let version = stamp.lines().next().unwrap_or_default();
+    if version == "unknown"
+        || version.ends_with("-dirty")
+        || fs::read_to_string(file.with_extension("stamp")).ok()? != stamp
+    {
+        return None;
+    }
+    let answers: serde_json::Map<String, Value> = read_json(file).ok()?;
+    truth
+        .iter()
+        .all(|(symbol, _)| answers.contains_key(symbol))
+        .then_some(answers)
+}
+
+/// Keeps the answers for `gg-bench score` and, when it has a stamp, a resumed run. The stamp is
+/// removed first and written last, so a file a stop cut short, or one another build is rewriting,
+/// is never reused.
+fn keep(
+    file: &Path,
+    stamp: Option<&str>,
+    answers: serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    let stamp_file = file.with_extension("stamp");
+    match fs::remove_file(&stamp_file) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => fs::write(file, format!("{:#}\n", Value::Object(answers))),
+    }
+    .and_then(|()| stamp.map_or(Ok(()), |stamp| fs::write(&stamp_file, stamp)))
+    .map_err(|e| format!("cannot write {}: {e}", file.display()))
+}
+
 /// One build under `label`, scored: 'ambitious but rubbish' is the result this table exists to catch.
 fn score_repo(
     opts: &Options,
     repo: &Repo,
     source: &Path,
-    tool: &Path,
+    (tool, version): (&Path, &str),
+    node: &str,
     label: &str,
 ) -> Result<Summary, String> {
     let truth = read_truth(&opts.bench, &repo.name)?;
-    let build = Build::start(opts, repo, source, tool, label)?;
-    let (mut scores, mut unreadable, mut answers) = (Vec::new(), 0, serde_json::Map::new());
-    for (symbol, entry) in &truth {
-        let (score, answer) = build.ask(symbol, entry)?;
-        unreadable += usize::from(answer.is_none());
-        scores.push(score);
-        answers.insert(symbol.clone(), answer.unwrap_or(Value::Null));
+    let dir = under(&opts.work, &["answers", label]);
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let file = dir.join(format!("{}.json", repo.name));
+    let stamp = format!("{version}\n{node}\n{}\n", repo.sha);
+    let (mut scores, mut unreadable) = (Vec::new(), 0);
+    if let Some(answers) = opts.resume.then(|| kept(&file, &stamp, &truth)).flatten() {
+        eprintln!(
+            "benchmark: {label} {}: scoring the answers kept in {}",
+            repo.name,
+            file.display()
+        );
+        let none = Value::Object(serde_json::Map::new());
+        for (symbol, entry) in &truth {
+            let answer = Some(&answers[symbol]).filter(|a| !a.is_null());
+            unreadable += usize::from(answer.is_none());
+            scores.push(
+                score_symbol(entry, answer.unwrap_or(&none), repo.rules)
+                    .map_err(|e| format!("{label} {} {symbol}: {e}", repo.name))?,
+            );
+        }
+    } else {
+        let started = Build::start(opts, repo, source, tool, label)?;
+        let mut answers = serde_json::Map::new();
+        for (symbol, entry) in &truth {
+            let (score, answer) = started.ask(symbol, entry)?;
+            unreadable += usize::from(answer.is_none());
+            scores.push(score);
+            answers.insert(symbol.clone(), answer.unwrap_or(Value::Null));
+        }
+        // No stamp for a set with an unreadable answer (a killed child, a broken tool), so a
+        // resumed run asks again.
+        keep(&file, (unreadable == 0).then_some(stamp.as_str()), answers)?;
     }
-    // Kept so the answers can be read or scored again (`gg-bench score`) after the run.
-    let kept = under(&opts.work, &["answers", label]);
-    let file = kept.join(format!("{}.json", repo.name));
-    fs::create_dir_all(&kept)
-        .and_then(|()| fs::write(&file, format!("{:#}\n", Value::Object(answers))))
-        .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     // A broken tool must not pass as a recall of 0.00.
     if unreadable == scores.len() {
         return Err(format!(
@@ -389,7 +453,8 @@ fn score_repo(
             repo.name
         ));
     }
-    remove(&build.copy)?;
+    // The copy Build::start made, or one a run stopped before removing.
+    remove(&under(&opts.work, &["run", label, &repo.name]))?;
     Ok(summarise(&scores))
 }
 
@@ -441,28 +506,79 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
+/// `<work>/run.lock`, held until dropped. Closing the file alone does not release a `flock` whilst
+/// a child forked by another thread, and not yet exec'd, holds a copy of the descriptor, so drop
+/// unlocks it explicitly.
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Holds `<work>/run.lock` until the returned guard is dropped, so 2 runs never share the copies
+/// and kept answers in one work folder. The system releases it if the process dies.
+fn lock(work: &Path) -> Result<Lock, String> {
+    let path = work.join("run.lock");
+    let file = File::create(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Lock(file)),
+        Err(TryLockError::WouldBlock) => Err(format!(
+            "another gg-bench run holds {}; wait for it to finish or pass another --work.",
+            path.display()
+        )),
+        Err(TryLockError::Error(e)) => Err(format!("cannot lock {}: {e}", path.display())),
+    }
+}
+
 /// Fetches and scores every repository, then returns the report the README carries.
 pub fn run(opts: &Options) -> Result<String, String> {
+    let _lock = lock(&opts.work)?;
     let node = node_version(&opts.node)?;
-    let mut upstream = opts.baseline.as_ref().map(|_| Summaries::new());
+    let version = |tool: &Path| tool_version(&opts.node, tool, &opts.work);
+    let patched_version = version(&opts.tool);
+    let baseline = opts.baseline.as_deref().map(|tool| (tool, version(tool)));
+    let mut upstream = baseline.as_ref().map(|_| Summaries::new());
     let mut patched = HashMap::new();
     for repo in &opts.repos {
         let source = fetch_repo(repo, &opts.work)?;
-        if let (Some(baseline), Some(upstream)) = (&opts.baseline, upstream.as_mut()) {
+        if let (Some((tool, version)), Some(upstream)) = (&baseline, upstream.as_mut()) {
             upstream.insert(
                 repo.name.clone(),
-                score_repo(opts, repo, &source, baseline, "upstream")?,
+                score_repo(opts, repo, &source, (tool, version), &node, "upstream")?,
             );
         }
         patched.insert(
             repo.name.clone(),
-            score_repo(opts, repo, &source, &opts.tool, "patched")?,
+            score_repo(
+                opts,
+                repo,
+                &source,
+                (&opts.tool, &patched_version),
+                &node,
+                "patched",
+            )?,
         );
     }
-    Ok(report(opts, &node, upstream.as_ref(), &patched))
+    Ok(report(
+        opts,
+        &node,
+        baseline
+            .as_ref()
+            .map(|(tool, version)| (*tool, version.as_str())),
+        upstream.as_ref(),
+        (&patched_version, &patched),
+    ))
 }
 
-fn report(opts: &Options, node: &str, upstream: Option<&Summaries>, patched: &Summaries) -> String {
+fn report(
+    opts: &Options,
+    node: &str,
+    baseline: Option<(&Path, &str)>,
+    upstream: Option<&Summaries>,
+    (version, patched): (&str, &Summaries),
+) -> String {
     let in_order = |summaries: &'_ Summaries| {
         opts.repos
             .iter()
@@ -470,18 +586,10 @@ fn report(opts: &Options, node: &str, upstream: Option<&Summaries>, patched: &Su
             .collect::<Vec<_>>()
     };
     let mut out = format!("Node {node}, {} UTC\n", utc_date(SystemTime::now()));
-    if let Some(baseline) = &opts.baseline {
-        out += &format!(
-            "Upstream: {} ({})\n",
-            baseline.display(),
-            tool_version(&opts.node, baseline, &opts.work)
-        );
+    if let Some((tool, version)) = baseline {
+        out += &format!("Upstream: {} ({version})\n", tool.display());
     }
-    out += &format!(
-        "Patched: {} ({})\n\n",
-        opts.tool.display(),
-        tool_version(&opts.node, &opts.tool, &opts.work)
-    );
+    out += &format!("Patched: {} ({version})\n\n", opts.tool.display());
     let (upstream_list, patched_list) = (upstream.map(in_order), in_order(patched));
     out += &overall_line(upstream_list.as_deref(), &patched_list);
     out += &format!("\n\n{}\n\n", recall_table(&opts.repos, upstream, patched));
@@ -491,4 +599,16 @@ fn report(opts: &Options, node: &str, upstream: Option<&Summaries>, patched: &Su
     out += &detail_table(&opts.repos, "Patched", patched);
     out.push('\n');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_dropped_lock_is_free_whilst_a_copy_of_its_descriptor_is_open() {
+        let work = tempfile::tempdir().unwrap();
+        let held = super::lock(work.path()).unwrap();
+        let _copy = held.0.try_clone().unwrap();
+        drop(held);
+        super::lock(work.path()).unwrap();
+    }
 }
