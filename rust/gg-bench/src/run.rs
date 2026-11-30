@@ -54,13 +54,18 @@ pub fn under(work: &Path, names: &[&str]) -> PathBuf {
     )
 }
 
-fn normal(path: &Path) -> PathBuf {
+/// `path` with `.` and `..` resolved by name, as Node's `path.normalize` does: a relative path keeps
+/// the `..` it cannot resolve.
+pub(crate) fn normal(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
-            Component::ParentDir => {
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
                 out.pop();
             }
+            Component::ParentDir if out.has_root() => {}
             Component::CurDir => {}
             other => out.push(other),
         }

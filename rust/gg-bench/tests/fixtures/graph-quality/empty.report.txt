@@ -1,0 +1,9 @@
+graph-quality — empty.json
+  nodes 0 (0 symbols) · edges 0
+  kinds:      
+  origin:     
+  relations:  
+  confidence: 
+  calls resolved: 0/0 (null%)
+  orphan symbols: 0/0 (null%)
+  INVARIANTS: OK ✓
