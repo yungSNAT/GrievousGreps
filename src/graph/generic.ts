@@ -1023,10 +1023,10 @@ function rustInlineModule(item: TsNode): string {
  * or when a `use` beside it (`pub(crate) use m;`) gives it a path, which is not followed. */
 function rustMacroScope(def: TsNode, rel: string): { lines: [number, number]; folder: string | null } | undefined {
   if (rustAttr(def, /^#\[\s*macro_export\b/)) return undefined;
-  const named = new RegExp(`\\b${def.childForFieldName!("name")!.text}\\b`);
+  const name = def.childForFieldName!("name")!.text;
   for (let i = 0; i < def.parent!.namedChildCount!; i++) {
     const sibling = def.parent!.namedChild!(i)!;
-    if (sibling.type === "use_declaration" && named.test(sibling.text)) return undefined;
+    if (sibling.type === "use_declaration" && sibling.text.split(/\W+/).includes(name)) return undefined;
   }
   for (let at = def.parent; at; at = at.parent) {
     const lines: [number, number] = [at.startPosition.row + 1, at.endPosition.row + 1];
