@@ -1,0 +1,25 @@
+graph-quality — broken.json
+  nodes 7 (6 symbols) · edges 7
+  kinds:      function=2 method=2 file=1 macro=1 struct=1
+  origin:     tree-sitter=1 ?=4 lsp=2
+  relations:  calls=3 references=1 extends=1 uses=1 contains=1
+  confidence: extracted=3 guessed=1 inferred=1 lsp_dispatch=1 undefined=1
+  calls resolved: 1/3 (33%)
+  orphan symbols: 2/6 (33%)
+  INVARIANTS: FAIL ✗ (16 violations, 4 dangling)
+     - inverted span L5-L2: b.py#f
+     - dup id: b.py#f
+     - empty name: b.py#f
+     - bad kind 'macro': b.py#g
+     - bad span '3-4': b.py#g
+     - empty name: b.py#h
+     - bad span 'undefined': b.py#h
+     - empty name: b.py#k
+     - inverted span L10-L9: b.py#k
+     - dangling calls target: b.py#f → b.py#missing
+     - bad confidence 'guessed'
+     - dangling source: b.py#gone
+     - bad relation 'uses'
+     - bad confidence 'undefined'
+     - dangling contains target: b.py → b.py#nowhere
+  note: 1 self-loop calls
