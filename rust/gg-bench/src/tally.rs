@@ -5,7 +5,7 @@
 //! the same ratio at bucket resolution; this shows which turns and why.
 
 use std::fs;
-use std::path::{MAIN_SEPARATOR_STR, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
@@ -28,21 +28,16 @@ struct Turn {
 
 /// Claude Code's folder for the current directory: every character of its path that is not an
 /// ASCII letter or digit becomes '-', so `C:\Code\a_b` is `C--Code-a-b`.
-pub fn default_dir() -> PathBuf {
-    let cwd = std::env::current_dir().unwrap_or_default();
+pub fn default_dir() -> Result<PathBuf, String> {
+    let cwd =
+        std::env::current_dir().map_err(|e| format!("cannot read the current directory: {e}"))?;
     let slug: String = cwd
         .to_string_lossy()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    let mut dir = std::env::home_dir()
-        .unwrap_or_default()
-        .join(".claude")
-        .join("projects")
-        .into_os_string();
-    dir.push(MAIN_SEPARATOR_STR);
-    dir.push(slug);
-    PathBuf::from(dir)
+    let home = std::env::home_dir().ok_or("cannot find the home directory")?;
+    Ok(home.join(".claude").join("projects").join(slug))
 }
 
 /// What JavaScript's `\s` and `trim` match: Unicode's White_Space without U+0085, plus U+FEFF.
@@ -384,5 +379,46 @@ mod tests {
     fn an_even_median_rounds_half_up() {
         assert_eq!(median(vec![3, 1, 2, 4]), 3);
         assert_eq!(median(vec![]), 0);
+    }
+
+    #[test]
+    fn a_tally_reads_its_scale_and_refuses_what_is_not_one() {
+        assert_eq!(tally("graft saved 1.2m tokens"), Some((1.2e6, false)));
+        assert_eq!(tally("graft saved ~12.4K tokens"), Some((12_400.0, false)));
+        for no in [
+            "graftsaved 5 tokens",
+            "grafts saved 5 tokens",
+            "graft said 5 tokens",
+            "graft saved ~ tokens",
+            "graft saved 5 things",
+            "graft saved 5k things",
+            "graft saved 5m",
+        ] {
+            assert_eq!(tally(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn a_footer_of_only_commas_counts_as_zero() {
+        assert_eq!(footers("[graft] tokens saved ≈ ,"), (1, 0));
+        assert_eq!(footers("[graft] tokens saved ≈ x"), (0, 0));
+        assert_eq!(js_number(""), 0.0);
+        assert!(js_number("1.2.3").is_nan());
+    }
+
+    #[test]
+    fn javascript_truthiness_and_message_text() {
+        let truthy_of = |v: Value| truthy(Some(&v));
+        assert!(!truthy(None) && !truthy_of(json!(null)) && !truthy_of(json!(false)));
+        assert!(!truthy_of(json!(0)) && !truthy_of(json!("")));
+        assert!(truthy_of(json!(1)) && truthy_of(json!("x")) && truthy_of(json!([])));
+        assert_eq!(text_of(Some(&json!(5))), "");
+        assert_eq!(text_of(None), "");
+        let parts = json!([{"type": "text", "text": "a"}, {"type": "image"}, {"type": "text", "text": "b"}]);
+        assert_eq!(text_of(Some(&parts)), "a\n\nb");
+        assert!(!is_user_prompt(&json!({"type": "user", "message": {}})));
+        assert!(is_user_prompt(
+            &json!({"type": "user", "message": {"content": "hi"}})
+        ));
     }
 }

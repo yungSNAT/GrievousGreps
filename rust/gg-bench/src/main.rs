@@ -191,7 +191,16 @@ fn work_folder(work: Option<PathBuf>) -> Result<PathBuf, String> {
 }
 
 fn tally_audit(dir: Option<String>, json: bool) -> ExitCode {
-    let dir = dir.unwrap_or_else(|| gg_bench::tally::default_dir().display().to_string());
+    let dir = match dir.map_or_else(
+        || gg_bench::tally::default_dir().map(|d| d.display().to_string()),
+        Ok,
+    ) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("tally-audit: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     if !Path::new(&dir).exists() {
         eprintln!("no transcripts at {dir}");
         return ExitCode::FAILURE;

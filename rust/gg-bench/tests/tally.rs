@@ -3,7 +3,7 @@
 //! which the script did not read.
 
 use std::fs;
-use std::path::{MAIN_SEPARATOR_STR, Path};
+use std::path::Path;
 use std::process::{Command, Output};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tally-audit");
@@ -83,10 +83,22 @@ fn the_default_folder_is_claude_codes_for_the_current_directory() {
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
     let dir = home.path().join(".claude").join("projects");
-    let want = format!("{}{MAIN_SEPARATOR_STR}{slug}", dir.display());
+    let want = dir.join(&slug).display().to_string();
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         format!("no transcripts at {want}\n")
     );
     assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn a_file_where_the_folder_should_be_exits_1() {
+    let out = tally_audit(Path::new(FIXTURES), &["graft.report.txt"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.starts_with("tally-audit: cannot read graft.report.txt"),
+        "{err}"
+    );
+    assert!(out.stdout.is_empty());
 }
