@@ -595,3 +595,15 @@ fn report(
     out.push('\n');
     out
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_dropped_lock_is_free_whilst_a_copy_of_its_descriptor_is_open() {
+        let work = tempfile::tempdir().unwrap();
+        let held = super::lock(work.path()).unwrap();
+        let _copy = held.0.try_clone().unwrap();
+        drop(held);
+        super::lock(work.path()).unwrap();
+    }
+}
