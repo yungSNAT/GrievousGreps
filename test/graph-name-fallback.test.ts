@@ -269,9 +269,9 @@ test("a Rust macro_rules! in nested inline modules of a non-root file reaches on
   assert.deepEqual(rustCalls(files, "src/x/a/d.rs#g"), []);
 });
 
-test("a Rust macro_rules! in a const block does not reach another file", () => {
+for (const item of ["const", "static"]) test(`a Rust macro_rules! in a ${item} block does not reach another file`, () => {
   const files = {
-    "src/a.rs": "const K: u8 = {\n    macro_rules! m {\n        () => { 1 };\n    }\n    m!()\n};\n",
+    "src/a.rs": `${item} K: u8 = {\n    macro_rules! m {\n        () => { 1 };\n    }\n    m!()\n};\n`,
     "src/b.rs": "fn f() -> u8 {\n    m!()\n}\n",
   };
   assert.deepEqual(rustCalls(files, "src/b.rs#f"), []);

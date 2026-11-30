@@ -863,7 +863,7 @@ export function resolveEdges(
         const local = free(perFileName.get(e.file)?.get(e.name!));
         const inModule = (path: string) =>
           !e.onlyModules || e.onlyModules.some((m) => path.endsWith(`/${m}.rs`) || path.includes(`/${m}/`));
-        // A macro_rules! in a function or an inline module is in scope to the end of that block,
+        // A macro_rules! in a function, const, static or inline module is in scope to the end of that block,
         // which another file reaches only as one of that module's child module files.
         const scope = (n: NodeV1) => macroScopes.get(n.id);
         const global = free(globalName.get(e.name!)).filter((n) => reachable(e.file, n.path) && inModule(n.path)
