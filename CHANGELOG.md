@@ -73,6 +73,7 @@ Built on Trail-Code 0.28.0. Sections below this one are upstream's.
 
 ### Fixed
 
+- **`blast` module labels no longer cut an emoji in half.** A long concept name with no word break cut at 30 UTF-16 units could end in a lone surrogate or split a flag or skin-toned emoji; the cut now falls on a character boundary before the limit.
 - **The MCP tools refuse a workspace whose index lists a linked child.** When a child folder named in `workspace.json` has become a symlink, every MCP tool now answers 'refusing to follow a symlink' with the child's name, instead of 'no wiring graph' from the parent's own graph.
 - **The skill's `callers` section names the node id form.** It listed bare, qualified and package-qualified symbols only, though `callers` has accepted a `path#symbol` node id since #174.
 - **A `..` after a link is taken as the system takes it when trail picks a program to start.** A working folder written as `lk/../wk` is now also known by its real folder's identity, so a bind mount of that folder on PATH is passed over; and an absolute program path such as `r/lk/../.bin/tool` is judged by the folder it really opens, so a `node_modules/.bin` or Yarn bin folder reached that way is refused.
