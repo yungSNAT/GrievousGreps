@@ -8,8 +8,6 @@ engines:
   lizard:
     exclude_paths:
       - "package-lock.json"
-      - "**/package-lock.json"
-      - "Cargo.lock"
       - "**/Cargo.lock"
   # Opengrep's security and secret rules flag the test suite's fixed inputs and
   # the dummy credentials its redaction tests feed in. It still scans src/,
