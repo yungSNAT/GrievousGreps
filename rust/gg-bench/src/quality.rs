@@ -234,8 +234,9 @@ fn orphans(symbols: &[&Value], edges: &[Value], ids: &HashSet<String>) -> usize 
 }
 
 /// The graph's nodes and edges. A missing or null list is empty, as in the script; a null graph,
-/// any other non-list or an element that is not an object made the script throw, so it must not
-/// pass as an empty graph.
+/// any other non-list or a null element made the script throw, so it must not pass as an empty
+/// graph. Any other element that is not an object, which the script read as one with no fields, is
+/// refused too.
 fn lists<'a>(graph: &'a Value, path: &Path) -> Result<(&'a [Value], &'a [Value]), String> {
     let not_a_graph = |why: &str| format!("{} is not a graph: {why}", path.display());
     if graph.is_null() {
