@@ -334,7 +334,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn open_canon_dir_rejects_parent_dir_component() {
-        let err = super::unix::open_canon_dir(std::path::Path::new("/tmp/../tmp"))
+        let err = super::unix::open_canon_dir(std::path::Path::new("/../tmp"))
             .expect_err("non-canonical path must fail");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert!(err.to_string().contains("non-canonical root path"));

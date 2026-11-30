@@ -215,9 +215,12 @@ mod tests {
     #[test]
     fn to_sqlite_i64_and_prepare_sidecar_reject_invalid_inputs() {
         assert_eq!(to_sqlite_i64(7, "df").expect("fits"), 7);
-        let err = to_sqlite_i64(usize::MAX, "body_len").expect_err("overflow");
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert!(err.to_string().contains("body_len"));
+        #[cfg(target_pointer_width = "64")]
+        {
+            let err = to_sqlite_i64(usize::MAX, "body_len").expect_err("overflow");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert!(err.to_string().contains("body_len"));
+        }
 
         let bad_ver = Some(AskIndex {
             version: 1,
