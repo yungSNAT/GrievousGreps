@@ -253,10 +253,36 @@ mod mac {
 }
 `,
     "src/has_macro/uses_macro.rs": "pub fn f() {\n    m!();\n}\n",
-    "src/other.rs": "pub fn g() {\n    m!();\n    u!();\n    x!();\n}\n",
+    "src/other.rs": "pub fn g() {\n    m!();\n    u!();\n    crate::x!();\n}\n",
   };
   assert.deepEqual(rustCalls(files, "src/has_macro/uses_macro.rs#f", true), ["src/lib.rs#m inferred"]);
   assert.deepEqual(rustCalls(files, "src/other.rs#g", true), ["src/lib.rs#u inferred", "src/lib.rs#x inferred"]);
+});
+
+test("a Rust macro_rules! in nested inline modules of a non-root file reaches only that module's child files", () => {
+  const files = {
+    "src/x.rs": "mod a {\n    mod b {\n        macro_rules! m {\n            () => {};\n        }\n\n        mod c;\n    }\n}\n",
+    "src/x/a/b/c.rs": "pub fn f() {\n    m!();\n}\n",
+    "src/x/a/d.rs": "pub fn g() {\n    m!();\n}\n",
+  };
+  assert.deepEqual(rustCalls(files, "src/x/a/b/c.rs#f", true), ["src/x.rs#m inferred"]);
+  assert.deepEqual(rustCalls(files, "src/x/a/d.rs#g"), []);
+});
+
+test("a Rust macro_rules! in a const block does not reach another file", () => {
+  const files = {
+    "src/a.rs": "const K: u8 = {\n    macro_rules! m {\n        () => { 1 };\n    }\n    m!()\n};\n",
+    "src/b.rs": "fn f() -> u8 {\n    m!()\n}\n",
+  };
+  assert.deepEqual(rustCalls(files, "src/b.rs#f"), []);
+});
+
+test("a Rust macro_rules! re-exported by a use in its module still links from another file as inferred", () => {
+  const files = {
+    "src/lib.rs": "mod mac {\n    macro_rules! m {\n        () => {};\n    }\n\n    pub(crate) use m;\n}\n",
+    "src/other.rs": "pub fn g() {\n    crate::mac::m!();\n}\n",
+  };
+  assert.deepEqual(rustCalls(files, "src/other.rs#g", true), ["src/lib.rs#m inferred"]);
 });
 
 test("a Rust call outside the block of its file's own nested macro_rules! links only as inferred", () => {
