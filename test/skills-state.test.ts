@@ -221,6 +221,16 @@ test("recordCorrected: one line per use; two corrected uses in a row mark it nee
   assert.deepEqual(statusLines(env).at(-1), { at: "2026-11-04T09:05:00.000Z", event: "status", skill: ID, from: "active", to: "needs-fix", reason: "failed-twice" });
 });
 
+test("recordCorrected: correcting the earlier use second still names the dates in order", () => {
+  const { env } = sandbox();
+  seed(env, entry({ status: "active" }));
+  for (const [i, day] of ["02", "04"].entries()) appendLedger(ID, use({ useId: `u-00000${i + 1}`, at: `2026-11-${day}T10:00:00.000Z` }), env);
+  recordCorrected(ID, "u-000002", env, new Date("2026-11-04T10:01:00.000Z"));
+  const s = recordCorrected(ID, "u-000001", env, new Date("2026-11-05T10:01:00.000Z"))!;
+  assert.equal(s.status, "needs-fix");
+  assert.equal(s.statusWhy, "corrected after its use on Nov 2 and Nov 4");
+});
+
 test("recordCorrected: a clean use between two corrected ones is not two in a row", () => {
   const { env } = sandbox();
   seed(env, entry({ status: "active" }));
