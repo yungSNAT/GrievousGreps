@@ -490,6 +490,8 @@ test("a workspace index naming anything but a plain, real child is foreign", (t)
   assert.throws(() => loadWorkspace(repo), /^Error: refusing to follow a symlink: linked$/, "loadWorkspace names the linked child, not its path");
   index(["../outside"]);
   assert.equal(loadWorkspace(repo), null, "loadWorkspace still reads a foreign index as none");
+  index(["a", "gone"]);
+  assert.deepEqual(loadWorkspace(repo)?.children, ["a", "gone"], "a removed child is fine");
   index(["a\u0000b"]);
   assert.equal(loadWorkspace(repo), null, "a child name the file system refuses reads as a foreign index");
   rmSync(join(repo, "graft", "workspace.json"));

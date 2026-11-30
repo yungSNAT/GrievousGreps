@@ -21,7 +21,7 @@
  * CLI print/exit wrappers and the per-child build orchestration live in
  * `workspace-cli.ts`; `mcp/tools.ts` calls the federate* functions directly.
  */
-import { existsSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { readFileInside, resolveInside, trustedBaseFor, writeFileInside } from "../util/safe-fs.js";
 import { contextDirFor } from "../context/node-file.js";
@@ -98,7 +98,17 @@ export function loadWorkspace(root: string, override?: string): WorkspaceV1 | nu
   } catch {
     return null;
   }
-  for (const c of children) resolveInside(root, c); // throws on a symlinked child; a removed one is fine
+  for (const c of children) {
+    let linked: boolean;
+    try {
+      linked = lstatSync(join(root, c)).isSymbolicLink();
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; // a removed child is fine
+      return null; // a name the file system refuses, as for any other foreign index
+    }
+    // The child's name only: the workspace's own location stays out of a tool's answer.
+    if (linked) throw new Error(`refusing to follow a symlink: ${c}`);
+  }
   return { version: 1, children };
 }
 
