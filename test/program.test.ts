@@ -396,6 +396,25 @@ test("findProgram (POSIX): a folder that is the working folder by identity (a bi
   assert.equal(look("/opt/bin", "/"), "/opt/bin/git", "the root as the working folder passes over only itself");
 });
 
+test("findProgram (POSIX): a working folder written with .. after a link is also known by its real folder's identity", () => {
+  // The system takes /r/lk/../wk, with lk a link to /deep/x, as /deep/wk; /mnt/b is a bind mount of /deep/wk.
+  const identity = ids({ "/": "1:1", "/r/wk": "1:2", "/deep/wk": "1:3", "/mnt/b": "1:3", "/mnt": "1:4", "/opt/bin": "1:5", "/opt": "1:6" });
+  const realpath = (dir: string) => (dir === "/r/lk/../wk" ? "/deep/wk" : dir);
+  const found = findProgram("git", { platform: "linux", env: { PATH: "/mnt/b:/opt/bin" }, cwd: "/r/lk/../wk", isFile: (f) => f.endsWith("/git"), realpath, folders: () => [], identity });
+  assert.equal(found, "/opt/bin/git");
+});
+
+test("admitted (POSIX): .. after a link in a program's path is taken from the link's target, as the system takes it", { skip: win }, (t) => {
+  const top = scratch(t);
+  const name = parse(tool(join(top, "deep", "node_modules", ".bin"))).base;
+  mkdirSync(join(top, "deep", "node_modules", "x"));
+  mkdirSync(join(top, "r"));
+  symlinkSync(join(top, "deep", "node_modules", "x"), join(top, "r", "lk"));
+  // The system opens deep/node_modules/.bin/<name>, a package runner's folder, though the path cleaned reads r/.bin.
+  assert.equal(admitted(`${top}/r/lk/../.bin/${name}`, { cwd: join(top, "elsewhere") }), false);
+  assert.equal(admitted(`${top}/gone/lk/../${name}`, { cwd: join(top, "elsewhere") }), false, "a program in a folder that does not exist");
+});
+
 test("admitted (Windows): .. is taken out of the path as written before links are followed, as Windows does", { skip: !win }, (t) => {
   const top = scratch(t);
   const repo = join(top, "repo");
