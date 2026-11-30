@@ -351,9 +351,11 @@ export function extractGeneric(rel: string, source: string, langName: string): E
       summary_state: "pending", summary: null, crux: null,
     });
     defs.push({ id, startIndex: whole.startIndex, endIndex: whole.endIndex, ...(owner ? { owner } : {}) });
-    if (langName === "rust") rustItems.push({ id, at: whole.startIndex, cfg: rustCfgGated(whole), mod: rustInlineModule(whole) });
-    const scope = whole.type === "macro_definition" ? rustMacroScope(whole, rel) : undefined;
-    if (scope) rustMacroScopes.push([id, scope]);
+    if (langName === "rust") {
+      rustItems.push({ id, at: whole.startIndex, cfg: rustCfgGated(whole), mod: rustInlineModule(whole) });
+      const scope = whole.type === "macro_definition" ? rustMacroScope(whole, rel) : undefined;
+      if (scope) rustMacroScopes.push([id, scope]);
+    }
   };
 
   if (entry.query) {
@@ -1014,15 +1016,21 @@ function rustInlineModule(item: TsNode): string {
   return names.join("::");
 }
 
-/** Where a `macro_rules!` in a function or an inline module stays in scope: the rows of the
- * block its textual scope ends with, and for a module the folder holding its child module files
- * (null for a function, which has none). Undefined when it reaches past its file: at the top
- * level, under `#[macro_export]`, or with `#[macro_use]` on each module it sits in. */
+/** Where a `macro_rules!` in a function, a const or static, or an inline module stays in scope:
+ * the rows of the block its textual scope ends with, and for a module the folder holding its
+ * child module files (null for the others, which have none). Undefined when it reaches past its
+ * file: at the top level, under `#[macro_export]`, with `#[macro_use]` on each module it sits in,
+ * or when a `use` beside it (`pub(crate) use m;`) gives it a path, which is not followed. */
 function rustMacroScope(def: TsNode, rel: string): { lines: [number, number]; folder: string | null } | undefined {
   if (rustAttr(def, /^#\[\s*macro_export\b/)) return undefined;
+  const named = new RegExp(`\\b${def.childForFieldName!("name")!.text}\\b`);
+  for (let i = 0; i < def.parent!.namedChildCount!; i++) {
+    const sibling = def.parent!.namedChild!(i)!;
+    if (sibling.type === "use_declaration" && named.test(sibling.text)) return undefined;
+  }
   for (let at = def.parent; at; at = at.parent) {
     const lines: [number, number] = [at.startPosition.row + 1, at.endPosition.row + 1];
-    if (at.type === "function_item") return { lines, folder: null };
+    if (at.type === "function_item" || at.type === "const_item" || at.type === "static_item") return { lines, folder: null };
     if (at.type !== "mod_item" || rustAttr(at, /^#\[\s*macro_use\b/)) continue;
     // `mod a { mod b; }` in src/lib.rs reads b from src/a/b.rs; in src/x.rs, from src/x/a/b.rs.
     const base = /(?:^|\/)(?:lib|main|mod)\.rs$/.test(rel) ? rel.slice(0, rel.lastIndexOf("/") + 1) : `${rel.slice(0, -3)}/`;
