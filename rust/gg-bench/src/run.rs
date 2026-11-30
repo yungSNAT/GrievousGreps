@@ -501,13 +501,24 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
-/// Holds `<work>/run.lock` until the returned file is dropped, so 2 runs never share the copies
+/// `<work>/run.lock`, held until dropped. Closing the file alone does not release a `flock` whilst
+/// a child forked by another thread, and not yet exec'd, holds a copy of the descriptor, so drop
+/// unlocks it explicitly.
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Holds `<work>/run.lock` until the returned guard is dropped, so 2 runs never share the copies
 /// and kept answers in one work folder. The system releases it if the process dies.
-fn lock(work: &Path) -> Result<File, String> {
+fn lock(work: &Path) -> Result<Lock, String> {
     let path = work.join("run.lock");
     let file = File::create(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(Lock(file)),
         Err(TryLockError::WouldBlock) => Err(format!(
             "another gg-bench run holds {}; wait for it to finish or pass another --work.",
             path.display()

@@ -143,7 +143,9 @@ struct RunArgs {
     verbose: bool,
     /// Score a repository from the answers an earlier run in the same --work folder kept, when
     /// the same tool version, Node and commit gave every one, so a stopped run carries on. A
-    /// version ending -dirty (uncommitted changes) is always asked again.
+    /// version ending -dirty (uncommitted changes) is always asked again. A build of edits made
+    /// after the commit stamp (tsc or npm run dev) prints the bare version: resume only a run of
+    /// one committed build.
     #[arg(long)]
     resume: bool,
     /// The Node that runs the tool.
