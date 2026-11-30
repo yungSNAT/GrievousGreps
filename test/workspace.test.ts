@@ -1001,7 +1001,8 @@ test("workspace skeleton & MCP graft_file_api: routes by child path prefix and r
       // graph, and reads nothing behind the link.
       const mcpChildLink = await callTool(p, "graft_file_api", { file: "repoB/src/b.ts" });
       assert.equal(mcpChildLink.isError, true);
-      assert.match(mcpChildLink.text, /refusing to follow a symlink: .*repoB/);
+      assert.match(mcpChildLink.text, /refusing to follow a symlink: repoB/);
+      assert.ok(!mcpChildLink.text.includes(p), "the refusal names the child, not the workspace's location");
       assert.doesNotMatch(mcpChildLink.text, /no wiring graph/);
       assert.doesNotMatch(mcpChildLink.text, /betaHandler/);
     }
