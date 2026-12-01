@@ -65,6 +65,16 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Of the turns in Claude Code's transcripts that used the tool, how many closed with the
+    /// one-line tally of what it saved, how close the number was to its footers' sum and whether
+    /// it named the call count. Both the graft and trail names count.
+    TallyAudit {
+        /// The transcripts folder; by default Claude Code's for this directory.
+        dir: Option<String>,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// The retrieval set beside this crate: semble's, as vendored in benchmark/ask/semble.
@@ -178,6 +188,32 @@ fn work_folder(work: Option<PathBuf>) -> Result<PathBuf, String> {
     )?;
     fs::create_dir_all(&work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
     Ok(work)
+}
+
+fn tally_audit(dir: Option<String>, json: bool) -> ExitCode {
+    let dir = match dir.map_or_else(
+        || gg_bench::tally::default_dir().map(|d| d.display().to_string()),
+        Ok,
+    ) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("tally-audit: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !Path::new(&dir).exists() {
+        eprintln!("no transcripts at {dir}");
+        return ExitCode::FAILURE;
+    }
+    match gg_bench::tally::report(Path::new(&dir)) {
+        Ok(report) if json => println!("{report:#}"),
+        Ok(report) => print!("{}", gg_bench::tally::render(&report, &dir)),
+        Err(e) => {
+            eprintln!("tally-audit: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn lsp_command(bench: PathBuf, args: LspArgs) -> Result<String, String> {
@@ -336,6 +372,7 @@ fn main() -> ExitCode {
             json,
             strict,
         } => return graph_quality(&graph, json, strict),
+        Command::TallyAudit { dir, json } => return tally_audit(dir, json),
     };
     match result {
         Ok(out) => {
