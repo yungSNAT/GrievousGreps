@@ -180,6 +180,9 @@ export interface RawEdge {
   /** The definitions in this file that a `#[cfg(…)]` attribute or an item macro gates: each
    * node id and the inline module path it sits in (`a::b`, or "" outside one). */
   rustCfgItems?: [string, string][];
+  /** The `macro_rules!` in this file nested in a function or an inline module: each node id,
+   * the rows of the block it is in scope to, and the folder of that module's child files. */
+  rustMacroScopes?: [string, { lines: [number, number]; folder: string | null }][];
   /** A `macro_rules!` this file defines, and whether every arm captures its items as `item` or
    * `tt` and emits each of those captures again. */
   rustMacroDef?: { name: string; emits: boolean };
