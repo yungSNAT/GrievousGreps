@@ -323,6 +323,7 @@ export function extractGeneric(rel: string, source: string, langName: string): E
   const spanSeen = new Set<number>();
   // Rust definitions, the inline module each sits in, and whether a `#[cfg(…)]` sits on each.
   const rustItems: { id: string; at: number; cfg: boolean; mod: string }[] = [];
+  const rustMacroScopes: NonNullable<RawEdge["rustMacroScopes"]> = [];
   // Mint one definition node from a whole-definition tree node. Shared by both
   // the tags.scm path and the walker fallback so id/span/signature/body_text are
   // built identically.
@@ -350,7 +351,11 @@ export function extractGeneric(rel: string, source: string, langName: string): E
       summary_state: "pending", summary: null, crux: null,
     });
     defs.push({ id, startIndex: whole.startIndex, endIndex: whole.endIndex, ...(owner ? { owner } : {}) });
-    if (langName === "rust") rustItems.push({ id, at: whole.startIndex, cfg: rustCfgGated(whole), mod: rustInlineModule(whole) });
+    if (langName === "rust") {
+      rustItems.push({ id, at: whole.startIndex, cfg: rustCfgGated(whole), mod: rustInlineModule(whole) });
+      const scope = whole.type === "macro_definition" ? rustMacroScope(whole, rel) : undefined;
+      if (scope) rustMacroScopes.push([id, scope]);
+    }
   };
 
   if (entry.query) {
@@ -374,6 +379,7 @@ export function extractGeneric(rel: string, source: string, langName: string): E
       .filter((d) => d.cfg || macroRegions.some((r) => r.start <= d.at && d.at < r.end))
       .map((d): [string, string] => [d.id, d.mod]);
     if (cfgItems.length) rawEdges.push({ source: rel, relation: "imports", file: rel, rustCfgItems: cfgItems });
+    if (rustMacroScopes.length) rawEdges.push({ source: rel, relation: "imports", file: rel, rustMacroScopes });
     for (const { macro, start, end } of macroRegions) {
       const ids = defs.filter((d) => start <= d.startIndex && d.startIndex < end).map((d) => d.id);
       if (ids.length) rawEdges.push({ source: rel, relation: "imports", file: rel, rustMacroItems: { macro, ids } });
@@ -1010,15 +1016,44 @@ function rustInlineModule(item: TsNode): string {
   return names.join("::");
 }
 
+/** Where a `macro_rules!` in a function, a const or static, or an inline module stays in scope:
+ * the rows of the block its textual scope ends with, and for a module the folder holding its
+ * child module files (null for the others, which have none). Undefined when it reaches past its
+ * file: at the top level, under `#[macro_export]`, with `#[macro_use]` on each module it sits in,
+ * or when a `use` beside it (`pub(crate) use m;`) gives it a path, which is not followed. */
+function rustMacroScope(def: TsNode, rel: string): { lines: [number, number]; folder: string | null } | undefined {
+  if (rustAttr(def, /^#\[\s*macro_export\b/)) return undefined;
+  const name = def.childForFieldName!("name")!.text;
+  for (let i = 0; i < def.parent!.namedChildCount!; i++) {
+    const sibling = def.parent!.namedChild!(i)!;
+    if (sibling.type === "use_declaration" && sibling.text.split(/\W+/).includes(name)) return undefined;
+  }
+  for (let at = def.parent; at; at = at.parent) {
+    const lines: [number, number] = [at.startPosition.row + 1, at.endPosition.row + 1];
+    if (at.type === "function_item" || at.type === "const_item" || at.type === "static_item") return { lines, folder: null };
+    if (at.type !== "mod_item" || rustAttr(at, /^#\[\s*macro_use\b/)) continue;
+    // `mod a { mod b; }` in src/lib.rs reads b from src/a/b.rs; in src/x.rs, from src/x/a/b.rs.
+    const base = /(?:^|\/)(?:lib|main|mod)\.rs$/.test(rel) ? rel.slice(0, rel.lastIndexOf("/") + 1) : `${rel.slice(0, -3)}/`;
+    const mods = [rustInlineModule(at), at.childForFieldName!("name")!.text].filter(Boolean);
+    return { lines, folder: `${base}${mods.join("/").replaceAll("::", "/")}/` };
+  }
+  return undefined;
+}
+
 /** Whether a Rust item carries a `#[cfg(…)]` among the attributes right above it. */
 function rustCfgGated(item: TsNode): boolean {
+  return rustAttr(item, /^#\[\s*cfg\s*\(/);
+}
+
+/** Whether a Rust item carries an attribute matching `attr` among those right above it. */
+function rustAttr(item: TsNode, attr: RegExp): boolean {
   const parent = item.parent;
   const count = parent?.namedChildCount ?? 0;
   let i = 0;
   while (i < count && parent!.namedChild?.(i)?.startIndex !== item.startIndex) i++;
   for (let j = i - 1; j >= 0; j--) {
     const sibling = parent!.namedChild?.(j);
-    if (sibling?.type === "attribute_item" && /^#\[\s*cfg\s*\(/.test(sibling.text)) return true;
+    if (sibling?.type === "attribute_item" && attr.test(sibling.text)) return true;
     if (sibling?.type !== "attribute_item" && sibling?.type !== "line_comment" && sibling?.type !== "block_comment") return false;
   }
   return false;
@@ -1283,8 +1318,9 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
   // `list` in `list.map(…)` → the module path it was bound to. The qualifier is
   // the `as` alias when there is one, else the module path's last segment.
   const byQualifier = new Map<string, string>();
-  // `helper` from `import app/thing.{helper}` (or its `as` alias) → that module.
-  const byName = new Map<string, string>();
+  // An unqualified import can give a symbol a different name in this file.
+  const byName = new Map<string, { module: string; name: string }>();
+  const tagCount = rawEdges.length;
   for (let i = 0; i < (root.namedChildCount ?? 0); i++) {
     const imp = root.namedChild?.(i);
     if (imp?.type !== "import") continue;
@@ -1297,8 +1333,9 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
       const u = unqualified?.namedChild?.(j);
       if (u?.type !== "unqualified_import") continue;
       // `{ other as o }` binds `o`; `{ type Handler }` binds a type, harmless here.
-      const local = u.childForFieldName?.("alias")?.text ?? u.childForFieldName?.("name")?.text;
-      if (local) byName.set(local, mod);
+      const name = u.childForFieldName?.("name")?.text;
+      const local = u.childForFieldName?.("alias")?.text ?? name;
+      if (name && local) byName.set(local, { module: mod, name });
     }
   }
   // This file's own functions, and the module path that names this file, so a
@@ -1311,19 +1348,6 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
   }
   const ownModule = rel.replace(/\.gleam$/, "");
   const ownNames = new Set(defs.map((d) => d.id.slice(rel.length + 1).replace(/~\d+$/, "")));
-
-  // A bare name in Gleam is this file's own definition, an unqualified import, or
-  // a local — there is nowhere else for it to come from. So every bare edge
-  // tags.scm emitted is pinned to the one module it can mean, and one that means
-  // neither (a parameter being called, a prelude `Ok` or `Int`) is dropped rather
-  // than left to match a same-named definition somewhere else in the repo.
-  for (let i = rawEdges.length - 1; i >= 0; i--) {
-    const e = rawEdges[i];
-    if ((e.relation !== "calls" && e.relation !== "references") || e.specifier || !e.name) continue;
-    const mod = byName.get(e.name) ?? (ownNames.has(e.name) ? ownModule : undefined);
-    if (mod) e.specifier = mod;
-    else rawEdges.splice(i, 1);
-  }
 
   // Every name a function binds — parameters, `let`, `use` and `case` patterns,
   // at any depth. There is no scope analysis here, so a name bound ANYWHERE in
@@ -1383,8 +1407,14 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
     if (relation === "references" && !enc) return; // no sound source to hang it on
     rawEdges.push({ source: enc ? enc.id : rel, relation, file: rel, name: name.text, specifier: mod });
   };
+  const definitionIds = new Map(defs.map((d) => [d.startIndex, d.id]));
+  const localsBySource = new Map<string, Set<string>>();
   const visit = (n: TsNode, parent: TsNode | null, bound: Set<string>): void => {
-    if (n.type === "function") bound = boundIn(n);
+    if (n.type === "function") {
+      bound = boundIn(n);
+      const id = definitionIds.get(n.startIndex);
+      if (id) localsBySource.set(id, bound);
+    }
     if (n.type === "function_call") {
       // `list.map(…)` — a remote function call.
       const fn = n.childForFieldName?.("function");
@@ -1411,13 +1441,15 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
       // The same two shapes for a bare name, which is only ever this file's own
       // function or an unqualified import — anything a local could be is dropped.
       const enc = enclosingDef(defs, n.startIndex);
-      const mod = byName.get(n.text) ?? (ownFns.has(n.text) ? ownModule : undefined);
+      const imported = byName.get(n.text);
+      const mod = imported?.module ?? (ownFns.has(n.text) ? ownModule : undefined);
+      const name = imported?.name ?? n.text;
       if (!mod || !enc || enc.id === `${rel}#${n.text}`) {
         // not a function this file can name, or the function naming itself
       } else if (piped(n, parent)) {
-        rawEdges.push({ source: enc.id, relation: "calls", file: rel, name: n.text, specifier: mod });
+        rawEdges.push({ source: enc.id, relation: "calls", file: rel, name, specifier: mod });
       } else if (passed(n, parent)) {
-        rawEdges.push({ source: enc.id, relation: "references", file: rel, name: n.text, specifier: mod });
+        rawEdges.push({ source: enc.id, relation: "references", file: rel, name, specifier: mod });
       }
     } else if (n.type === "remote_constructor_name") {
       // `thing.Busy(since: 1)`, a record update, or a `case` pattern — all apply
@@ -1433,6 +1465,22 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
     }
   };
   visit(root, null, NONE);
+
+  // The initial Gleam tags are named, bare calls and references. Resolve them
+  // using the same local-binding check as for piped and passed values.
+  for (let i = tagCount - 1; i >= 0; i--) {
+    const e = rawEdges[i];
+    const name = e.name!;
+    const imported = byName.get(name);
+    if (imported && (imported.name === name || !localsBySource.get(e.source)?.has(name))) {
+      e.name = imported.name;
+      e.specifier = imported.module;
+    } else if (!imported && ownNames.has(name)) {
+      e.specifier = ownModule;
+    } else {
+      rawEdges.splice(i, 1);
+    }
+  }
 }
 
 /** Elixir: module-scoped alias resolution for remote calls.

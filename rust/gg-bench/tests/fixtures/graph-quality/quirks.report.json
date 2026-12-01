@@ -1,0 +1,47 @@
+{
+  "graph": "quirks.json",
+  "nodes": 4,
+  "symbolNodes": 3,
+  "edges": 4,
+  "byKind": {
+    "7": 1,
+    "function": 2,
+    "file": 1
+  },
+  "byOrigin": {
+    "2": 1,
+    "lsp": 2,
+    "?": 1
+  },
+  "byRelation": {
+    "contains": 1,
+    "calls": 3
+  },
+  "byConfidence": {
+    "undefined": 1,
+    "extracted": 1
+  },
+  "resolution": {
+    "calls": 3,
+    "resolvedToNode": 3,
+    "resolvedPct": 100,
+    "unresolvedExternalImports": 0
+  },
+  "connectivity": {
+    "orphanSymbolNodes": 0,
+    "orphanPct": 0
+  },
+  "invariants": {
+    "ok": false,
+    "danglingEdges": 0,
+    "selfLoopCalls": 0,
+    "violations": 5,
+    "sample": [
+      "empty name: q.ts#a",
+      "bad kind '7': q.ts#b",
+      "bad confidence 'undefined'",
+      "bad confidence 'undefined'",
+      "bad confidence 'undefined'"
+    ]
+  }
+}

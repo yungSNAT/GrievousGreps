@@ -5,9 +5,11 @@ use std::path::Path;
 use std::process::Command as StdCommand;
 
 use gg_query::blast::diff::{ChangeStatus, ChangedFile, changed_files};
-use gg_query::blast::owners::{diff_authors, owners_for};
+use gg_query::blast::owners::{Owner, diff_authors, owners_for};
 use gg_query::blast::render::markdown_report;
-use gg_query::blast::types::{BlastReport, Impacted, ImpactedModule, LabelSource};
+use gg_query::blast::types::{
+    BlastReport, ChangedArea, Impacted, ImpactedModule, LabelSource, Seed, TestReach, TestSignal,
+};
 use gg_query::blast::{BlastOptions, compute_blast_report};
 use gg_query::freshness::sha256_hex;
 use gg_query::store::GraphStore;
@@ -447,13 +449,7 @@ fn blast_markdown_omits_further_note_at_exact_cap_60() {
             inferred: false,
         })
         .collect();
-    let report = BlastReport {
-        basis: "diff".to_string(),
-        depth: 1,
-        changed: Vec::new(),
-        unindexed: Vec::new(),
-        deleted: Vec::new(),
-        seeds: Vec::new(),
+    let mut report = BlastReport {
         impacted: syms.clone(),
         modules: vec![ImpactedModule {
             label: "a".to_string(),
@@ -464,14 +460,347 @@ fn blast_markdown_omits_further_note_at_exact_cap_60() {
             from: Vec::new(),
             owners: None,
         }],
+        ..markdown_fixture()
+    };
+    let md = markdown_report(&report, None);
+    assert!(md.contains("fn_60"), "missing 60th symbol");
+    assert!(!md.contains("further symbol"), "unexpected note:\n{md}");
+
+    let overflow = markdown_symbol("src/a.ts", "fn_61", "L61");
+    report.impacted.push(overflow.clone());
+    report.modules[0].symbols.push(overflow);
+    let md = markdown_report(&report, None);
+    assert!(md.contains("1 further symbol not listed"), "{md}");
+    assert!(!md.contains("fn_61"), "{md}");
+}
+
+fn markdown_fixture() -> BlastReport {
+    BlastReport {
+        basis: "diff".to_string(),
+        depth: 1,
+        changed: Vec::new(),
+        unindexed: Vec::new(),
+        deleted: Vec::new(),
+        seeds: Vec::new(),
+        impacted: Vec::new(),
+        modules: Vec::new(),
         test_modules: Vec::new(),
         areas: Vec::new(),
         unresolved: Vec::new(),
         left_behind: Vec::new(),
         tests: None,
         reviewers: None,
+    }
+}
+
+fn markdown_area(label: &str, tests: TestSignal) -> ChangedArea {
+    ChangedArea {
+        label: label.into(),
+        label_source: LabelSource::Symbol,
+        key: label.into(),
+        files: Vec::new(),
+        seeds: 1,
+        tests,
+        test_files: Vec::new(),
+        changed_test_files: Vec::new(),
+        reached: 0,
+        behavioural: 0,
+        unreached: Vec::new(),
+        seed_names: Vec::new(),
+        owners: None,
+    }
+}
+
+fn markdown_symbol(path: &str, name: &str, span: &str) -> Impacted {
+    Impacted {
+        id: format!("{path}#{name}"),
+        name: name.into(),
+        kind: "function".into(),
+        path: path.into(),
+        span: span.into(),
+        relation: "calls".into(),
+        depth: 1,
+        inferred: false,
+    }
+}
+
+#[test]
+fn blast_markdown_prioritises_known_owners_and_caps_rows() {
+    let mut report = markdown_fixture();
+    report.areas = (0..9)
+        .map(|i| markdown_area(&format!("Area {i}"), TestSignal::Na))
+        .collect();
+    report.reviewers = Some(Vec::new());
+    assert!(!markdown_report(&report, None).contains("Who knows this code"));
+
+    let owner = Owner {
+        name: "Fixture Alex".into(),
+        handle: Some("fixture-alex".into()),
+        commits: 2,
+        score: 1.0,
+        last: 1_789_000_000_000.0,
     };
+    let anonymous = Owner {
+        name: "Fixture Riley".into(),
+        handle: None,
+        commits: 1,
+        ..owner.clone()
+    };
+    report.areas[8].owners = Some(vec![owner.clone(), anonymous]);
+    report.modules.push(ImpactedModule {
+        label: "Dependent".into(),
+        label_source: LabelSource::Symbol,
+        key: "dependent".into(),
+        files: vec!["src/dependent.ts".into()],
+        symbols: vec![markdown_symbol("src/dependent.ts", "format", "L1")],
+        from: Vec::new(),
+        owners: Some(vec![owner]),
+    });
     let md = markdown_report(&report, None);
-    assert!(md.contains("fn_60"), "missing 60th symbol");
-    assert!(!md.contains("further symbol"), "unexpected note:\n{md}");
+    let owners = md
+        .split_once("Who knows this code</strong>")
+        .unwrap()
+        .1
+        .split_once("</details>")
+        .unwrap()
+        .0;
+    let changed = owners.find("| **Area 8** · changed |").unwrap();
+    let affected = owners.find("| **Dependent** · affected |").unwrap();
+    let unowned = owners.find("| **Area 0** · changed |").unwrap();
+    assert!(changed < affected && affected < unowned, "{owners}");
+    assert!(owners.contains("2 people across 10 areas"), "{owners}");
+    assert!(owners.contains("@fixture-alex — 2 commits"), "{owners}");
+    assert!(owners.contains("Fixture Riley — 1 commit"), "{owners}");
+    assert!(
+        owners.contains("nobody else has touched these files"),
+        "{owners}"
+    );
+    assert!(
+        owners.contains("2 further areas") && !owners.contains("**Area 6**"),
+        "{owners}"
+    );
+    assert!(owners.contains("**Area 5**"), "{owners}");
+    assert_eq!(
+        owners
+            .lines()
+            .filter(|line| line.starts_with("| **"))
+            .count(),
+        8
+    );
+}
+
+#[test]
+fn blast_markdown_describes_test_signals_and_truncates_test_lists() {
+    let mut report = markdown_fixture();
+    let mut changed = markdown_area("Changed", TestSignal::Changed);
+    changed.behavioural = 10;
+    changed.reached = 1;
+    changed.changed_test_files = vec!["test/current.ts".into()];
+    changed.unreached = (1..=9).map(|i| format!("operation_{i}")).collect();
+    let mut stale = markdown_area("Stale", TestSignal::Stale);
+    stale.behavioural = 1;
+    stale.reached = 1;
+    stale.test_files = vec!["test/stale.ts".into()];
+    let mut multiple = stale.clone();
+    multiple.label = "Several stale".into();
+    multiple.key = "Several stale".into();
+    multiple.test_files.push("test/other.ts".into());
+    let mut missed = markdown_area("Missing", TestSignal::None);
+    missed.behavioural = 1;
+    report.areas = vec![
+        changed,
+        stale,
+        multiple,
+        missed,
+        markdown_area("Metadata", TestSignal::Na),
+    ];
+    report.tests = Some(
+        (1..=21)
+            .map(|i| TestReach {
+                path: format!("test/reach-{i:02}.ts"),
+                depth: 1,
+                changed: i == 1,
+                inferred: false,
+                symbols: vec!["operation".into()],
+            })
+            .collect(),
+    );
+    report.test_modules.push(ImpactedModule {
+        label: "Test suites".into(),
+        label_source: LabelSource::Symbol,
+        key: "test suites".into(),
+        files: (1..=21)
+            .rev()
+            .map(|i| format!("test/suite-{i:02}.ts"))
+            .collect(),
+        symbols: vec![markdown_symbol("test/suite-01.ts", "suite", "L1")],
+        from: Vec::new(),
+        owners: None,
+    });
+    let md = markdown_report(&report, None);
+    for expected in [
+        "1 ✓ · 2 ⚠ · 1 ✗ · 1 –",
+        "1 of 10 reached · 1 test file changed here: `test/current.ts`",
+        "`operation_8`, …1 more",
+        "1 test file reaches it, none changed here",
+        "2 test files reach it, none changed here",
+        "no test file reaches it",
+        "no function, method or class changed here",
+        "21 test files, full closure",
+        "`test/reach-01.ts` — changed in this diff",
+        "`test/reach-20.ts`",
+        "…1 more, all in `--format json`",
+        "21 test suites also reference this code",
+    ] {
+        assert!(md.contains(expected), "missing {expected:?}: {md}");
+    }
+    assert!(!md.contains("`operation_9`"), "{md}");
+    assert!(!md.contains("test/reach-21.ts"), "{md}");
+    assert!(!md.contains("test/suite-21.ts"), "{md}");
+    let first = md.find("`test/suite-01.ts`").unwrap();
+    let last = md.find("`test/suite-20.ts`").unwrap();
+    assert!(first < last, "{md}");
+
+    report.tests.as_mut().unwrap().clear();
+    report.test_modules[0].files.truncate(1);
+    let md = markdown_report(&report, None);
+    assert!(md.contains("none found, full closure"), "{md}");
+    assert!(
+        md.contains("1 test suite also references this code"),
+        "{md}"
+    );
+}
+
+#[test]
+fn blast_markdown_prefers_symbols_and_falls_back_to_matching_imports() {
+    let fixture = tempdir().unwrap();
+    let source = fixture.path().join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(
+        source.join("imported.ts"),
+        concat!(
+            "import { total } from './old_ledger.ts';\n",
+            "import { total } from './ledger.TS';\n",
+            "import { total } from './ledger.ts';\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        source.join("called.ts"),
+        "import './ledger.ts';\nexport const total = ledgerTotal();\n",
+    )
+    .unwrap();
+
+    let mut report = markdown_fixture();
+    report.changed.push(ChangedFile {
+        path: "src/ledger.ts".into(),
+        status: ChangeStatus::Modified,
+        old_path: None,
+        ranges: Vec::new(),
+        hunks: Vec::new(),
+    });
+    report.seeds.push(Seed {
+        id: "src/ledger.ts#ledgerTotal".into(),
+        name: "ledgerTotal".into(),
+        kind: "function".into(),
+        path: "src/ledger.ts".into(),
+        span: "L1".into(),
+        whole_file: false,
+        declaration_changed: false,
+    });
+    report.modules.push(ImpactedModule {
+        label: "Totals".into(),
+        label_source: LabelSource::Symbol,
+        key: "totals".into(),
+        files: vec!["src/imported.ts".into(), "src/called.ts".into()],
+        symbols: vec![
+            markdown_symbol("src/imported.ts", "total", "L1-L3"),
+            markdown_symbol("src/called.ts", "total", "L1-L2"),
+        ],
+        from: Vec::new(),
+        owners: None,
+    });
+    report.impacted = report.modules[0].symbols.clone();
+    let md = markdown_report(&report, Some(fixture.path()));
+    assert!(
+        md.contains("3: import { total } from './ledger.ts';"),
+        "{md}"
+    );
+    assert!(
+        md.contains("2: export const total = ledgerTotal();"),
+        "{md}"
+    );
+    assert!(!md.contains("1: import './ledger.ts';"), "{md}");
+    assert!(
+        !md.contains("old_ledger.ts") && !md.contains("ledger.TS"),
+        "{md}"
+    );
+    let md = markdown_report(&report, None);
+    assert!(
+        !md.contains("from './ledger.ts'") && !md.contains("= ledgerTotal()"),
+        "{md}"
+    );
+}
+
+#[test]
+fn blast_markdown_ignores_unusable_source_evidence() {
+    let fixture = tempdir().unwrap();
+    let cases = [
+        ("unmatched.ts", "L1", "import './ledger\n"),
+        ("unrelated.ts", "L1", "import './elsewhere.ts';\n"),
+        ("invalid-span.ts", "L0-L1", "import './ledger.ts';\n"),
+        ("deployment.yml", "L1", "command: './ledger.ts'\n"),
+    ];
+    for (path, _, text) in cases {
+        fs::write(fixture.path().join(path), text).unwrap();
+    }
+
+    let mut report = markdown_fixture();
+    report.changed.push(ChangedFile {
+        path: "ledger".into(),
+        status: ChangeStatus::Modified,
+        old_path: None,
+        ranges: Vec::new(),
+        hunks: Vec::new(),
+    });
+    report.modules.push(ImpactedModule {
+        label: "Potential dependents".into(),
+        label_source: LabelSource::Symbol,
+        key: "potential dependents".into(),
+        files: cases.iter().map(|(path, _, _)| (*path).into()).collect(),
+        symbols: cases
+            .iter()
+            .map(|(path, span, _)| markdown_symbol(path, "fixture", span))
+            .collect(),
+        from: Vec::new(),
+        owners: None,
+    });
+    report.impacted = report.modules[0].symbols.clone();
+
+    let md = markdown_report(&report, Some(fixture.path()));
+    for (path, span, _) in cases {
+        assert!(md.contains(&format!("`{path}:{span}`")), "{md}");
+    }
+    assert!(
+        !md.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix("```")
+                .and_then(|quote| quote.as_bytes().first())
+                .is_some_and(u8::is_ascii_digit)
+        }),
+        "{md}"
+    );
+
+    fs::copy(
+        fixture.path().join("deployment.yml"),
+        fixture.path().join("configuration.ts"),
+    )
+    .unwrap();
+    report.modules[0].symbols[2].span = "L1".into();
+    report.modules[0].symbols[3].path = "configuration.ts".into();
+    report.modules[0].files[3] = "configuration.ts".into();
+    report.impacted = report.modules[0].symbols.clone();
+    let md = markdown_report(&report, Some(fixture.path()));
+    assert!(md.contains("1: import './ledger.ts';"), "{md}");
+    assert!(md.contains("1: command: './ledger.ts'"), "{md}");
 }

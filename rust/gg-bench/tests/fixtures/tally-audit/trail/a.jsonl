@@ -1,0 +1,18 @@
+{"type": "user", "message": {"role": "user", "content": "Where is run called?"}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "callers...\n[trail] tokens saved ≈ 1,200 (40%)"}, {"type": "text", "text": "[trail] tokens saved ≈ 800"}]}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Done.\n🌱 trail saved ~2k tokens this turn (2 calls)"}]}}
+{"type": "user", "isSidechain": true, "message": {"content": "a subagent's prompt"}}
+{"type": "user", "isSidechain": true, "message": {"content": [{"type": "tool_result", "content": "[trail] tokens saved ≈ 9,999"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "trail saved ~9,999 tokens (1 call)"}]}, "isSidechain": true}
+{"type": "user", "message": {"content": [{"type": "text", "text": "And the class?"}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "[trail] tokens saved ≈ 5,000"}]}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "It is in box.py."}]}}
+{"type": "user", "message": {"role": "user", "content": "Explain it."}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "[trail] tokens saved ≈ 1,000"}]}]}}
+{"type": "user", "isMeta": true, "message": {"content": "[trail] tokens saved ≈ 100"}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "trail saved ~1.5k tokens 🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱3 calls"}]}}
+{"type": "user", "message": {"role": "user", "content": "And the vendored tree?"}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "[trail] tokens saved ≈ 2,500,000"}]}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "trail saved 1.2.3 tokens (1 call)"}]}}
+{"type": "user", "message": {"role": "user", "content": "No tools this time."}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "trail saved ~5 tokens"}]}}
