@@ -92,6 +92,49 @@ fn json_answers_carry_the_protocol() {
 }
 
 #[test]
+fn default_index_uses_trail_home_and_the_canonical_root() {
+    let dir = folder();
+    let root = dir.path().join("root");
+    let trail_home = dir.path().join("trail-home");
+    let run = |root: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gg-docs"))
+            .arg("--root")
+            .arg(root)
+            .args(args)
+            .env("TRAIL_HOME", &trail_home)
+            .output()
+            .unwrap()
+    };
+
+    let document = run(&root, &["get", "claims.md", "--lines", "1"]);
+    assert!(document.status.success(), "{document:?}");
+    assert_eq!(document.stdout, b"# Claims\n");
+    assert!(!trail_home.exists(), "get leaves the index unopened");
+
+    let status = run(&root, &["status"]);
+    assert!(status.status.success(), "{status:?}");
+    assert!(
+        String::from_utf8(status.stdout)
+            .unwrap()
+            .starts_with("1 documents, ")
+    );
+    let alias = envelope(&run(&root.join("."), &["status", "--json"]));
+    assert_eq!(alias["documents"], 1);
+    let indexes = fs::read_dir(trail_home.join("docs"))
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "turso")
+        })
+        .count();
+    assert_eq!(indexes, 1, "both root spellings use the same index");
+}
+
+#[test]
 fn text_answers_are_unchanged_by_the_protocol_flag() {
     let dir = folder();
     let plain = gg_docs(dir.path(), &["search", "claim"]);
