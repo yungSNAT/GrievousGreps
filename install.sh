@@ -1,0 +1,691 @@
+#!/bin/sh
+# Installs GrievousGreps (`trail` and `graft`) on Linux or macOS:
+#   curl -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh
+#
+# When a GitHub release is published (or GG_VERSION / GG_DOWNLOAD_URL names one), this script
+# verifies the archive's SHA-256 checksum and archive entries (no absolute paths, ".." components
+# or non-regular entries) and smoke-tests the extracted command before replacing any existing files.
+# When GitHub has no published release yet, it falls back to building from source with git and
+# Node >= 22.3.0 unless --release-only / GG_INSTALL_METHOD=release is set.
+#
+# Options:
+#   -h, --help          Show this help and exit
+#   --check             Verify platform and required tools without changing disk or network
+#   --from-source       Install from source via git + npm instead of a release archive
+#   --release-only      Fail if no published GitHub release is available
+#   --version <tag>     Release tag (default: latest), or branch/tag with --from-source
+#   --dir <path>        Binary directory (default: $HOME/.local/bin)
+#
+# Environment variables:
+#   GG_VERSION          Same as --version (default: latest)
+#   GG_INSTALL_DIR      Same as --dir (default: $HOME/.local/bin)
+#   GG_APP_DIR          Bundle directory (default: ${XDG_DATA_HOME:-$HOME/.local/share}/grievousgreps)
+#   GG_DOWNLOAD_URL     HTTPS release base URL override (e.g. a mirror)
+#   GG_REPO_URL         HTTPS git clone URL override (default: https://github.com/yungSNAT/GrievousGreps.git)
+#   GG_SOURCE_REF       Git branch or tag for --from-source (default: repository HEAD)
+#   GG_INSTALL_METHOD   auto (default), release or source
+set -eu
+
+main() {
+	REPO="yungSNAT/GrievousGreps"
+	ASSET_PREFIX="grievousgreps"
+	INSTALL_DIR="${GG_INSTALL_DIR:-$HOME/.local/bin}"
+	DEFAULT_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+	APP_DIR="${GG_APP_DIR:-$DEFAULT_DATA_HOME/grievousgreps}"
+	VERSION="${GG_VERSION:-latest}"
+	DOWNLOAD_URL="${GG_DOWNLOAD_URL:-}"
+	REPO_URL="${GG_REPO_URL:-https://github.com/${REPO}.git}"
+	SOURCE_REF="${GG_SOURCE_REF:-}"
+	INSTALL_METHOD="${GG_INSTALL_METHOD:-auto}"
+	CHECK_ONLY=0
+
+	TMP_DIR=""
+	STAGING_APP=""
+	OLD_APP=""
+	APP_RENAMED=""
+	APP_INSTALLED=""
+	RENAMING=""
+	KEEP_OLD=""
+	BIN_LIST=""
+	STAGE_BIN_DIR=""
+	BASE_URL=""
+	RELEASE_FOUND=0
+
+	fail() {
+		printf 'grievousgreps install: %s\n' "$*" >&2
+		exit 1
+	}
+
+	info() {
+		printf 'grievousgreps install: %s\n' "$*"
+	}
+
+	warn() {
+		printf 'grievousgreps install: warning: %s\n' "$*" >&2
+	}
+
+	usage() {
+		cat <<'EOF'
+Usage: install.sh [OPTIONS]
+
+Install GrievousGreps (`trail` and `graft`) from a checksummed GitHub release,
+or fall back to building from git when no release is published yet.
+
+Options:
+  -h, --help          Show this help and exit
+  --check             Check platform, tools and any existing install; writes nothing
+  --from-source       Clone and build with git + npm instead of a release archive
+  --release-only      Fail if GitHub has no published release yet
+  --version <tag>     Release tag (default: latest), or branch/tag with --from-source
+  --dir <path>        Target folder for `trail` and `graft` (default: ~/.local/bin)
+
+Environment:
+  GG_VERSION, GG_INSTALL_DIR, GG_APP_DIR, GG_DOWNLOAD_URL, GG_REPO_URL,
+  GG_SOURCE_REF, GG_INSTALL_METHOD (auto|release|source)
+EOF
+	}
+
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+		-h | --help)
+			usage
+			exit 0
+			;;
+		--check)
+			CHECK_ONLY=1
+			shift
+			;;
+		--from-source)
+			INSTALL_METHOD="source"
+			shift
+			;;
+		--release-only)
+			INSTALL_METHOD="release"
+			shift
+			;;
+		--version)
+			[ "$#" -ge 2 ] || fail "--version needs an argument."
+			VERSION="$2"
+			shift 2
+			;;
+		--version=*)
+			VERSION="${1#--version=}"
+			shift
+			;;
+		--dir)
+			[ "$#" -ge 2 ] || fail "--dir needs an argument."
+			INSTALL_DIR="$2"
+			shift 2
+			;;
+		--dir=*)
+			INSTALL_DIR="${1#--dir=}"
+			shift
+			;;
+		*)
+			fail "unknown option: $1 (run with --help)"
+			;;
+		esac
+	done
+
+	case "$INSTALL_METHOD" in
+	auto | release | source) ;;
+	*) fail "GG_INSTALL_METHOD must be auto, release or source, got: $INSTALL_METHOD" ;;
+	esac
+
+	detect_platform() {
+		raw_os=$(uname -s)
+		case "$raw_os" in
+		Linux) OS="linux" ;;
+		Darwin) OS="darwin" ;;
+		CYGWIN* | MINGW* | MSYS*)
+			fail "this script installs on Linux and macOS; on Windows install from git with Node >= 22.3.0 (README.md#install)."
+			;;
+		*)
+			fail "unsupported operating system: $raw_os"
+			;;
+		esac
+
+		raw_arch=$(uname -m)
+		case "$raw_arch" in
+		x86_64 | amd64) ARCH="x86_64" ;;
+		aarch64 | arm64) ARCH="aarch64" ;;
+		*)
+			fail "unsupported architecture: $raw_arch; only x86_64 and aarch64 are supported."
+			;;
+		esac
+
+		FALLBACK_TARGET=""
+		case "$OS" in
+		linux)
+			TARGET="${ARCH}-unknown-linux-musl"
+			FALLBACK_TARGET="${ARCH}-unknown-linux-gnu"
+			;;
+		darwin)
+			TARGET="${ARCH}-apple-darwin"
+			;;
+		esac
+	}
+
+	find_sha256_cmd() {
+		if command -v sha256sum >/dev/null 2>&1; then
+			SHA_TOOL="sha256sum"
+		elif command -v shasum >/dev/null 2>&1; then
+			SHA_TOOL="shasum"
+		else
+			SHA_TOOL=""
+		fi
+	}
+
+	compute_sha256() {
+		file="$1"
+		case "$SHA_TOOL" in
+		sha256sum)
+			sha256sum "$file" | awk '{print tolower($1)}'
+			;;
+		shasum)
+			shasum -a 256 "$file" | awk '{print tolower($1)}'
+			;;
+		*)
+			fail "sha256sum or shasum is required to verify downloads."
+			;;
+		esac
+	}
+
+	check_https_url() {
+		label="$1"
+		value="$2"
+		case "$value" in
+		https://?*) ;;
+		*)
+			fail "$label must use HTTPS: $value"
+			;;
+		esac
+	}
+
+	check_node() {
+		command -v node >/dev/null 2>&1 || return 1
+		node -e 'const p = process.versions.node.split(".").map(Number); if (p[0] < 22 || (p[0] === 22 && p[1] < 3)) process.exit(1);' </dev/null 2>/dev/null
+	}
+
+	run_check() {
+		detect_platform
+		find_sha256_cmd
+		info "Platform: $OS/$ARCH (target $TARGET)"
+
+		missing_release=""
+		command -v curl >/dev/null 2>&1 || missing_release="${missing_release} curl"
+		command -v tar >/dev/null 2>&1 || missing_release="${missing_release} tar"
+		[ -n "$SHA_TOOL" ] || missing_release="${missing_release} sha256sum/shasum"
+
+		missing_source=""
+		command -v git >/dev/null 2>&1 || missing_source="${missing_source} git"
+		if ! check_node; then
+			missing_source="${missing_source} node(>=22.3.0)"
+		fi
+		command -v npm >/dev/null 2>&1 || missing_source="${missing_source} npm"
+
+		if [ "$INSTALL_METHOD" = "release" ] && [ -n "$missing_release" ]; then
+			fail "missing required release tools:${missing_release}"
+		fi
+		if [ "$INSTALL_METHOD" = "source" ] && [ -n "$missing_source" ]; then
+			fail "missing required source tools:${missing_source}"
+		fi
+		if [ "$INSTALL_METHOD" = "auto" ] && [ -n "$missing_release" ] && [ -n "$missing_source" ]; then
+			fail "neither release tools (missing:${missing_release}) nor source tools (missing:${missing_source}) are ready."
+		fi
+
+		if [ -z "$missing_release" ]; then
+			info "Release verification tools: ready ($SHA_TOOL, curl, tar)."
+		else
+			warn "Release tools missing:${missing_release}"
+		fi
+		if [ -z "$missing_source" ]; then
+			info "Source build tools: ready (git, node $(node -v </dev/null), npm)."
+		else
+			info "Source build tools unavailable:${missing_source}"
+		fi
+
+		if [ -x "$INSTALL_DIR/trail" ]; then
+			installed_ver=$("$INSTALL_DIR/trail" --version </dev/null 2>/dev/null | head -n 1 || true)
+			info "Existing install at $INSTALL_DIR/trail: ${installed_ver:-unreadable}"
+		else
+			info "Target install directory: $INSTALL_DIR (not yet installed)"
+		fi
+		exit 0
+	}
+
+	restore_bins() {
+		for bin in $BIN_LIST; do
+			if [ -f "$INSTALL_DIR/.$bin.old" ]; then
+				if [ -f "$INSTALL_DIR/$bin" ] && cmp -s "$INSTALL_DIR/.$bin.old" "$INSTALL_DIR/$bin"; then
+					continue
+				fi
+				if ! mv -f -- "$INSTALL_DIR/.$bin.old" "$INSTALL_DIR/$bin"; then
+					KEEP_OLD=1
+					printf 'grievousgreps install: old %s kept at %s\n' "$bin" "$INSTALL_DIR/.$bin.old" >&2
+				fi
+			elif [ -n "${STAGE_BIN_DIR:-}" ] && [ -f "$STAGE_BIN_DIR/$bin" ] && [ -f "$INSTALL_DIR/$bin" ] && cmp -s "$INSTALL_DIR/$bin" "$STAGE_BIN_DIR/$bin"; then
+				rm -f -- "$INSTALL_DIR/$bin"
+			fi
+		done
+	}
+
+	restore_app() {
+		[ -n "${APP_RENAMED:-}" ] || return 0
+		if [ -n "${OLD_APP:-}" ] && [ -d "$OLD_APP" ]; then
+			if [ -d "$APP_DIR" ]; then
+				rm -rf -- "$APP_DIR" || {
+					printf 'grievousgreps install: old bundle kept at %s\n' "$OLD_APP" >&2
+					return 1
+				}
+			fi
+			if ! mv -f -- "$OLD_APP" "$APP_DIR"; then
+				printf 'grievousgreps install: old bundle kept at %s\n' "$OLD_APP" >&2
+				return 1
+			fi
+		elif [ -n "${APP_INSTALLED:-}" ] && [ -d "$APP_DIR" ]; then
+			rm -rf -- "$APP_DIR" || true
+		fi
+	}
+
+	cleanup() {
+		if [ -n "${RENAMING:-}" ]; then
+			RENAMING=""
+			restore_bins || true
+			restore_app || true
+		fi
+		if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
+			rm -rf -- "$TMP_DIR" || true
+		fi
+		if [ -n "${STAGING_APP:-}" ] && [ -e "$STAGING_APP" ]; then
+			rm -rf -- "$STAGING_APP" || true
+		fi
+		if [ -n "${OLD_APP:-}" ] && [ -e "$OLD_APP" ] && [ -z "${APP_RENAMED:-}" ]; then
+			rm -rf -- "$OLD_APP" || true
+		fi
+		for bin in $BIN_LIST; do
+			rm -f -- "$INSTALL_DIR/.$bin.new" || true
+			if [ -z "${KEEP_OLD:-}" ]; then
+				rm -f -- "$INSTALL_DIR/.$bin.old" || true
+			fi
+		done
+	}
+
+	on_signal() {
+		trap - EXIT HUP INT TERM
+		cleanup
+		exit 1
+	}
+
+	ensure_tmp() {
+		if [ -z "$TMP_DIR" ]; then
+			TMP_DIR=$(mktemp -d)
+			trap cleanup EXIT
+			trap on_signal HUP INT TERM
+		fi
+	}
+
+	fetch_status() {
+		url="$1"
+		out="$2"
+		curl --proto '=https' --proto-redir '=https' --tlsv1.2 -sSL -o "$out" -w '%{http_code}' "$url" </dev/null
+	}
+
+	extract_checksum() {
+		sum_file="$1"
+		asset="$2"
+		single_file="$3"
+		awk -v asset="$asset" -v single="$single_file" '
+			/^[[:space:]]*$/ || /^[[:space:]]*#/ { next }
+			{
+				hash = tolower($1)
+				if (NF == 1 && single == 1) {
+					count++
+					found = hash
+				} else if (NF >= 2) {
+					name = $2
+					sub(/^\.\//, "", name)
+					sub(/^\*/, "", name)
+					if (name == asset) {
+						count++
+						found = hash
+					}
+				}
+			}
+			END {
+				if (count == 1 && length(found) == 64 && found ~ /^[0-9a-f]+$/) {
+					print found
+				} else if (count > 1) {
+					print "DUPLICATE"
+				}
+			}
+		' "$sum_file"
+	}
+
+	write_wrapper() {
+		dest="$1"
+		target_js="$2"
+		escaped_js=$(printf '%s' "$target_js" | sed "s/'/'\\\\''/g")
+		{
+			printf '#!/bin/sh\n'
+			printf "exec node '%s' \"\$@\"\n" "$escaped_js"
+		} >"$dest"
+	}
+
+	install_bins_atomically() {
+		STAGE_BIN_DIR="$1"
+		mkdir -p -- "$INSTALL_DIR"
+		for bin in $BIN_LIST; do
+			rm -f -- "$INSTALL_DIR/.$bin.new"
+			cp -- "$STAGE_BIN_DIR/$bin" "$INSTALL_DIR/.$bin.new" || fail "could not write to $INSTALL_DIR; nothing was installed."
+			chmod 755 -- "$INSTALL_DIR/.$bin.new"
+			if [ -f "$INSTALL_DIR/$bin" ]; then
+				ln -f -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" 2>/dev/null ||
+					cp -p -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" ||
+					fail "could not keep backup of $INSTALL_DIR/$bin; nothing was installed."
+			fi
+		done
+
+		RENAMING=1
+		for bin in $BIN_LIST; do
+			mv -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/$bin" || {
+				restore_bins || true
+				restore_app || true
+				RENAMING=""
+				fail "could not replace binaries in $INSTALL_DIR; previous install restored."
+			}
+		done
+		RENAMING=""
+		APP_RENAMED=""
+	}
+
+	install_bundle_and_wrappers() {
+		src_bundle="$1"
+		app_parent=$(dirname -- "$APP_DIR")
+		mkdir -p -- "$app_parent" "$INSTALL_DIR" || fail "could not create install directories; nothing was installed."
+
+		STAGING_APP="${APP_DIR}.new.$$"
+		OLD_APP="${APP_DIR}.old.$$"
+		STAGE_BIN_DIR="$TMP_DIR/wrappers"
+		BIN_LIST="trail graft"
+		mkdir -p -- "$STAGE_BIN_DIR"
+		rm -rf -- "$STAGING_APP" "$OLD_APP"
+
+		cp -RP -- "$src_bundle" "$STAGING_APP" || fail "could not stage bundle in $STAGING_APP; nothing was installed."
+		write_wrapper "$STAGE_BIN_DIR/trail" "$APP_DIR/dist/bin/trail.js"
+		write_wrapper "$STAGE_BIN_DIR/graft" "$APP_DIR/dist/bin/graft.js"
+
+		for bin in $BIN_LIST; do
+			rm -f -- "$INSTALL_DIR/.$bin.new"
+			cp -- "$STAGE_BIN_DIR/$bin" "$INSTALL_DIR/.$bin.new" || fail "could not write to $INSTALL_DIR; nothing was installed."
+			chmod 755 -- "$INSTALL_DIR/.$bin.new"
+			if [ -f "$INSTALL_DIR/$bin" ]; then
+				ln -f -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" 2>/dev/null ||
+					cp -p -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" ||
+					fail "could not keep backup of $INSTALL_DIR/$bin; nothing was installed."
+			fi
+		done
+
+		RENAMING=1
+		if [ -d "$APP_DIR" ]; then
+			mv -f -- "$APP_DIR" "$OLD_APP" || {
+				RENAMING=""
+				fail "could not replace existing bundle at $APP_DIR; nothing was installed."
+			}
+		fi
+		APP_RENAMED=1
+		if ! mv -f -- "$STAGING_APP" "$APP_DIR"; then
+			restore_app || true
+			RENAMING=""
+			fail "could not move new bundle into $APP_DIR; previous install restored."
+		fi
+		APP_INSTALLED=1
+
+		for bin in $BIN_LIST; do
+			mv -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/$bin" || {
+				restore_bins || true
+				restore_app || true
+				RENAMING=""
+				fail "could not replace binaries in $INSTALL_DIR; previous install restored."
+			}
+		done
+
+		RENAMING=""
+		APP_RENAMED=""
+		rm -rf -- "$OLD_APP" || true
+		OLD_APP=""
+	}
+
+	install_from_source() {
+		check_https_url "GG_REPO_URL" "$REPO_URL"
+		command -v git >/dev/null 2>&1 || fail "git is required to install from source."
+		check_node || fail "Node.js >= 22.3.0 is required to install from source."
+		command -v npm >/dev/null 2>&1 || fail "npm is required to install from source."
+
+		ensure_tmp
+		src_dir="$TMP_DIR/src"
+		info "Cloning $REPO_URL..."
+		if [ -n "$SOURCE_REF" ]; then
+			git clone --depth 1 --branch "$SOURCE_REF" -- "$REPO_URL" "$src_dir" </dev/null || fail "git clone failed."
+		elif [ "$VERSION" != "latest" ]; then
+			git clone --depth 1 --branch "$VERSION" -- "$REPO_URL" "$src_dir" </dev/null || fail "git clone failed."
+		else
+			git clone --depth 1 -- "$REPO_URL" "$src_dir" </dev/null || fail "git clone failed."
+		fi
+
+		info "Installing dependencies and building in $src_dir..."
+		(cd "$src_dir" && npm ci --no-audit --no-fund </dev/null) || fail "source build failed during npm ci."
+		[ -f "$src_dir/dist/bin/trail.js" ] && [ -f "$src_dir/dist/bin/graft.js" ] ||
+			fail "source build succeeded without dist/bin/trail.js and dist/bin/graft.js."
+
+		node "$src_dir/dist/bin/trail.js" --version </dev/null >/dev/null 2>&1 ||
+			fail "built trail failed --version smoke check; nothing was installed."
+
+		install_bundle_and_wrappers "$src_dir"
+
+		final_ver=$("$INSTALL_DIR/trail" --version </dev/null 2>/dev/null | head -n 1) ||
+			fail "installed $INSTALL_DIR/trail failed verification."
+		info "Installed $final_ver from source ($APP_DIR) with commands in $INSTALL_DIR."
+		print_path_hint
+	}
+
+	resolve_release_base() {
+		RELEASE_FOUND=0
+		if [ -n "$DOWNLOAD_URL" ]; then
+			check_https_url "GG_DOWNLOAD_URL" "$DOWNLOAD_URL"
+			BASE_URL="${DOWNLOAD_URL%/}"
+			RELEASE_FOUND=1
+			return 0
+		fi
+
+		if [ "$VERSION" != "latest" ]; then
+			printf '%s' "$VERSION" | grep -Eq '^[A-Za-z0-9._+-]+$' || fail "invalid release version tag: $VERSION"
+			BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+			RELEASE_FOUND=1
+			return 0
+		fi
+
+		ensure_tmp
+		hdr="$TMP_DIR/latest.headers"
+		if ! curl --proto '=https' --proto-redir '=https' --tlsv1.2 -sSI "https://github.com/${REPO}/releases/latest" </dev/null >"$hdr"; then
+			fail "could not check GitHub latest release for $REPO."
+		fi
+		loc=$(awk 'tolower($1) == "location:" { sub(/\r$/, "", $2); print $2; exit }' "$hdr")
+		case "$loc" in
+		https://github.com/*/releases/tag/*)
+			VERSION="${loc##*/releases/tag/}"
+			VERSION="${VERSION%%/*}"
+			printf '%s' "$VERSION" | grep -Eq '^[A-Za-z0-9._+-]+$' || fail "unexpected release tag from GitHub redirect: $VERSION"
+			BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+			RELEASE_FOUND=1
+			return 0
+			;;
+		https://github.com/*/releases | https://github.com/*/releases/)
+			return 0
+			;;
+		esac
+
+		api_json="$TMP_DIR/latest.json"
+		api_code=$(fetch_status "https://api.github.com/repos/${REPO}/releases/latest" "$api_json") ||
+			fail "could not query GitHub releases API for $REPO."
+		if [ "$api_code" = "404" ]; then
+			return 0
+		fi
+		[ "$api_code" = "200" ] || fail "GitHub releases API returned HTTP $api_code."
+		VERSION=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$api_json" | head -n 1)
+		[ -n "$VERSION" ] || fail "could not determine latest release tag for $REPO."
+		printf '%s' "$VERSION" | grep -Eq '^[A-Za-z0-9._+-]+$' || fail "unexpected release tag from GitHub API: $VERSION"
+		BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+		RELEASE_FOUND=1
+		return 0
+	}
+
+	install_from_release() {
+		command -v curl >/dev/null 2>&1 || fail "curl is required."
+		command -v tar >/dev/null 2>&1 || fail "tar is required."
+		find_sha256_cmd
+		[ -n "$SHA_TOOL" ] || fail "sha256sum or shasum is required to verify downloads."
+
+		ensure_tmp
+		sum_file="$TMP_DIR/checksums.txt"
+		expected=""
+		chosen_stem=""
+
+		manifest_loaded=0
+		for manifest in SHA256SUMS checksums.txt; do
+			code=$(fetch_status "$BASE_URL/$manifest" "$sum_file") || fail "could not download $BASE_URL/$manifest."
+			if [ "$code" = "200" ]; then
+				manifest_loaded=1
+				break
+			fi
+			[ "$code" = "404" ] || fail "could not download $BASE_URL/$manifest (HTTP $code)."
+		done
+
+		if [ "$manifest_loaded" -eq 1 ]; then
+			for cand in "$TARGET" "$FALLBACK_TARGET"; do
+				[ -n "$cand" ] || continue
+				stem="${ASSET_PREFIX}-${cand}"
+				asset="${stem}.tar.gz"
+				expected=$(extract_checksum "$sum_file" "$asset" 0)
+				[ "$expected" != "DUPLICATE" ] || fail "duplicate checksum entries for $asset; nothing was installed."
+				if [ -n "$expected" ]; then
+					chosen_stem="$stem"
+					break
+				fi
+			done
+		else
+			for cand in "$TARGET" "$FALLBACK_TARGET"; do
+				[ -n "$cand" ] || continue
+				stem="${ASSET_PREFIX}-${cand}"
+				asset="${stem}.tar.gz"
+				code=$(fetch_status "$BASE_URL/${asset}.sha256" "$sum_file") || fail "could not download $BASE_URL/${asset}.sha256."
+				if [ "$code" = "200" ]; then
+					expected=$(extract_checksum "$sum_file" "$asset" 1)
+					[ "$expected" != "DUPLICATE" ] && [ -n "$expected" ] ||
+						fail "invalid checksum format in ${asset}.sha256; nothing was installed."
+					chosen_stem="$stem"
+					break
+				fi
+				[ "$code" = "404" ] || fail "could not download $BASE_URL/${asset}.sha256 (HTTP $code)."
+			done
+		fi
+
+		[ -n "$chosen_stem" ] && [ -n "$expected" ] ||
+			fail "no matching release checksum found at $BASE_URL for ${ASSET_PREFIX}-${TARGET}.tar.gz; nothing was installed."
+
+		asset="${chosen_stem}.tar.gz"
+		archive="$TMP_DIR/$asset"
+		info "Downloading $BASE_URL/$asset..."
+		code=$(fetch_status "$BASE_URL/$asset" "$archive") || fail "could not download $BASE_URL/$asset."
+		[ "$code" = "200" ] || fail "could not download $BASE_URL/$asset (HTTP $code)."
+
+		actual=$(compute_sha256 "$archive")
+		[ "$expected" = "$actual" ] || fail "checksum mismatch for $asset (expected $expected, got $actual); nothing was installed."
+		info "Checksum verified ($SHA_TOOL)."
+
+		# Pre-extraction archive checks (CWE-22 path traversal and unsafe entry types).
+		if tar -tzf "$archive" </dev/null | grep -Eq '^/|(^|/)\.\.(/|$)'; then
+			fail "archive contains unsafe paths (absolute or directory traversal); nothing was installed."
+		fi
+		if tar -tvzf "$archive" </dev/null | grep -Eq '^[^-d]'; then
+			fail "archive contains unsupported entry type (only files and directories are allowed); nothing was installed."
+		fi
+
+		extract_dir="$TMP_DIR/extract"
+		mkdir -p -- "$extract_dir"
+		tar -xzf "$archive" -C "$extract_dir" </dev/null || fail "failed to extract $asset; nothing was installed."
+
+		if [ -d "$extract_dir/$chosen_stem" ]; then
+			payload="$extract_dir/$chosen_stem"
+		else
+			payload="$extract_dir"
+		fi
+
+		if [ -f "$payload/dist/bin/trail.js" ] && [ -f "$payload/dist/bin/graft.js" ]; then
+			check_node || fail "packaged bundle requires Node.js >= 22.3.0; nothing was installed."
+			node "$payload/dist/bin/trail.js" --version </dev/null >/dev/null 2>&1 ||
+				fail "packaged trail failed --version smoke test; nothing was installed."
+			install_bundle_and_wrappers "$payload"
+			final_ver=$("$INSTALL_DIR/trail" --version </dev/null 2>/dev/null | head -n 1) ||
+				fail "installed $INSTALL_DIR/trail failed verification."
+			info "Installed GrievousGreps $final_ver into $APP_DIR with commands in $INSTALL_DIR."
+			print_path_hint
+			return 0
+		fi
+
+		[ -f "$payload/trail" ] && [ -f "$payload/graft" ] ||
+			fail "release archive is missing trail and graft executables; nothing was installed."
+		BIN_LIST="trail graft"
+		for extra in gg-docs gg-index gg-query; do
+			if [ -f "$payload/$extra" ]; then
+				BIN_LIST="$BIN_LIST $extra"
+			fi
+		done
+		for bin in $BIN_LIST; do
+			chmod 755 -- "$payload/$bin"
+		done
+		"$payload/trail" --version </dev/null >/dev/null 2>&1 ||
+			fail "downloaded trail binary cannot run on this system; nothing was installed."
+		"$payload/graft" --version </dev/null >/dev/null 2>&1 ||
+			fail "downloaded graft binary cannot run on this system; nothing was installed."
+
+		install_bins_atomically "$payload"
+		final_ver=$("$INSTALL_DIR/trail" --version </dev/null 2>/dev/null | head -n 1) ||
+			fail "installed $INSTALL_DIR/trail failed verification."
+		info "Installed $final_ver ($BIN_LIST) in $INSTALL_DIR."
+		print_path_hint
+	}
+
+	print_path_hint() {
+		case ":${PATH:-}:" in
+		*":$INSTALL_DIR:"*) ;;
+		*)
+			info "Add $INSTALL_DIR to your PATH, for example: export PATH=\"$INSTALL_DIR:\$PATH\""
+			;;
+		esac
+	}
+
+	if [ "$CHECK_ONLY" -eq 1 ]; then
+		run_check
+	fi
+
+	detect_platform
+	if [ "$INSTALL_METHOD" = "source" ]; then
+		install_from_source
+		return 0
+	fi
+
+	command -v curl >/dev/null 2>&1 || fail "curl is required."
+	resolve_release_base
+	if [ "$RELEASE_FOUND" -eq 1 ]; then
+		install_from_release
+	else
+		if [ "$INSTALL_METHOD" = "release" ]; then
+			fail "no published GitHub release exists yet for $REPO."
+		fi
+		warn "No published GitHub release exists yet for $REPO; falling back to source install via git + npm."
+		install_from_source
+	fi
+}
+
+main "$@"

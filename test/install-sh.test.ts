@@ -1,0 +1,43 @@
+/**
+ * Static security/format checks for `install.sh` (all platforms) and full
+ * offline POSIX execution of `scripts/test-install.sh` (Linux and macOS).
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const installShPath = join(root, "install.sh");
+const testInstallShPath = join(root, "scripts", "test-install.sh");
+
+test("install.sh and scripts/test-install.sh keep LF line endings and POSIX strict mode", () => {
+  for (const file of [installShPath, testInstallShPath]) {
+    const raw = readFileSync(file, "utf8");
+    assert.equal(raw.includes("\r"), false, `${file} must use LF line endings`);
+    assert.ok(raw.startsWith("#!/bin/sh\n"), `${file} must start with #!/bin/sh`);
+    assert.match(raw, /^set -eu$/m, `${file} must set -eu`);
+  }
+});
+
+test("install.sh enforces HTTPS, SHA-256 verification and safe tar inspection", () => {
+  const src = readFileSync(installShPath, "utf8");
+  assert.match(src, /^main "\$@"$/m, "install.sh must execute main on its final line");
+  assert.match(src, /curl --proto '=https' --proto-redir '=https' --tlsv1\.2/);
+  assert.match(src, /length\(found\) == 64 && found ~ \/\^\[0-9a-f\]\+\$\//);
+  assert.match(src, /tar -tzf "\$archive" <\/dev\/null \| grep -Eq/);
+  assert.match(src, /tar -tvzf "\$archive" <\/dev\/null \| grep -Eq '\^\[\^-d\]'/);
+});
+
+const onPosix = { skip: process.platform === "win32" ? "POSIX shell installer tests run on Linux and macOS" : false };
+
+test("scripts/test-install.sh passes offline on POSIX hosts", onPosix, () => {
+  const run = spawnSync("sh", [testInstallShPath], {
+    cwd: root,
+    encoding: "utf8",
+    env: process.env,
+  });
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+});
