@@ -362,7 +362,8 @@ function detailSections(r: BlastReport, symbols: number, evidence?: (s: Impacted
       out.push(`**${mod.label}** — ${plural(mod.symbols.length, "symbol")} in ${plural(mod.files.length, "file")}`);
       out.push("");
       for (const s of mod.symbols) {
-        if (listed++ >= MAX_SYMBOLS_LISTED) break;
+        if (listed >= MAX_SYMBOLS_LISTED) break;
+        listed++;
         out.push(`- \`${s.path}:${s.span}\` — ${s.name} (${s.relation}, depth ${s.depth})${inferredMark(s)}`);
         // The line that reaches the diff, quoted from the same helper the hosted
         // panel uses — a comment that disagreed with the page it links to would be
@@ -372,8 +373,7 @@ function detailSections(r: BlastReport, symbols: number, evidence?: (s: Impacted
       }
       out.push("");
       if (listed >= MAX_SYMBOLS_LISTED) {
-        out.push(`…${plural(symbols - listed, "further symbol")} not listed.`);
-        out.push("");
+        if (symbols > listed) out.push(`…${plural(symbols - listed, "further symbol")} not listed.`, "");
         break;
       }
     }
