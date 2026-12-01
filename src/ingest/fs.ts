@@ -2,8 +2,9 @@
  * Filesystem walking used by `init`/`check` to enumerate a repo's source files.
  */
 import { findProgram, spawnSync } from "../util/program.js";
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isNetworkPath } from "../util/paths.js";
 
 /** Directories that are dependency/build output, never source. */
 export const SKIP_DIRS = new Set([
@@ -130,8 +131,10 @@ export function canonicalWalkRoot(dir: string): string {
 
   let real: string;
   try {
+    if (isNetworkPath(readlinkSync(abs))) throw new Error(`refusing network symbolic link: ${abs}`);
     real = realpathSync(abs);
   } catch (err) {
+    if (err instanceof Error && err.message.startsWith("refusing network symbolic link:")) throw err;
     const code = err && typeof err === "object" && "code" in err ? String((err as NodeJS.ErrnoException).code) : "";
     if (code === "ELOOP") throw new Error(`symbolic link loop: ${abs}`);
     throw new Error(`broken symbolic link: ${abs}`);
@@ -279,7 +282,8 @@ function gitVisibleFiles(
       // runs inside it, and a nested-looking directory may have no repo at all.
       // Requiring the child's own .git prevents duplicate, mis-prefixed parent
       // files and recursive loops.
-      if (!existsSync(join(abs, ".git"))) continue;
+      const st = lstatSync(abs, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink() || !st.isDirectory() || !existsSync(join(abs, ".git"))) continue;
       let childFiles = gitVisibleFiles(abs, includes, opts, state);
       if (childFiles === null) {
         // Do not let one broken child recreate a "healthy but incomplete"

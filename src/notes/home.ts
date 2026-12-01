@@ -31,9 +31,10 @@
  */
 import { execFileSync } from "../util/program.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isNetworkPath } from "../util/paths.js";
 import { readJson, writeJsonAtomic } from "../util/state.js";
 import { readBranchCache } from "./branches.js";
 import { hasRepoTrail, learningFiles, learningsDir } from "./repo-trail.js";
@@ -59,7 +60,8 @@ export function shownPath(p: string): string {
 export function checkoutRoot(start: string): string | null {
   let dir = resolve(start);
   for (;;) {
-    if (existsSync(join(dir, ".git"))) return dir;
+    const st = lstatSync(join(dir, ".git"), { throwIfNoEntry: false });
+    if (st && !st.isSymbolicLink()) return dir;
     const up = dirname(dir);
     if (up === dir) return null;
     dir = up;
@@ -84,16 +86,21 @@ const GITDIR_KEY = "gitdir:";
 function gitDirs(checkout: string): GitDirs | null {
   const dot = join(checkout, ".git");
   try {
-    if (statSync(dot).isDirectory()) return { gitDir: dot, commonDir: dot };
+    const st = lstatSync(dot);
+    if (st.isDirectory()) return { gitDir: dot, commonDir: dot };
+    if (!st.isFile()) return null;
     // split/startsWith, not a regex: see mainWorktreeRoot in graph/seed.ts.
     const line = readFileSync(dot, "utf8").split("\n").find((l) => l.startsWith(GITDIR_KEY));
     const target = line?.slice(GITDIR_KEY.length).trim();
-    if (!target) return null;
+    if (!target || isNetworkPath(target)) return null;
     const gitDir = isAbsolute(target) ? target : resolve(checkout, target);
     let commonDir = gitDir;
     try {
       const rel = readFileSync(join(gitDir, "commondir"), "utf8").trim();
-      if (rel) commonDir = isAbsolute(rel) ? rel : resolve(gitDir, rel);
+      if (rel) {
+        if (isNetworkPath(rel)) return null;
+        commonDir = isAbsolute(rel) ? rel : resolve(gitDir, rel);
+      }
     } catch {
       /* no commondir: a submodule, its own git dir */
     }

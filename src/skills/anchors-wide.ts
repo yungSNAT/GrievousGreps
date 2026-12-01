@@ -22,6 +22,7 @@ import { leadingCds, simpleCommands } from '../trace/shell.js';
 import { programWords } from '../trace/shell-words.js';
 import { unquote } from '../trace/shell-scan.js';
 import { actionsFolder } from '../util/actions-folder.js';
+import { isNetworkPath } from '../util/paths.js';
 
 export type WideKind = 'ci-file' | 'service' | 'subcommand';
 /** where: the compose file (relative to the checkout) for a service, the program for a subcommand, 'GitHub Actions' for a CI file. */
@@ -103,11 +104,13 @@ function headBranch(top: string): string | null {
   const dot = join(top, '.git');
   let dir = dot;
   try {
-    if (statSync(dot).isFile()) {
+    const st = lstatSync(dot);
+    if (st.isSymbolicLink()) return null;
+    if (st.isFile()) {
       const m = /^gitdir:\s*(.+?)\s*$/m.exec(readSmall(dot, 4096) ?? '');
-      if (!m) return null;
+      if (!m || isNetworkPath(m[1]!)) return null;
       dir = resolve(top, m[1]!);
-    }
+    } else if (!st.isDirectory()) return null;
   } catch { return null; }
   const m = /^ref:\s*refs\/heads\/(\S+)\s*$/.exec(readSmall(join(dir, 'HEAD'), 4096) ?? '');
   return m ? m[1]! : null;

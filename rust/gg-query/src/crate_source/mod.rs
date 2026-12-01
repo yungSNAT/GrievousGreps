@@ -20,6 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 
 use git::resolve_git;
+pub(crate) use lockfile::is_network_path;
 use lockfile::{LockPackage, discover_lockfiles, parse_cargo_lock};
 use verify::{ResolveOutcome, resolve_path_crate, resolve_registry};
 

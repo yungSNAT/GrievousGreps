@@ -19,9 +19,19 @@
  */
 /* eslint-disable security/detect-non-literal-fs-filename -- this module is the path
    validator: every path it hands to fs is the one being checked, or one it built. */
-import { type BigIntStats, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isNetworkPath } from "./paths.js";
+
+function rejectNetworkTarget(base: string, target: string): void {
+  if (!isNetworkPath(target)) return;
+  const root = resolve(base);
+  const rel = relative(root, resolve(root, target));
+  if (!isNetworkPath(base) || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || isNetworkPath(rel)) {
+    throw new Error(`refusing a network path: ${target}`);
+  }
+}
 
 /**
  * Resolve `target` (absolute, or relative to `base`) and prove it stays inside
@@ -36,6 +46,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
  * upgrade, if that ever changes, is fd-relative I/O (open each directory, then its child).
  */
 export function resolveInside(base: string, target: string): string {
+  rejectNetworkTarget(base, target);
   const root = resolve(base);
   const abs = resolve(root, target);
   const rel = relative(root, abs);
@@ -124,6 +135,7 @@ export function ensureDirInside(base: string, dir: string): string {
  * name is unpredictable, so a committed `<name>.<pid>.tmp` link cannot catch it.
  */
 export function writeFileInside(base: string, path: string, data: string | Uint8Array, opts: { atomic?: boolean } = {}): string {
+  rejectNetworkTarget(base, path);
   const abs = resolve(base, path);
   ensureDirInside(base, dirname(abs));
   if (opts.atomic) {
@@ -141,6 +153,7 @@ export function writeFileInside(base: string, path: string, data: string | Uint8
  * `fill` writes it in pieces to the open exclusive temp file. */
 // eslint-disable-next-line no-unused-vars -- a parameter name inside a function type
 export function streamFileInside(base: string, path: string, fill: (fd: number) => void): string {
+  rejectNetworkTarget(base, path);
   const abs = resolve(base, path);
   ensureDirInside(base, dirname(abs));
   replaceAtomically(abs, (tmp) => {
@@ -158,6 +171,7 @@ export function streamFileInside(base: string, path: string, fill: (fd: number) 
  * streamed into an exclusive temp file and renamed over the leaf like an atomic
  * {@link writeFileInside}, without holding the whole file in memory. */
 export function copyFileInside(base: string, src: string, dest: string): string {
+  rejectNetworkTarget(base, dest);
   const abs = resolve(base, dest);
   ensureDirInside(base, dirname(abs));
   replaceAtomically(abs, (tmp) => {
@@ -184,6 +198,7 @@ function replaceAtomically(abs: string, fill: (tmp: string) => void): void {
  * there — a symlink leaf counts as none and is never read through. Throws, like
  * {@link resolveInside}, when the path escapes `base` or crosses a symlink above. */
 export function readFileInside(base: string, path: string): string | null {
+  rejectNetworkTarget(base, path);
   const abs = resolve(base, path);
   resolveInside(base, dirname(abs));
   let st;
@@ -199,6 +214,7 @@ export function readFileInside(base: string, path: string): string | null {
 /** Delete the file at `path` inside `base`. A symlink leaf is removed itself
  * (`rm` never follows one); a symlinked directory above it is refused. */
 export function removeFileInside(base: string, path: string): void {
+  rejectNetworkTarget(base, path);
   const abs = resolve(base, path);
   resolveInside(base, dirname(abs));
   rmSync(abs, { force: true });
@@ -228,6 +244,7 @@ export function linkLeavingRoot(root: string, path: string): string | null {
     }
     if (!st.isSymbolicLink()) continue;
     try {
+      if (isNetworkPath(readlinkSync(at))) return at;
       const real = realpathSync(at);
       if (real !== realRoot && !real.startsWith(realRoot + sep)) return at;
     } catch {

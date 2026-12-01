@@ -13,9 +13,9 @@
  *   index       a node's frontmatter disagrees with the manifest (hand-edited)
  */
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { contentHash } from "../util/id.js";
-import { relPosix } from "../util/paths.js";
+import { isNetworkPath, relPosix } from "../util/paths.js";
 import { readSourceFile } from "../util/source.js";
 import { CODE_EXTENSIONS, listContextFiles } from "./build.js";
 import { assertRealContextDir, contextDirFor, readManifest, readNodes } from "./node-file.js";
@@ -137,9 +137,17 @@ export function indexFreshness(dir: string, opts: CheckOptions = {}): FreshnessR
   if (!manifest) return null;
   let missing = 0;
   for (const ref of manifest.files) {
-    if (!existsSync(resolve(root, ref.path))) missing++;
+    if (!existsInside(root, ref.path)) missing++;
   }
   return { missing, total: manifest.files.length };
+}
+
+function existsInside(root: string, relPath: string): boolean {
+  if (isNetworkPath(relPath)) return false;
+  const abs = resolve(root, relPath);
+  const rel = relative(root, abs);
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || isNetworkPath(rel)) return false;
+  return existsSync(abs);
 }
 
 /** One-line staleness banner for orientation/query output, or null when the

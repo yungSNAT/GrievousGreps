@@ -5,6 +5,7 @@
  */
 import { lstatSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { isNetworkPath } from "../util/paths.js";
 import {
   BudgetExhaustedError,
   containedRealpath,
@@ -222,6 +223,7 @@ function resolveGitDirPointer(revDir: string, cargoHome: string): { gitDir: stri
     const text = readBoundedRegularFile(canon, 4096).trim();
     if (!text.startsWith("gitdir:")) return null;
     const target = text.slice("gitdir:".length).trim();
+    if (isNetworkPath(target)) return null;
     const joined = isAbsolute(target) ? target : join(revDir, target);
     const gitRoot = join(cargoHome, "git");
     const canonTarget = containedRealpath(joined, gitRoot);

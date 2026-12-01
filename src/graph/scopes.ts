@@ -21,10 +21,11 @@
  *  7. `label` = `prefix` (both "" for root); ordering is prefix-length desc,
  *     then lexicographic.
  */
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from "node:fs";
+import { existsSync, readdirSync, readlinkSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { shouldSkipDir, walkDir } from "../ingest/fs.js";
-import { relPosix } from "../util/paths.js";
+import { isNetworkPath, relPosix } from "../util/paths.js";
+import { readFileInside } from "../util/safe-fs.js";
 import { readFollowNestedRepos, readFollowSubmodules, readIncludeDirs } from "../util/state.js";
 import type { GraphV1, ScopeV1 } from "./types.js";
 
@@ -67,26 +68,23 @@ function parsePnpmPackagesList(text: string): string[] | null {
  * no workspace config (pnpm-workspace.yaml wins over `package.json#workspaces` when
  * both exist). */
 function readWorkspaceGlobs(root: string): string[] | null {
-  const pnpmPath = join(root, "pnpm-workspace.yaml");
-  if (existsSync(pnpmPath)) {
-    try {
-      const globs = parsePnpmPackagesList(readFileSync(pnpmPath, "utf8"));
+  // Malformed or symlinked workspace manifests must not leak outside globs.
+  try {
+    const raw = readFileInside(root, "pnpm-workspace.yaml");
+    if (raw !== null) {
+      const globs = parsePnpmPackagesList(raw);
       if (globs) return globs;
-    } catch {
-      /* malformed pnpm-workspace.yaml — fall through to package.json */
     }
-  }
-  const pkgPath = join(root, "package.json");
-  if (existsSync(pkgPath)) {
-    try {
-      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+  } catch {}
+  try {
+    const raw = readFileInside(root, "package.json");
+    if (raw !== null) {
+      const pkg = JSON.parse(raw);
       const ws = pkg.workspaces;
       if (Array.isArray(ws)) return ws as string[];
       if (ws && Array.isArray(ws.packages)) return ws.packages as string[];
-    } catch {
-      /* malformed package.json — no workspace intent */
     }
-  }
+  } catch {}
   return null;
 }
 
@@ -354,7 +352,9 @@ function isChildDirectory(absRoot: string, e: Dirent): boolean {
   if (e.isDirectory()) return true;
   if (!e.isSymbolicLink()) return false;
   try {
-    const target = realpathSync(join(absRoot, e.name));
+    const link = join(absRoot, e.name);
+    if (isNetworkPath(readlinkSync(link))) return false;
+    const target = realpathSync(link);
     const root = realpathSync(absRoot);
     if (target === root || root.startsWith(target + sep)) return false;
     return statSync(target).isDirectory();

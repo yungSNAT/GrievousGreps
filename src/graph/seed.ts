@@ -34,8 +34,9 @@
  * was *cloned* rather than worktree'd behaves exactly as it did before: "run graft
  * build first".
  */
-import { existsSync, readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { isNetworkPath } from "../util/paths.js";
 import { ASK_INDEX_FILE } from "../ask/index-file.js";
 import { VECTORS_FILE } from "../ask/vectors.js";
 import { CACHE_DIR, assertRealContextDir, contextDirFor } from "../context/node-file.js";
@@ -73,7 +74,7 @@ export function seedDisabled(): boolean {
 export function mainWorktreeRoot(root: string): string | null {
   try {
     const dot = join(root, ".git");
-    if (statSync(dot).isDirectory()) return null;
+    if (!lstatSync(dot).isFile()) return null;
     // Read the pointer without a regex. `/^gitdir:[ \t]*(.+?)[ \t]*$/m` is the
     // polynomial-ReDoS shape CodeQL flagged on `ensureSearchable` (`js/polynomial-redos`,
     // fixed in 44a191e): `.` also matches space and tab, so the lazy group and the
@@ -83,11 +84,11 @@ export function mainWorktreeRoot(root: string): string | null {
     const line = readFileSync(dot, "utf8").split("\n").find((l) => l.startsWith(GITDIR_KEY));
     if (line === undefined) return null;
     const target = line.slice(GITDIR_KEY.length).trim();
-    if (!target) return null;
+    if (!target || isNetworkPath(target)) return null;
     const gitdir = isAbsolute(target) ? target : resolve(root, target);
     if (basename(dirname(gitdir)) !== "worktrees") return null;
     const rel = readFileSync(join(gitdir, "commondir"), "utf8").trim();
-    if (!rel) return null;
+    if (!rel || isNetworkPath(rel)) return null;
     const common = isAbsolute(rel) ? rel : resolve(gitdir, rel);
     if (basename(common) !== ".git" || !statSync(common).isDirectory()) return null;
     const main = dirname(common);

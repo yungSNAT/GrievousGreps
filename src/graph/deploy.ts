@@ -16,6 +16,7 @@ import { posix } from "node:path";
 import { LineCounter, isScalar, parseAllDocuments, type Document } from "yaml";
 import type { EdgeV1, NodeV1 } from "./types.js";
 import { contentHash } from "../util/id.js";
+import { isNetworkPath } from "../util/paths.js";
 import { compileGlob, filesUnder, globMatches, type GlobSegment } from "./deploy-glob.js";
 import { routeServes } from "./route-paths.js";
 import { kustomizationIn, kustomize, linkKustomize, readsAsKustomization } from "./kustomize.js";
@@ -296,7 +297,7 @@ function dockerfile(rel: string, source: string): { nodes: NodeV1[]; refs: Deplo
         continue;
       }
       for (const raw of words(operands).slice(0, -1)) {
-        if (raw.startsWith("<<") || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || raw.startsWith("git@")) continue;
+        if (raw.startsWith("<<") || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || raw.startsWith("git@") || /^[a-zA-Z]:|^\\/.test(raw) || isNetworkPath(raw)) continue;
         const src = posix.normalize("/" + raw).slice(1).replace(/\/$/, "") || ".";
         const earlier = s.copied.get(src);
         if (earlier && !inferred) delete earlier.inferred;
@@ -390,9 +391,11 @@ export type Lines = (d: Document, node: unknown) => [number, number];
 
 /** A path a compose file names, repo-relative; null for one outside the repository or remote. */
 export function under(dir: string, p: string): string | null {
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(p) || p.startsWith("git@") || posix.isAbsolute(p)) return null;
+  const unprefixed = p.replace(/^(?:\.[\\/])+/, "");
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(p) || p.startsWith("git@") || posix.isAbsolute(p) || /^[a-zA-Z]:|^\\/.test(p) || isNetworkPath(p) || isNetworkPath(unprefixed)) return null;
   const joined = posix.normalize(posix.join(dir, p));
-  return joined.startsWith("../") || joined === ".." ? null : joined.replace(/\/$/, "") || ".";
+  if (joined.startsWith("../") || joined === ".." || /^[a-zA-Z]:|^\\/.test(joined) || isNetworkPath(joined)) return null;
+  return joined.replace(/\/$/, "") || ".";
 }
 
 function compose(rel: string, docs: Document[], lines: Lines): { nodes: NodeV1[]; refs: DeployRef[] } {

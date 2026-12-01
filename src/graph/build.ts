@@ -13,7 +13,7 @@
  * whole node set, so an incremental build's output is byte-identical to a cold
  * one — the invariant `test/graph-incremental.test.ts` pins down.
  */
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { walkDir } from "../ingest/fs.js";
 import { assertRealContextDir, contextDirFor, ensureGitignored, ensureSearchable } from "../context/node-file.js";
@@ -23,7 +23,7 @@ import { containerLangOf, isContainerWarm, extractContainer, warmContainerGramma
 import { depthReady, missingDepthPackages, warmDepthGrammars } from "./depth-parser.js";
 import type { NativeFallback } from "./native.js";
 import { contentHash } from "../util/id.js";
-import { relPosix } from "../util/paths.js";
+import { isNetworkPath, relPosix } from "../util/paths.js";
 import { readSourceFile } from "../util/source.js";
 import { readFollowNestedRepos, readFollowSubmodules, readIncludeDirs } from "../util/state.js";
 import {
@@ -591,25 +591,35 @@ export async function buildGraph(
     routeNodes,
   });
   for (const n of routeNodes) nodes.push(n);
+  const absRoot = resolve(root);
+  const safeJoin = (p: string): string | null => {
+    if (!p || p.includes("\0") || isNetworkPath(p)) return null;
+    const abs = resolve(absRoot, p);
+    const rel = relative(absRoot, abs);
+    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || isNetworkPath(rel)) return null;
+    try {
+      const st = lstatSync(abs, { throwIfNoEntry: false });
+      return st?.isSymbolicLink() && isNetworkPath(readlinkSync(abs)) ? null : abs;
+    } catch {
+      return null;
+    }
+  };
   const realDirCache = new Map<string, string | null>();
   const realDir = (dir: string) => {
     let r = realDirCache.get(dir);
     if (r === undefined) {
-      try {
-        r = realpathSync(join(root, dir));
-      } catch {
-        r = null;
-      }
+      const abs = safeJoin(dir);
+      try { r = abs ? realpathSync(abs) : null; } catch { r = null; }
       realDirCache.set(dir, r);
     }
     return r;
   };
   const isLeafFile = (dir: string, local: string) => {
-    if (local.includes("\0")) return false;
-    const base = realDir(dir);
-    if (!base) return false;
+    const joined = safeJoin(local);
+    const base = joined ? realDir(dir) : null;
+    if (!joined || !base) return false;
     try {
-      const target = realpathSync(join(root, local));
+      const target = realpathSync(joined);
       if (!statSync(target).isFile()) return false;
       const rel = relative(base, target);
       return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
@@ -617,13 +627,24 @@ export async function buildGraph(
       return false;
     }
   };
-  const deployment = resolveDeploy(nodes, deployRefs, (path) => existsSync(join(root, path)), isLeafFile);
+  const deployment = resolveDeploy(
+    nodes,
+    deployRefs,
+    (path) => {
+      const abs = safeJoin(path);
+      return abs !== null && existsSync(abs);
+    },
+    isLeafFile,
+  );
   for (const edge of deployment.edges) edges.push(edge);
   for (const file of deployment.skipped) skipped.push(file);
   for (const call of unresolvedCalls) {
     if (!call.through?.startsWith(".")) continue;
     const target = posix.join(posix.dirname(call.source.split("#")[0]), call.through);
-    const file = [".d.ts", ".d.mts", ".d.cts", "/index.d.ts"].map((ext) => target + ext).find((f) => existsSync(join(root, f)));
+    const file = [".d.ts", ".d.mts", ".d.cts", "/index.d.ts"].map((ext) => target + ext).find((f) => {
+      const abs = safeJoin(f);
+      return abs !== null && existsSync(abs);
+    });
     if (file) call.file = file;
   }
 

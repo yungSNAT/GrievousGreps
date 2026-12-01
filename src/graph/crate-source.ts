@@ -9,6 +9,7 @@ import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
+import { isNetworkPath } from "../util/paths.js";
 import { TOML_OPTIONS } from "./cargo-targets.js";
 import {
   containedRealpath,
@@ -94,6 +95,9 @@ function resolveCargoHome(overrideDir?: string): string {
 
 function discoverLockfiles(repoCanon: string, explicit?: string): string[] {
   if (explicit) {
+    if (isNetworkPath(explicit)) {
+      throw new Error(`lockfile ${explicit} is missing or escapes repository root ${repoCanon}`);
+    }
     const joined = isAbsolute(explicit) ? explicit : join(repoCanon, explicit);
     const canon = containedRealpath(joined, repoCanon);
     if (!canon || !statSync(canon).isFile()) {

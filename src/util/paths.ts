@@ -81,3 +81,10 @@ export function normalizePathPrefix(p: string): string {
 export function isTestPath(path: string): boolean {
   return /(^|\/)(tests?|__tests__|spec)\/|(_test|\.test|\.spec)\.[a-z]+$|(^|\/)(test_[^/]+|conftest)\.py$/i.test(path || "");
 }
+
+/** Whether `p` names a UNC share, Windows device/NT namespace or network-filesystem URL. */
+export function isNetworkPath(p: string): boolean {
+  const trimmed = p.trim();
+  if (/^[\\/]{2}\?[\\/][A-Za-z]:(?:[\\/]|$)/.test(trimmed)) return false;
+  return /^(?:[\\/]{2}|[\\/]\?\?[\\/]|(?:smb|cifs|nfs):\/\/|file:\/\/[^/\\])/i.test(trimmed);
+}

@@ -141,6 +141,12 @@ fn canonical_walk_root(dir: &Path) -> PathBuf {
     if !meta.file_type().is_symlink() {
         return dir.to_path_buf();
     }
+    if fs::read_link(dir)
+        .ok()
+        .is_some_and(|t| crate::crate_source::is_network_path(&t))
+    {
+        return dir.to_path_buf();
+    }
     let Ok(real) = fs::canonicalize(dir) else {
         return dir.to_path_buf();
     };

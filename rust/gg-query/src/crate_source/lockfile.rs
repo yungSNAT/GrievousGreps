@@ -29,7 +29,45 @@ pub(super) struct LockPackage {
     pub source: Option<String>,
 }
 
+pub(crate) fn is_network_path(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let trimmed = text.trim();
+    let norm: String = trimmed
+        .chars()
+        .map(|c| if c == '\\' { '/' } else { c })
+        .collect();
+    if let Some(rest) = norm.strip_prefix("//?/") {
+        let b = rest.as_bytes();
+        if b.len() >= 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b.len() == 2 || b[2] == b'/')
+        {
+            return false;
+        }
+    }
+    if norm.starts_with("//") || norm.starts_with("/??/") {
+        return true;
+    }
+    let lower = norm.to_ascii_lowercase();
+    lower.starts_with("smb://")
+        || lower.starts_with("cifs://")
+        || lower.starts_with("nfs://")
+        || (lower.starts_with("file://") && !lower.starts_with("file:///"))
+}
+
 pub(super) fn contained_canonical(candidate: &Path, boundary: &Path) -> Option<PathBuf> {
+    if is_network_path(candidate)
+        && (!is_network_path(boundary) || !candidate.starts_with(boundary))
+    {
+        return None;
+    }
+    if fs::read_link(candidate)
+        .ok()
+        .is_some_and(|t| is_network_path(&t))
+    {
+        return None;
+    }
     let canon_bound = fs::canonicalize(boundary).ok()?;
     let canon_cand = fs::canonicalize(candidate).ok()?;
     canon_cand.starts_with(&canon_bound).then_some(canon_cand)
@@ -40,6 +78,13 @@ pub(super) fn discover_lockfiles(
     explicit: Option<&Path>,
 ) -> Result<Vec<PathBuf>, String> {
     if let Some(lf) = explicit {
+        if is_network_path(lf) {
+            return Err(format!(
+                "lockfile {} is missing or escapes repository root {}",
+                lf.display(),
+                repo_canon.display()
+            ));
+        }
         let joined = if lf.is_absolute() {
             lf.to_path_buf()
         } else {
@@ -318,4 +363,66 @@ pub(super) fn parse_cargo_lock(path: &Path) -> Result<Vec<LockPackage>, String> 
         &mut seen_keys,
     );
     Ok(packages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{contained_canonical, is_network_path};
+    use std::path::Path;
+    use tempfile::tempdir;
+
+    #[test]
+    fn network_path_detection_handles_local_verbatim_and_unc_variants() {
+        assert!(!is_network_path(Path::new("\\\\?\\C:\\repo\\a.rs")));
+        assert!(!is_network_path(Path::new("\\\\?\\C:")));
+        assert!(!is_network_path(Path::new("file:///tmp/repo/a.rs")));
+        assert!(!is_network_path(Path::new("src/lib.rs")));
+
+        for bad in [
+            "\\\\0.0.0.0\\share",
+            "//0.0.0.0/share",
+            "\\/0.0.0.0/share",
+            "/\\0.0.0.0\\share",
+            "\\\\?\\UNC\\0.0.0.0\\share",
+            "\\\\.\\pipe\\x",
+            "\\??\\UNC\\0.0.0.0\\share",
+            "smb://0.0.0.0/share",
+            "cifs://0.0.0.0/share",
+            "nfs://0.0.0.0/share",
+            "file://0.0.0.0/share",
+        ] {
+            assert!(
+                is_network_path(Path::new(bad)),
+                "expected network path: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn contained_canonical_rejects_network_candidate_and_network_symlinks() {
+        let tmp = tempdir().unwrap();
+        let bound = tmp.path();
+        assert!(contained_canonical(Path::new("\\\\0.0.0.0\\share\\Cargo.lock"), bound).is_none());
+        assert!(
+            contained_canonical(
+                Path::new("\\\\0.0.0.0\\share\\Cargo.lock"),
+                Path::new("\\\\0.0.0.1\\share"),
+            )
+            .is_none()
+        );
+        assert!(
+            contained_canonical(
+                Path::new("\\\\0.0.0.0\\share\\missing\\Cargo.lock"),
+                Path::new("\\\\0.0.0.0\\share\\missing"),
+            )
+            .is_none()
+        );
+
+        #[cfg(unix)]
+        {
+            let link = bound.join("unc-link");
+            std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\Cargo.lock", &link).unwrap();
+            assert!(contained_canonical(&link, bound).is_none());
+        }
+    }
 }

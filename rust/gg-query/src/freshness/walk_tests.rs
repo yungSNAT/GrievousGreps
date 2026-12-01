@@ -101,3 +101,22 @@ fn read_build_config_rejects_junction_dir_and_root_swap_on_windows() {
     assert!(read_build_config(&ctx).include_dirs.is_empty());
     assert!(fs::rename(&ws, tmp.path().join("ws-moved")).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn canonical_walk_root_keeps_network_targeted_symlink_unresolved() {
+    use super::canonical_walk_root;
+    let tmp = tempdir().expect("tmp");
+    let link = tmp.path().join("unc-root");
+    std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\repo", &link).expect("symlink");
+    assert_eq!(canonical_walk_root(&link), link);
+
+    let real_dir = tmp.path().join("real-repo");
+    fs::create_dir_all(&real_dir).expect("mkdir real");
+    let local_link = tmp.path().join("local-root");
+    std::os::unix::fs::symlink(&real_dir, &local_link).expect("local symlink");
+    assert_eq!(
+        canonical_walk_root(&local_link),
+        fs::canonicalize(&real_dir).expect("canon real")
+    );
+}
