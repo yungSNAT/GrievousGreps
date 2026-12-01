@@ -70,6 +70,26 @@ fn bulk_rebuilds_and_live_updates_both_stay_searchable() {
 }
 
 #[test]
+fn search_chooses_the_best_section_and_skips_empty_requests() {
+    let (dir, root) = setup();
+    write(
+        &root,
+        "a.md",
+        "# Mixed\n## Lower\nA heron wades through a long shallow channel.\n## Higher\nHeron heron heron\n",
+    );
+    write(&root, "b.md", "# Other\nA kestrel hovers.\n");
+    let mut index = open(&dir);
+    index.refresh().unwrap();
+
+    assert!(search(&index.conn, "a I x", 5).unwrap().is_empty());
+    assert!(search(&index.conn, "heron", 0).unwrap().is_empty());
+    let hits = search(&index.conn, "heron", 5).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].path, "a.md");
+    assert_eq!(hits[0].heading, "Mixed > Higher");
+}
+
+#[test]
 fn edits_renames_and_deletions_are_seen_on_the_next_refresh() {
     let (dir, root) = setup();
     write(&root, "a.md", "# Alpha\nthe heron flies\n");
