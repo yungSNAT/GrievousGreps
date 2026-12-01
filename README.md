@@ -26,13 +26,13 @@ On the 21 public repositories its fixes were tuned on, its [measured recall](#me
 On Linux and macOS, you can run [install.sh](install.sh) to install `trail` and `graft` into `~/.local/bin`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh
+curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh
 ```
 
 Check your environment first without changing anything (`--check`), or force a build from source (`--from-source`):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh -s -- --check
+curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh -s -- --check
 ```
 
 Once a GitHub release is published, `install.sh` verifies the release archive's SHA-256 checksum and archive entries (rejecting absolute paths, `..` traversal and non-regular entries) and runs `--version` before replacing any existing files. Until the first GitHub release is published, `install.sh` falls back to cloning and building from source with `npm ci --ignore-scripts` and `npm run build` (`--release-only` disables that fallback).

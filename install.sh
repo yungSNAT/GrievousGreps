@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs GrievousGreps (`trail` and `graft`) on Linux or macOS:
-#   curl -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh
+#   curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh
 #
 # When a GitHub release is published (or GG_VERSION / GG_DOWNLOAD_URL names one), this script
 # verifies the archive's SHA-256 checksum and archive entries (no absolute paths, ".." components
@@ -48,6 +48,9 @@ main() {
 	KEEP_OLD=""
 	BIN_LIST=""
 	STAGE_BIN_DIR=""
+	LOCK_BIN=""
+	LOCK_APP=""
+	LOCK_TIMEOUT=30
 	BASE_URL=""
 	RELEASE_FOUND=0
 	final_ver=""
@@ -139,6 +142,7 @@ EOF
 
 	[ -n "$INSTALL_DIR" ] || fail "--dir cannot be empty."
 	[ -n "$APP_DIR" ] || fail "bundle directory cannot be empty."
+	[ "$APP_DIR" != "/" ] || fail "bundle directory cannot be /."
 	while [ "$INSTALL_DIR" != "/" ] && [ "${INSTALL_DIR%/}" != "$INSTALL_DIR" ]; do
 		INSTALL_DIR="${INSTALL_DIR%/}"
 	done
@@ -250,6 +254,9 @@ EOF
 		if [ "$INSTALL_METHOD" = "auto" ] && [ -n "$missing_release" ] && [ -n "$missing_source" ]; then
 			fail "neither release tools (missing:${missing_release}) nor source tools (missing:${missing_source}) are ready."
 		fi
+		if [ "$INSTALL_METHOD" = "auto" ] && ! command -v curl >/dev/null 2>&1; then
+			fail "default release discovery requires curl (missing: curl; pass --from-source to build without curl)."
+		fi
 
 		if [ -z "$missing_release" ]; then
 			info "Release verification tools: ready ($SHA_TOOL, curl, tar)."
@@ -305,20 +312,24 @@ EOF
 		fi
 	}
 
-	cleanup() {
-		if [ -n "${RENAMING:-}" ]; then
-			RENAMING=""
-			restore_bins || true
-			restore_app || true
+	release_locks() {
+		if [ -n "${LOCK_APP:-}" ] && [ -d "$LOCK_APP" ]; then
+			rm -rf -- "$LOCK_APP" || true
 		fi
-		if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
-			rm -rf -- "$TMP_DIR" || true
+		LOCK_APP=""
+		if [ -n "${LOCK_BIN:-}" ] && [ -d "$LOCK_BIN" ]; then
+			rm -rf -- "$LOCK_BIN" || true
 		fi
+		LOCK_BIN=""
+	}
+
+	clean_staging_and_backups() {
 		if [ -n "${STAGING_APP:-}" ] && [ -e "$STAGING_APP" ]; then
 			rm -rf -- "$STAGING_APP" || true
 		fi
 		if [ -n "${OLD_APP:-}" ] && [ -e "$OLD_APP" ] && [ -z "${APP_RENAMED:-}" ]; then
 			rm -rf -- "$OLD_APP" || true
+			OLD_APP=""
 		fi
 		for bin in $BIN_LIST; do
 			rm -f -- "$INSTALL_DIR/.$bin.new" || true
@@ -326,6 +337,29 @@ EOF
 				rm -f -- "$INSTALL_DIR/.$bin.old" || true
 			fi
 		done
+	}
+
+	commit_install() {
+		RENAMING=""
+		APP_RENAMED=""
+		APP_INSTALLED=""
+		clean_staging_and_backups
+		release_locks
+	}
+
+	cleanup() {
+		if [ -n "${RENAMING:-}" ]; then
+			RENAMING=""
+			restore_bins || true
+			restore_app || true
+			APP_RENAMED=""
+			APP_INSTALLED=""
+		fi
+		if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
+			rm -rf -- "$TMP_DIR" || true
+		fi
+		clean_staging_and_backups
+		release_locks
 	}
 
 	on_signal() {
@@ -342,10 +376,36 @@ EOF
 		fi
 	}
 
+	acquire_lock() {
+		slot="$1"
+		lock_dir="$2"
+		ensure_tmp
+		parent_dir=$(dirname -- "$lock_dir")
+		mkdir -p -- "$parent_dir" || fail "could not create directory $parent_dir; nothing was installed."
+		[ -w "$parent_dir" ] || fail "cannot write lock in $parent_dir; nothing was installed."
+		ticks=0
+		max_ticks=$((LOCK_TIMEOUT * 10))
+		while ! mkdir -- "$lock_dir" 2>/dev/null; do
+			if [ "$ticks" -ge "$max_ticks" ]; then
+				fail "timed out waiting for active install lock $lock_dir."
+			fi
+			sleep 0.1 2>/dev/null || {
+				sleep 1
+				ticks=$((ticks + 9))
+			}
+			ticks=$((ticks + 1))
+		done
+		case "$slot" in
+		bin) LOCK_BIN="$lock_dir" ;;
+		app) LOCK_APP="$lock_dir" ;;
+		esac
+		printf '%s\n' "$$" >"$lock_dir/pid" 2>/dev/null || true
+	}
+
 	fetch_status() {
 		url="$1"
 		out="$2"
-		curl --proto '=https' --proto-redir '=https' --tlsv1.2 -sSL -o "$out" -w '%{http_code}' "$url" </dev/null
+		curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -sSL -o "$out" -w '%{http_code}' "$url" </dev/null
 	}
 
 	extract_checksum() {
@@ -392,7 +452,8 @@ EOF
 
 	install_bins_atomically() {
 		STAGE_BIN_DIR="$1"
-		mkdir -p -- "$INSTALL_DIR"
+		mkdir -p -- "$INSTALL_DIR" || fail "could not create directory $INSTALL_DIR; nothing was installed."
+		acquire_lock bin "$INSTALL_DIR/.grievousgreps-install.lock"
 		for bin in $BIN_LIST; do
 			rm -f -- "$INSTALL_DIR/.$bin.new"
 			cp -- "$STAGE_BIN_DIR/$bin" "$INSTALL_DIR/.$bin.new" || fail "could not write to $INSTALL_DIR; nothing was installed."
@@ -414,14 +475,18 @@ EOF
 				fail "could not replace binaries in $INSTALL_DIR; previous install restored."
 			}
 		done
-		RENAMING=""
-		APP_RENAMED=""
 	}
 
 	install_bundle_and_wrappers() {
 		src_bundle="$1"
 		app_parent=$(dirname -- "$APP_DIR")
 		mkdir -p -- "$app_parent" "$INSTALL_DIR" || fail "could not create install directories; nothing was installed."
+		acquire_lock bin "$INSTALL_DIR/.grievousgreps-install.lock"
+		app_base=$(basename -- "$APP_DIR")
+		app_lock="$app_parent/.${app_base}.grievousgreps-install.lock"
+		if [ "$app_lock" != "$LOCK_BIN" ]; then
+			acquire_lock app "$app_lock"
+		fi
 
 		STAGING_APP="${APP_DIR}.new.$$"
 		OLD_APP="${APP_DIR}.old.$$"
@@ -459,6 +524,7 @@ EOF
 		if ! mv -f -- "$STAGING_APP" "$APP_DIR"; then
 			APP_INSTALLED=""
 			restore_app || true
+			APP_RENAMED=""
 			RENAMING=""
 			fail "could not move new bundle into $APP_DIR; previous install restored."
 		fi
@@ -467,22 +533,30 @@ EOF
 			mv -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/$bin" || {
 				restore_bins || true
 				restore_app || true
+				APP_RENAMED=""
+				APP_INSTALLED=""
 				RENAMING=""
 				fail "could not replace binaries in $INSTALL_DIR; previous install restored."
 			}
 		done
-
-		RENAMING=""
-		APP_RENAMED=""
-		APP_INSTALLED=""
-		rm -rf -- "$OLD_APP" || true
-		OLD_APP=""
 	}
 
-	verify_installed_trail() {
+	verify_staged_bundle() {
+		bundle_dir="$1"
+		label="$2"
+		node "$bundle_dir/dist/bin/trail.js" --version </dev/null >/dev/null 2>&1 ||
+			fail "$label trail failed --version smoke check; nothing was installed."
+		node "$bundle_dir/dist/bin/graft.js" --version </dev/null >/dev/null 2>&1 ||
+			fail "$label graft failed --version smoke check; nothing was installed."
+	}
+
+	verify_installed_commands() {
 		ver_out=$("$INSTALL_DIR/trail" --version </dev/null 2>/dev/null) || return 1
 		final_ver=$(printf '%s\n' "$ver_out" | head -n 1) || return 1
 		[ -n "$final_ver" ] || return 1
+		graft_out=$("$INSTALL_DIR/graft" --version </dev/null 2>/dev/null) || return 1
+		graft_ver=$(printf '%s\n' "$graft_out" | head -n 1) || return 1
+		[ -n "$graft_ver" ] || return 1
 	}
 
 	validate_release_tag() {
@@ -505,6 +579,16 @@ EOF
 		printf '%s' "$ref" | grep -Eq '^[A-Za-z0-9._+/-]+$' || fail "$label: $ref"
 	}
 
+	run_git_clone() {
+		GIT_CONFIG_GLOBAL=/dev/null \
+			GIT_CONFIG_SYSTEM=/dev/null \
+			GIT_CONFIG_NOSYSTEM=1 \
+			GIT_CONFIG_COUNT=0 \
+			GIT_TERMINAL_PROMPT=0 \
+			GIT_ALLOW_PROTOCOL=https \
+			git clone "$@" </dev/null
+	}
+
 	install_from_source() {
 		check_https_url "GG_REPO_URL" "$REPO_URL"
 		command -v git >/dev/null 2>&1 || fail "git is required to install from source."
@@ -516,12 +600,12 @@ EOF
 		info "Cloning $REPO_URL..."
 		if [ -n "$SOURCE_REF" ]; then
 			validate_source_ref "$SOURCE_REF" "invalid GG_SOURCE_REF"
-			git clone --depth 1 --branch "$SOURCE_REF" -- "$REPO_URL" "$src_dir" </dev/null || fail "git clone failed."
+			run_git_clone --depth 1 --branch "$SOURCE_REF" -- "$REPO_URL" "$src_dir" || fail "git clone failed."
 		elif [ "$VERSION" != "latest" ]; then
 			validate_source_ref "$VERSION" "invalid git ref"
-			git clone --depth 1 --branch "$VERSION" -- "$REPO_URL" "$src_dir" </dev/null || fail "git clone failed."
+			run_git_clone --depth 1 --branch "$VERSION" -- "$REPO_URL" "$src_dir" || fail "git clone failed."
 		else
-			git clone --depth 1 -- "$REPO_URL" "$src_dir" </dev/null || fail "git clone failed."
+			run_git_clone --depth 1 -- "$REPO_URL" "$src_dir" || fail "git clone failed."
 		fi
 
 		info "Installing dependencies and building in $src_dir..."
@@ -529,12 +613,12 @@ EOF
 		[ -f "$src_dir/dist/bin/trail.js" ] && [ -f "$src_dir/dist/bin/graft.js" ] ||
 			fail "source build succeeded without dist/bin/trail.js and dist/bin/graft.js."
 
-		node "$src_dir/dist/bin/trail.js" --version </dev/null >/dev/null 2>&1 ||
-			fail "built trail failed --version smoke check; nothing was installed."
+		verify_staged_bundle "$src_dir" "built"
 
 		install_bundle_and_wrappers "$src_dir"
 
-		verify_installed_trail || fail "installed $INSTALL_DIR/trail failed verification."
+		verify_installed_commands || fail "installed commands in $INSTALL_DIR failed verification; previous install restored."
+		commit_install
 		info "Installed $final_ver from source ($APP_DIR) with commands in $INSTALL_DIR."
 		print_path_hint
 	}
@@ -557,7 +641,7 @@ EOF
 
 		ensure_tmp
 		hdr="$TMP_DIR/latest.headers"
-		if ! curl --proto '=https' --proto-redir '=https' --tlsv1.2 -sSI "https://github.com/${REPO}/releases/latest" </dev/null >"$hdr"; then
+		if ! curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -sSI "https://github.com/${REPO}/releases/latest" </dev/null >"$hdr"; then
 			fail "could not check GitHub latest release for $REPO."
 		fi
 		loc=$(awk 'tolower($1) == "location:" { sub(/\r$/, "", $2); print $2; exit }' "$hdr")
@@ -654,10 +738,16 @@ EOF
 		info "Checksum verified ($SHA_TOOL)."
 
 		# Pre-extraction archive checks (CWE-22 path traversal and unsafe entry types).
-		if tar -tzf "$archive" </dev/null | grep -Eq '^/|(^|/)\.\.(/|$)'; then
+		tar_list="$TMP_DIR/tar.list"
+		tar_verbose="$TMP_DIR/tar.verbose"
+		tar -tzf "$archive" </dev/null >"$tar_list" 2>/dev/null ||
+			fail "failed to inspect archive $asset; nothing was installed."
+		if grep -Eq '^/|(^|/)\.\.(/|$)' "$tar_list"; then
 			fail "archive contains unsafe paths (absolute or directory traversal); nothing was installed."
 		fi
-		if tar -tvzf "$archive" </dev/null | grep -Eq '^[^-d]'; then
+		tar -tvzf "$archive" </dev/null >"$tar_verbose" 2>/dev/null ||
+			fail "failed to inspect archive $asset; nothing was installed."
+		if grep -Eq '^[^-d]' "$tar_verbose"; then
 			fail "archive contains unsupported entry type (only files and directories are allowed); nothing was installed."
 		fi
 
@@ -673,10 +763,10 @@ EOF
 
 		if [ -f "$payload/dist/bin/trail.js" ] && [ -f "$payload/dist/bin/graft.js" ]; then
 			check_node || fail "packaged bundle requires Node.js >= 22.3.0; nothing was installed."
-			node "$payload/dist/bin/trail.js" --version </dev/null >/dev/null 2>&1 ||
-				fail "packaged trail failed --version smoke test; nothing was installed."
+			verify_staged_bundle "$payload" "packaged"
 			install_bundle_and_wrappers "$payload"
-			verify_installed_trail || fail "installed $INSTALL_DIR/trail failed verification."
+			verify_installed_commands || fail "installed commands in $INSTALL_DIR failed verification; previous install restored."
+			commit_install
 			info "Installed GrievousGreps $final_ver into $APP_DIR with commands in $INSTALL_DIR."
 			print_path_hint
 			return 0
@@ -699,7 +789,8 @@ EOF
 			fail "downloaded graft binary cannot run on this system; nothing was installed."
 
 		install_bins_atomically "$payload"
-		verify_installed_trail || fail "installed $INSTALL_DIR/trail failed verification."
+		verify_installed_commands || fail "installed commands in $INSTALL_DIR failed verification; previous install restored."
+		commit_install
 		info "Installed $final_ver ($BIN_LIST) in $INSTALL_DIR."
 		print_path_hint
 	}

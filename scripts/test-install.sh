@@ -23,18 +23,24 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 REAL_CURL=$(command -v curl)
+REAL_GIT=$(command -v git)
+REAL_HEAD=$(command -v head)
 REAL_MV=$(command -v mv)
+REAL_NODE=$(command -v node)
 REAL_UNAME=$(command -v uname)
 REAL_SH=$(command -v sh)
 
 TMPDIR_TEST=$(mktemp -d)
 SERVER_PID=""
+TLS_PID=""
 # shellcheck disable=SC2329
 cleanup_test() {
-	if [ -n "$SERVER_PID" ]; then
-		kill "$SERVER_PID" 2>/dev/null || true
-		wait "$SERVER_PID" 2>/dev/null || true
-	fi
+	for pid in "$SERVER_PID" "$TLS_PID"; do
+		if [ -n "$pid" ]; then
+			kill "$pid" 2>/dev/null || true
+			wait "$pid" 2>/dev/null || true
+		fi
+	done
 	rm -rf "$TMPDIR_TEST"
 }
 trap cleanup_test EXIT HUP INT TERM
@@ -51,7 +57,8 @@ echo "==> Static regression guards"
 check_pattern() {
 	label="$1"
 	pattern="$2"
-	if grep -Eq "$pattern" "$INSTALL_SH"; then
+	file="${3:-$INSTALL_SH}"
+	if grep -Eq "$pattern" "$file"; then
 		pass "$label"
 	else
 		fail "missing regression guard: $label"
@@ -60,10 +67,13 @@ check_pattern() {
 
 check_pattern "strict shell options (set -eu)" '^set -eu$'
 check_pattern "single main entrypoint on last line" '^main "\$@"$'
-check_pattern "HTTPS-only curl transport" "curl --proto '=https' --proto-redir '=https' --tlsv1\\.2"
+check_pattern "curl -q HTTPS-only transport" "curl -q --proto '=https' --proto-redir '=https' --tlsv1\\.2"
+check_pattern "README bootstrap uses curl -q HTTPS-only flags" "curl -q --proto '=https' --proto-redir '=https' --tlsv1\\.2 -fsSL" "$REPO_ROOT/README.md"
+check_pattern "Git config isolated and HTTPS-only" 'GIT_ALLOW_PROTOCOL=https'
 check_pattern "SHA-256 length=64 hex check" 'length\(found\) == 64 && found ~ /\^\[0-9a-f\]\+\$/'
-check_pattern "CWE-22 path traversal check" "tar -tzf \"\\\$archive\" </dev/null \\| grep -Eq '\\^/\\|\\(\\^\\|/\\)\\\\\\.\\\\\\.\\(/\\|\\$\\)'"
-check_pattern "non-regular tar entry rejection" "tar -tvzf \"\\\$archive\" </dev/null \\| grep -Eq '\\^\\[\\^-d\\]'"
+check_pattern "CWE-22 path traversal check (non-piped tar)" "tar -tzf \"\\\$archive\" </dev/null >\"\\\$tar_list\""
+check_pattern "non-regular tar entry rejection (non-piped tar)" "tar -tvzf \"\\\$archive\" </dev/null >\"\\\$tar_verbose\""
+check_pattern "staged graft smoke check" 'graft\.js.*--version'
 check_pattern "source build skips third-party install scripts" 'npm ci --ignore-scripts --no-audit --no-fund'
 
 echo "==> CLI options & HTTPS URL refusals"
@@ -124,12 +134,37 @@ else
 	pass "invalid GG_INSTALL_METHOD rejected"
 fi
 
-EMPTY_PATH="$TMPDIR_TEST/empty-path"
-mkdir -p "$EMPTY_PATH"
-if PATH="$EMPTY_PATH" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>&1; then
-	fail "--check should fail when no release or source tools are on PATH"
+TOOLS_MISSING_PATH="$TMPDIR_TEST/missing-tools-path"
+mkdir -p "$TOOLS_MISSING_PATH"
+ln -s "$REAL_UNAME" "$TOOLS_MISSING_PATH/uname"
+ln -s "$REAL_HEAD" "$TOOLS_MISSING_PATH/head"
+if PATH="$TOOLS_MISSING_PATH" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/missing-auto.err"; then
+	fail "--check should fail when release and source tools are absent"
+elif grep -q 'neither release tools (missing:.*curl.*) nor source tools (missing:.*git.*) are ready' "$TMPDIR_TEST/missing-auto.err"; then
+	pass "--check detects missing release/source tools with uname present"
 else
-	pass "--check fails cleanly when required tools are missing"
+	fail "--check unexpected missing-tools diagnostic: $(cat "$TMPDIR_TEST/missing-auto.err")"
+fi
+
+TOOLS_SRC_NOCURL="$TMPDIR_TEST/src-nocurl-path"
+mkdir -p "$TOOLS_SRC_NOCURL"
+ln -s "$REAL_UNAME" "$TOOLS_SRC_NOCURL/uname"
+ln -s "$REAL_HEAD" "$TOOLS_SRC_NOCURL/head"
+ln -s "$REAL_GIT" "$TOOLS_SRC_NOCURL/git"
+ln -s "$REAL_NODE" "$TOOLS_SRC_NOCURL/node"
+if command -v npm >/dev/null 2>&1; then
+	ln -s "$(command -v npm)" "$TOOLS_SRC_NOCURL/npm"
+else
+	printf '#!/bin/sh\nexit 0\n' >"$TOOLS_SRC_NOCURL/npm"
+	chmod 755 "$TOOLS_SRC_NOCURL/npm"
+fi
+if PATH="$TOOLS_SRC_NOCURL" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/nocurl-auto.err"; then
+	fail "--check in auto mode should fail without curl"
+elif grep -q 'requires curl' "$TMPDIR_TEST/nocurl-auto.err" &&
+	PATH="$TOOLS_SRC_NOCURL" "$REAL_SH" "$INSTALL_SH" --from-source --check >/dev/null 2>&1; then
+	pass "--check requires curl in auto mode while --from-source --check passes without curl"
+else
+	fail "--check curl requirement check failed: $(cat "$TMPDIR_TEST/nocurl-auto.err")"
 fi
 
 if GG_DOWNLOAD_URL="http://127.0.0.1:9999/rel" GG_INSTALL_DIR="$TMPDIR_TEST/http-refused" "$REAL_SH" "$INSTALL_SH" 2>"$TMPDIR_TEST/http.err"; then
@@ -156,9 +191,10 @@ echo "==> Building offline release fixtures & mock HTTP server"
 
 FIXTURES="$TMPDIR_TEST/srv"
 mkdir -p "$FIXTURES/rel-bin" "$FIXTURES/rel-bundle" "$FIXTURES/rel-gnu" "$FIXTURES/rel-other" "$FIXTURES/rel-bad-smoke"
-mkdir -p "$FIXTURES/rel-bad-sum" "$FIXTURES/rel-dup-sum" "$FIXTURES/rel-invalid-hex"
+mkdir -p "$FIXTURES/rel-bad-sum" "$FIXTURES/rel-dup-sum" "$FIXTURES/rel-invalid-hex" "$FIXTURES/rel-bad-tar"
 mkdir -p "$FIXTURES/rel-trav" "$FIXTURES/rel-abs" "$FIXTURES/rel-mid" "$FIXTURES/rel-sym" "$FIXTURES/rel-lnk"
 mkdir -p "$FIXTURES/rel-star-crlf" "$FIXTURES/rel-bad-wrap-exit" "$FIXTURES/rel-empty-wrap-ver"
+mkdir -p "$FIXTURES/rel-bad-graft-staged" "$FIXTURES/rel-bad-graft-wrap"
 mkdir -p "$FIXTURES/gh/releases-empty" "$FIXTURES/gh/releases-tag" "$FIXTURES/gh/api-404"
 
 RAW_OS=$("$REAL_UNAME" -s)
@@ -233,15 +269,17 @@ def build_bin(tf, stem, ver="0.28.0+gg.release"):
     add_bytes(tf, f"{stem}/graft", graft_sh, 0o755)
     add_bytes(tf, f"{stem}/gg-index", idx_sh, 0o755)
 
-def build_bundle(tf, stem, trail_js=None):
+def build_bundle(tf, stem, trail_js=None, graft_js=None):
     add_dir(tf, stem)
     add_dir(tf, f"{stem}/dist")
     add_dir(tf, f"{stem}/dist/bin")
     add_bytes(tf, f"{stem}/package.json", b'{"name":"@yungsnat/grievousgreps","version":"0.28.0+gg"}\n', 0o644)
     if trail_js is None:
         trail_js = b"console.log('trail 0.28.0+gg.bundle');\n"
+    if graft_js is None:
+        graft_js = b"console.log('graft 0.28.0+gg.bundle');\n"
     add_bytes(tf, f"{stem}/dist/bin/trail.js", trail_js, 0o644)
-    add_bytes(tf, f"{stem}/dist/bin/graft.js", b"console.log('graft 0.28.0+gg.bundle');\n", 0o644)
+    add_bytes(tf, f"{stem}/dist/bin/graft.js", graft_js, 0o644)
 
 def build_bad_smoke(tf, stem):
     add_dir(tf, stem)
@@ -264,10 +302,32 @@ write_tar_and_sums(
     lambda tf: build_bundle(tf, stem_host, b"if (!process.argv[1].includes('empty-wrap-app')) console.log('trail 0.28.0+gg.empty');\n"),
     "SHA256SUMS",
 )
+write_tar_and_sums(
+    os.path.join(fixtures, "rel-bad-graft-staged"),
+    f"{stem_host}.tar.gz",
+    lambda tf: build_bundle(tf, stem_host, None, b"process.exit(1);\n"),
+    "SHA256SUMS",
+)
+write_tar_and_sums(
+    os.path.join(fixtures, "rel-bad-graft-wrap"),
+    f"{stem_host}.tar.gz",
+    lambda tf: build_bundle(tf, stem_host, None, b"console.log('graft 0.28.0+gg.badwrap');\nif (process.argv[1].includes('bad-graft-wrap-app')) process.exit(1);\n"),
+    "SHA256SUMS",
+)
 write_tar_and_sums(os.path.join(fixtures, "rel-bad-smoke"), f"{stem_host}.tar.gz", lambda tf: build_bad_smoke(tf, stem_host), "SHA256SUMS")
 write_tar_and_sums(os.path.join(fixtures, "rel-bad-sum"), f"{stem_host}.tar.gz", lambda tf: build_bin(tf, stem_host), "SHA256SUMS", override_sum="0" * 64)
 write_tar_and_sums(os.path.join(fixtures, "rel-dup-sum"), f"{stem_host}.tar.gz", lambda tf: build_bin(tf, stem_host), "dup")
 write_tar_and_sums(os.path.join(fixtures, "rel-invalid-hex"), f"{stem_host}.tar.gz", lambda tf: build_bin(tf, stem_host), "SHA256SUMS", override_sum="not-hex")
+
+bad_tar_asset = f"{stem_host}.tar.gz"
+bad_tar_path = os.path.join(fixtures, "rel-bad-tar", bad_tar_asset)
+with open(os.path.join(fixtures, "rel-bin", bad_tar_asset), "rb") as src_fh:
+    trunc_bytes = src_fh.read(32)
+with open(bad_tar_path, "wb") as dst_fh:
+    dst_fh.write(trunc_bytes)
+with open(os.path.join(fixtures, "rel-bad-tar", "SHA256SUMS"), "w") as sf:
+    sf.write(f"{hashlib.sha256(trunc_bytes).hexdigest()}  {bad_tar_asset}\n")
+
 with open(os.path.join(fixtures, "rel-other", "SHA256SUMS"), "w") as sf:
     sf.write(f"{'0'*64}  grievousgreps-other-target.tar.gz\n")
 
@@ -295,11 +355,12 @@ write_tar_and_sums(os.path.join(fixtures, "rel-sym"), f"{stem_host}.tar.gz", bui
 write_tar_and_sums(os.path.join(fixtures, "rel-lnk"), f"{stem_host}.tar.gz", build_entry(f"{stem_host}/trail", f"{stem_host}/graft", tarfile.LNKTYPE), "SHA256SUMS")
 PY
 
+DOWNGRADE_HIT="$TMPDIR_TEST/downgrade.hit"
 PORT_FILE="$TMPDIR_TEST/server.port"
-python3 - "$FIXTURES" "$PORT_FILE" "$HOST_TARGET" <<'PY' &
-import http.server, os, socketserver, sys
+python3 - "$FIXTURES" "$PORT_FILE" "$HOST_TARGET" "$DOWNGRADE_HIT" <<'PY' &
+import http.server, json, os, socketserver, sys
 
-root, port_file, host_target = sys.argv[1:4]
+root, port_file, host_target, downgrade_hit = sys.argv[1:5]
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -307,6 +368,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def handle_req(self, send_body):
         p = self.path.lstrip("/")
+        if p.startswith("downgrade-hit/"):
+            with open(downgrade_hit, "w") as df:
+                df.write("hit\n")
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if p == "gh-empty/releases/latest":
             self.send_response(302)
             self.send_header("Location", "https://github.com/yungSNAT/GrievousGreps/releases")
@@ -317,8 +385,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "https://github.com/yungSNAT/GrievousGreps/releases/tag/v0.28.0")
             self.end_headers()
             return
-        if p.startswith("gh-tag/releases/download/v0.28.0/"):
-            rel = p[len("gh-tag/releases/download/v0.28.0/"):]
+        if p in ("gh-api-tag/releases/latest", "gh-api-404/releases/latest"):
+            self.send_response(302)
+            self.send_header("Location", "https://github.com/yungSNAT/GrievousGreps/releases/non-tag")
+            self.end_headers()
+            return
+        if p == "gh-api-tag/api/repos/yungSNAT/GrievousGreps/releases/latest":
+            body = json.dumps({"tag_name": "v0.28.0"}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if send_body:
+                self.wfile.write(body)
+            return
+        if p == "gh-api-404/api/repos/yungSNAT/GrievousGreps/releases/latest":
+            body = b'{"message":"Not Found"}'
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if send_body:
+                self.wfile.write(body)
+            return
+        if p.startswith(("gh-tag/releases/download/v0.28.0/", "gh-api-tag/releases/download/v0.28.0/")):
+            rel = p.split("releases/download/v0.28.0/", 1)[1]
             fpath = os.path.join(root, "rel-bin", rel)
         else:
             fpath = os.path.join(root, p)
@@ -359,6 +450,90 @@ done
 }
 PORT=$(cat "$PORT_FILE")
 
+TLS_CERT="$TMPDIR_TEST/tls-cert.crt"
+TLS_SECRET="$TMPDIR_TEST/tls-secret.crt"
+TLS_CNF="$TMPDIR_TEST/tls.cnf"
+TLS_PORT_FILE="$TMPDIR_TEST/tls.port"
+TLS_PORT=""
+if command -v openssl >/dev/null 2>&1; then
+	cat >"$TLS_CNF" <<'CNF'
+[req]
+distinguished_name = dn
+x509_extensions = v3
+prompt = no
+[dn]
+CN = 127.0.0.1
+[v3]
+subjectAltName = IP:127.0.0.1
+CNF
+	openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TLS_SECRET" -out "$TLS_CERT" -days 1 -config "$TLS_CNF" >/dev/null 2>&1
+	python3 - "$FIXTURES" "$TLS_PORT_FILE" "$TLS_CERT" "$TLS_SECRET" "$PORT" <<'PY' &
+import http.server, os, socketserver, ssl, sys
+
+root, port_file, cert_path, key_path, http_port = sys.argv[1:6]
+
+class TlsHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def handle_req(self, send_body):
+        p = self.path.lstrip("/")
+        if p.startswith("downgrade/"):
+            rel = p[len("downgrade/"):]
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{http_port}/downgrade-hit/{rel}")
+            self.end_headers()
+            return
+        if p.startswith("git-downgrade.git/"):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{http_port}/downgrade-hit/git-info-refs")
+            self.end_headers()
+            return
+        fpath = os.path.join(root, p)
+        if not os.path.isfile(fpath):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        with open(fpath, "rb") as fh:
+            body = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if send_body:
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.handle_req(False)
+
+    def do_GET(self):
+        self.handle_req(True)
+
+class QuietTLSServer(socketserver.TCPServer):
+    def handle_error(self, request, client_address):
+        pass
+
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(cert_path, key_path)
+with QuietTLSServer(("127.0.0.1", 0), TlsHandler) as httpd:
+    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+    with open(port_file, "w") as pf:
+        pf.write(str(httpd.server_address[1]))
+    httpd.serve_forever()
+PY
+	TLS_PID=$!
+	j=0
+	while [ ! -s "$TLS_PORT_FILE" ] && [ "$j" -lt 50 ]; do
+		sleep 0.1
+		j=$((j + 1))
+	done
+	[ -s "$TLS_PORT_FILE" ] || {
+		echo "FAIL: offline TLS test server did not start" >&2
+		exit 1
+	}
+	TLS_PORT=$(cat "$TLS_PORT_FILE")
+fi
+
 SHIM_BASE="$TMPDIR_TEST/shims"
 mkdir -p "$SHIM_BASE"
 
@@ -390,6 +565,13 @@ for a in "\$@"; do
 		;;
 	https://github.com/yungSNAT/GrievousGreps/*)
 		a="\${gh_prefix}/\${a#https://github.com/yungSNAT/GrievousGreps/}"
+		;;
+	https://api.github.com/*)
+		a="\${gh_prefix}/api/\${a#https://api.github.com/}"
+		;;
+	https://*)
+		printf 'curl shim blocked unexpected external URL: %s\n' "\$a" >&2
+		exit 77
 		;;
 	esac
 	set -- "\$@" "\$a"
@@ -446,6 +628,19 @@ else
 	fail "failed to resolve latest release tag from GitHub redirect"
 fi
 
+# Release lookup via mocked api.github.com JSON (HTTP 200)
+CURL_API_TAG_SHIM="$SHIM_BASE/curl-api-tag"
+make_curl_shim "$CURL_API_TAG_SHIM" "api-tag"
+API_TAG_BIN="$TMPDIR_TEST/out-api-tag"
+if PATH="$CURL_API_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-api-tag" GG_INSTALL_DIR="$API_TAG_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	[ "$("$API_TAG_BIN/trail" --version)" = "trail 0.28.0+gg.release" ] &&
+	[ "$("$API_TAG_BIN/graft" --version)" = "graft 0.28.0+gg.release" ]; then
+	pass "resolved latest release tag from offline api.github.com 200 JSON"
+else
+	fail "failed to resolve latest release tag from api.github.com mock"
+fi
+
 if [ "$HOST_OS" = "linux" ]; then
 	GNU_BIN="$TMPDIR_TEST/out-gnu"
 	if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-gnu" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-gnu" GG_INSTALL_DIR="$GNU_BIN" \
@@ -469,6 +664,33 @@ fi
 
 echo "==> Refusal & security tests (must install nothing)"
 
+if [ -n "$TLS_PORT" ]; then
+	CURLRC_HOME="$TMPDIR_TEST/home-curlrc"
+	mkdir -p "$CURLRC_HOME"
+	printf 'insecure\n' >"$CURLRC_HOME/.curlrc"
+
+	if (unset CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR && HOME="$CURLRC_HOME" \
+		GG_DOWNLOAD_URL="https://127.0.0.1:${TLS_PORT}/rel-bin" GG_INSTALL_DIR="$TMPDIR_TEST/tls-untrusted" \
+		"$REAL_SH" "$INSTALL_SH" --release-only >/dev/null 2>"$TMPDIR_TEST/tls-untrusted.err"); then
+		fail "untrusted TLS server accepted via .curlrc insecure"
+	elif [ ! -e "$TMPDIR_TEST/tls-untrusted" ]; then
+		pass "curl -q ignores .curlrc insecure and rejects untrusted TLS"
+	else
+		fail "untrusted TLS test touched target dir"
+	fi
+
+	rm -f "$DOWNGRADE_HIT"
+	if HOME="$CURLRC_HOME" CURL_CA_BUNDLE="$TLS_CERT" SSL_CERT_FILE="$TLS_CERT" \
+		GG_DOWNLOAD_URL="https://127.0.0.1:${TLS_PORT}/downgrade" GG_INSTALL_DIR="$TMPDIR_TEST/tls-downgrade" \
+		"$REAL_SH" "$INSTALL_SH" --release-only >/dev/null 2>"$TMPDIR_TEST/tls-downgrade.err"; then
+		fail "HTTPS-to-HTTP redirect accepted despite .curlrc insecure and --proto-redir"
+	elif [ ! -e "$DOWNGRADE_HIT" ] && [ ! -e "$TMPDIR_TEST/tls-downgrade" ]; then
+		pass "curl -q rejects HTTPS-to-HTTP redirect without hitting HTTP target"
+	else
+		fail "HTTPS-to-HTTP downgrade reached HTTP target or wrote dir"
+	fi
+fi
+
 expect_refusal() {
 	label="$1"
 	subpath="$2"
@@ -489,32 +711,76 @@ expect_refusal "checksum mismatch refused" "rel-bad-sum" "checksum mismatch"
 expect_refusal "duplicate checksum entries refused" "rel-dup-sum" "duplicate checksum entries"
 expect_refusal "non-64-hex checksum refused" "rel-invalid-hex" "no matching release checksum"
 expect_refusal "missing checksum manifest refused" "missing-dir" "no matching release checksum"
+expect_refusal "truncated archive fails tar inspection explicitly" "rel-bad-tar" "failed to inspect archive"
 expect_refusal "path traversal ../ rejected before extraction" "rel-trav" "unsafe paths"
 expect_refusal "absolute path /tmp rejected before extraction" "rel-abs" "unsafe paths"
 expect_refusal "middle path traversal rejected before extraction" "rel-mid" "unsafe paths"
 expect_refusal "symlink tar entry rejected before extraction" "rel-sym" "unsupported entry type"
 expect_refusal "hardlink tar entry rejected before extraction" "rel-lnk" "unsupported entry type"
 expect_refusal "failing extracted binary smoke check refused" "rel-bad-smoke" "cannot run on this system"
+expect_refusal "failing staged graft.js smoke check refused before install" "rel-bad-graft-staged" "packaged graft failed --version smoke check"
 
 if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-wrap-fail" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bad-wrap-exit" \
 	GG_INSTALL_DIR="$TMPDIR_TEST/bad-wrap-bin" GG_APP_DIR="$TMPDIR_TEST/bad-wrap-app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/bad-wrap.err"; then
 	fail "failing installed trail wrapper --version succeeded unexpectedly"
-elif grep -q 'failed verification' "$TMPDIR_TEST/bad-wrap.err"; then
-	pass "installed trail --version non-zero exit detected without pipe masking"
+elif grep -q 'failed verification' "$TMPDIR_TEST/bad-wrap.err" &&
+	[ ! -e "$TMPDIR_TEST/bad-wrap-bin/trail" ] && [ ! -e "$TMPDIR_TEST/bad-wrap-bin/graft" ] &&
+	[ ! -e "$TMPDIR_TEST/bad-wrap-app" ]; then
+	pass "installed trail --version non-zero exit detected and fresh files cleaned"
 else
-	fail "failing installed trail --version unexpected error: $(cat "$TMPDIR_TEST/bad-wrap.err")"
+	fail "failing installed trail --version unexpected error or leftovers: $(cat "$TMPDIR_TEST/bad-wrap.err")"
 fi
 
 if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-wrap-empty" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-empty-wrap-ver" \
 	GG_INSTALL_DIR="$TMPDIR_TEST/empty-wrap-bin" GG_APP_DIR="$TMPDIR_TEST/empty-wrap-app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/empty-wrap.err"; then
 	fail "empty installed trail --version output succeeded unexpectedly"
-elif grep -q 'failed verification' "$TMPDIR_TEST/empty-wrap.err"; then
-	pass "empty installed trail --version output rejected"
+elif grep -q 'failed verification' "$TMPDIR_TEST/empty-wrap.err" &&
+	[ ! -e "$TMPDIR_TEST/empty-wrap-bin/trail" ] && [ ! -e "$TMPDIR_TEST/empty-wrap-app" ]; then
+	pass "empty installed trail --version output rejected and cleaned"
 else
 	fail "empty installed trail --version unexpected error: $(cat "$TMPDIR_TEST/empty-wrap.err")"
 fi
 
-echo "==> Atomic rollback on partial move failure & signal"
+# Seeded existing install must be fully restored if post-install verification fails (trail or graft)
+SEED_BIN="$TMPDIR_TEST/seed-wrap-bin"
+SEED_APP="$TMPDIR_TEST/seed-bad-wrap-app"
+mkdir -p "$SEED_BIN" "$SEED_APP"
+printf 'SEED_TRAIL\n' >"$SEED_BIN/trail"
+printf 'SEED_GRAFT\n' >"$SEED_BIN/graft"
+printf 'SEED_BUNDLE\n' >"$SEED_APP/marker"
+chmod 755 "$SEED_BIN/trail" "$SEED_BIN/graft"
+if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-seed-wrap" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bad-wrap-exit" \
+	GG_INSTALL_DIR="$SEED_BIN" GG_APP_DIR="$SEED_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/seed-wrap.err"; then
+	fail "seeded post-install trail failure succeeded unexpectedly"
+elif grep -q 'failed verification' "$TMPDIR_TEST/seed-wrap.err" &&
+	[ "$(cat "$SEED_BIN/trail")" = "SEED_TRAIL" ] && [ "$(cat "$SEED_BIN/graft")" = "SEED_GRAFT" ] &&
+	[ "$(cat "$SEED_APP/marker")" = "SEED_BUNDLE" ] && [ ! -e "$SEED_APP/dist" ] &&
+	[ ! -e "$SEED_BIN/.trail.old" ] && [ ! -e "$SEED_BIN/.grievousgreps-install.lock" ]; then
+	pass "post-install trail verification failure restores seeded bundle and binaries"
+else
+	fail "seeded post-install trail rollback incomplete: $(cat "$TMPDIR_TEST/seed-wrap.err")"
+fi
+
+SEED_GBIN="$TMPDIR_TEST/seed-graft-bin"
+SEED_GAPP="$TMPDIR_TEST/seed-bad-graft-wrap-app"
+mkdir -p "$SEED_GBIN" "$SEED_GAPP"
+printf 'SEED_TRAIL\n' >"$SEED_GBIN/trail"
+printf 'SEED_GRAFT\n' >"$SEED_GBIN/graft"
+printf 'SEED_BUNDLE\n' >"$SEED_GAPP/marker"
+chmod 755 "$SEED_GBIN/trail" "$SEED_GBIN/graft"
+if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-seed-gw" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bad-graft-wrap" \
+	GG_INSTALL_DIR="$SEED_GBIN" GG_APP_DIR="$SEED_GAPP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/seed-gw.err"; then
+	fail "seeded post-install graft failure succeeded unexpectedly"
+elif grep -q 'failed verification' "$TMPDIR_TEST/seed-gw.err" &&
+	[ "$(cat "$SEED_GBIN/trail")" = "SEED_TRAIL" ] && [ "$(cat "$SEED_GBIN/graft")" = "SEED_GRAFT" ] &&
+	[ "$(cat "$SEED_GAPP/marker")" = "SEED_BUNDLE" ] && [ ! -e "$SEED_GAPP/dist" ] &&
+	[ ! -e "$SEED_GBIN/.graft.old" ] && [ ! -e "$SEED_GBIN/.grievousgreps-install.lock" ]; then
+	pass "post-install graft verification failure restores seeded bundle and binaries"
+else
+	fail "seeded post-install graft rollback incomplete: $(cat "$TMPDIR_TEST/seed-gw.err")"
+fi
+
+echo "==> Atomic rollback on partial move failure, signal & concurrent locking"
 
 RB_BIN="$TMPDIR_TEST/rollback-bin"
 mkdir -p "$RB_BIN"
@@ -561,8 +827,9 @@ if PATH="$MV_TERM_SHIM:$PATH" HOME="$TMPDIR_TEST/home-term" GG_DOWNLOAD_URL="htt
 	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/term.err"; then
 	fail "signal-interrupted install should exit non-zero"
 elif [ -f "$TERM_HIT" ] && [ "$(cat "$RB_BIN/trail")" = "OLD_TRAIL" ] && [ "$(cat "$RB_BIN/graft")" = "OLD_GRAFT" ] &&
-	[ ! -e "$RB_BIN/.trail.new" ] && [ ! -e "$RB_BIN/.trail.old" ]; then
-	pass "SIGTERM during replacement restores previous binaries cleanly"
+	[ ! -e "$RB_BIN/.trail.new" ] && [ ! -e "$RB_BIN/.trail.old" ] &&
+	[ ! -e "$RB_BIN/.grievousgreps-install.lock" ]; then
+	pass "SIGTERM during replacement restores previous binaries and releases lock cleanly"
 else
 	fail "SIGTERM during replacement rollback incomplete: $(cat "$TMPDIR_TEST/term.err")"
 fi
@@ -634,6 +901,79 @@ else
 	fail "SIGTERM right after moving bundle backup lost or leaked state: $(cat "$TMPDIR_TEST/app-term.err")"
 fi
 
+CONC_BIN="$TMPDIR_TEST/conc-bin"
+mkdir -p "$CONC_BIN"
+printf 'CONC_OLD\n' >"$CONC_BIN/trail"
+printf 'CONC_OLD\n' >"$CONC_BIN/graft"
+chmod 755 "$CONC_BIN/trail" "$CONC_BIN/graft"
+CONC_BARRIER="$TMPDIR_TEST/conc.barrier"
+CONC_LOG="$TMPDIR_TEST/conc.seq"
+MV_CONC1="$SHIM_BASE/mv-conc1"
+MV_CONC2="$SHIM_BASE/mv-conc2"
+make_curl_shim "$MV_CONC1" "tag"
+make_curl_shim "$MV_CONC2" "tag"
+cat >"$MV_CONC1/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.trail.new*)
+	printf 'p1-start\n' >>"$CONC_LOG"
+	: >"$CONC_BARRIER"
+	"$REAL_MV" "\$@"
+	sleep 1
+	exit \$?
+	;;
+*.graft.new*)
+	"$REAL_MV" "\$@"
+	rc=\$?
+	printf 'p1-end\n' >>"$CONC_LOG"
+	exit \$rc
+	;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+cat >"$MV_CONC2/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.trail.new*)
+	printf 'p2-start\n' >>"$CONC_LOG"
+	;;
+*.graft.new*)
+	"$REAL_MV" "\$@"
+	rc=\$?
+	printf 'p2-end\n' >>"$CONC_LOG"
+	exit \$rc
+	;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+chmod 755 "$MV_CONC1/mv" "$MV_CONC2/mv"
+
+PATH="$MV_CONC1:$PATH" HOME="$TMPDIR_TEST/home-c1" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" GG_INSTALL_DIR="$CONC_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/conc1.err" &
+CONC_P1=$!
+ci=0
+while [ ! -f "$CONC_BARRIER" ] && [ "$ci" -lt 80 ]; do
+	sleep 0.1
+	ci=$((ci + 1))
+done
+PATH="$MV_CONC2:$PATH" HOME="$TMPDIR_TEST/home-c2" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-star-crlf" GG_INSTALL_DIR="$CONC_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/conc2.err" &
+CONC_P2=$!
+CONC_RC1=0
+CONC_RC2=0
+wait "$CONC_P1" || CONC_RC1=$?
+wait "$CONC_P2" || CONC_RC2=$?
+CONC_ORDER=$(tr '\n' ',' <"$CONC_LOG" 2>/dev/null || true)
+if [ "$CONC_RC1" -eq 0 ] && [ "$CONC_RC2" -eq 0 ] &&
+	[ "$CONC_ORDER" = "p1-start,p1-end,p2-start,p2-end," ] &&
+	[ "$("$CONC_BIN/trail" --version)" = "trail 0.28.0+gg.starcrlf" ] &&
+	[ "$("$CONC_BIN/graft" --version)" = "graft 0.28.0+gg.starcrlf" ] &&
+	[ ! -e "$CONC_BIN/.grievousgreps-install.lock" ] && [ ! -e "$CONC_BIN/.trail.new" ] && [ ! -e "$CONC_BIN/.trail.old" ]; then
+	pass "concurrent installations serialise cleanly via per-target lock"
+else
+	fail "concurrent install lock failed (rc=$CONC_RC1,$CONC_RC2 order=$CONC_ORDER): $(cat "$TMPDIR_TEST/conc1.err" "$TMPDIR_TEST/conc2.err")"
+fi
+
 echo "==> OS & architecture detection checks"
 
 test_uname_case() {
@@ -671,7 +1011,7 @@ test_uname_case "darwin-arm64-lookup" "Darwin" "arm64" "grievousgreps-aarch64-ap
 test_uname_case "darwin-amd64-lookup" "Darwin" "amd64" "grievousgreps-x86_64-apple-darwin.tar.gz"
 test_uname_case "linux-amd64-lookup" "Linux" "amd64" "grievousgreps-x86_64-unknown-linux-musl.tar.gz"
 
-echo "==> Source fallback when no GitHub release is published yet"
+echo "==> Source fallback & Git config/protocol isolation"
 
 CURL_EMPTY_SHIM="$SHIM_BASE/curl-empty"
 make_curl_shim "$CURL_EMPTY_SHIM" "empty"
@@ -681,7 +1021,6 @@ mkdir -p "$SRC_ORIGIN/bin"
 cat >"$SRC_ORIGIN/package.json" <<'EOF'
 {"name":"@yungsnat/grievousgreps","version":"0.28.0+gg","scripts":{"build":"mkdir -p dist/bin && cp bin/trail.js bin/graft.js dist/bin/"}}
 EOF
-mkdir -p "$SRC_ORIGIN/bin"
 cat >"$SRC_ORIGIN/bin/trail.js" <<'EOF'
 console.log("trail 0.28.0+gg.source");
 EOF
@@ -693,12 +1032,45 @@ git -C "$SRC_ORIGIN" init -q
 git -C "$SRC_ORIGIN" config user.name "Test"
 git -C "$SRC_ORIGIN" config user.email "test@example.invalid"
 git -C "$SRC_ORIGIN" add -A
-git -C "$SRC_ORIGIN" commit -q -m "seed"
+git -C "$SRC_ORIGIN" -c commit.gpgsign=false commit -q -m "seed"
 
-# Stub npm ci --ignore-scripts and npm run build to avoid network/node_modules installs during offline test
+SRC_BAD_GRAFT="$TMPDIR_TEST/src-bad-graft"
+mkdir -p "$SRC_BAD_GRAFT/bin"
+cp "$SRC_ORIGIN/package.json" "$SRC_BAD_GRAFT/package.json"
+cp "$SRC_ORIGIN/bin/trail.js" "$SRC_BAD_GRAFT/bin/trail.js"
+printf 'process.exit(1);\n' >"$SRC_BAD_GRAFT/bin/graft.js"
+git -C "$SRC_BAD_GRAFT" init -q
+git -C "$SRC_BAD_GRAFT" config user.name "Test"
+git -C "$SRC_BAD_GRAFT" config user.email "test@example.invalid"
+git -C "$SRC_BAD_GRAFT" add -A
+git -C "$SRC_BAD_GRAFT" -c commit.gpgsign=false commit -q -m "seed"
+
+# Stub git + npm ci --ignore-scripts + npm run build for offline tests (no insteadOf bypass)
 STUB_TOOLS="$SHIM_BASE/src-tools"
 make_curl_shim "$STUB_TOOLS" "empty"
-cat >"$STUB_TOOLS/npm" <<'EOF'
+make_git_shim() {
+	shim_dir="$1"
+	src_repo="$2"
+	cat >"$shim_dir/git" <<EOF
+#!/bin/sh
+[ "\${1:-}" = "clone" ] || exit 1
+[ "\${GIT_CONFIG_GLOBAL:-}" = "/dev/null" ] || { echo "GIT_CONFIG_GLOBAL not isolated" >&2; exit 2; }
+[ "\${GIT_CONFIG_SYSTEM:-}" = "/dev/null" ] || { echo "GIT_CONFIG_SYSTEM not isolated" >&2; exit 2; }
+[ "\${GIT_CONFIG_NOSYSTEM:-}" = "1" ] || { echo "GIT_CONFIG_NOSYSTEM not isolated" >&2; exit 2; }
+[ "\${GIT_CONFIG_COUNT:-}" = "0" ] || { echo "GIT_CONFIG_COUNT not isolated" >&2; exit 2; }
+[ "\${GIT_TERMINAL_PROMPT:-}" = "0" ] || { echo "GIT_TERMINAL_PROMPT not 0" >&2; exit 2; }
+[ "\${GIT_ALLOW_PROTOCOL:-}" = "https" ] || { echo "GIT_ALLOW_PROTOCOL not https" >&2; exit 2; }
+dest=""
+for arg in "\$@"; do
+	dest="\$arg"
+done
+GIT_ALLOW_PROTOCOL=file exec "$REAL_GIT" clone --depth 1 "$src_repo" "\$dest"
+EOF
+	chmod 755 "$shim_dir/git"
+}
+make_npm_shim() {
+	shim_dir="$1"
+	cat >"$shim_dir/npm" <<'EOF'
 #!/bin/sh
 if [ "${1:-}" = "ci" ]; then
 	case " $* " in
@@ -716,7 +1088,10 @@ if [ "${1:-}" = "run" ] && [ "${2:-}" = "build" ] && [ -f .ci-done ]; then
 fi
 exit 1
 EOF
-chmod 755 "$STUB_TOOLS/npm"
+	chmod 755 "$shim_dir/npm"
+}
+make_git_shim "$STUB_TOOLS" "$SRC_ORIGIN"
+make_npm_shim "$STUB_TOOLS"
 
 # With --release-only, no published release must fail closed
 if PATH="$STUB_TOOLS:$PATH" HOME="$TMPDIR_TEST/home-src" GG_INSTALL_DIR="$TMPDIR_TEST/relonly-bin" \
@@ -731,25 +1106,95 @@ fi
 # Without --release-only, empty releases/latest falls back to source build cleanly
 SRC_BIN="$TMPDIR_TEST/src-bin"
 SRC_APP="$TMPDIR_TEST/src-app"
-if GIT_CONFIG_COUNT=1 \
-	GIT_CONFIG_KEY_0="url.${SRC_ORIGIN}.insteadOf" \
-	GIT_CONFIG_VALUE_0="https://github.com/yungSNAT/GrievousGreps.git" \
-	PATH="$STUB_TOOLS:$PATH" HOME="$TMPDIR_TEST/home-src" \
+if PATH="$STUB_TOOLS:$PATH" HOME="$TMPDIR_TEST/home-src" \
 	GG_INSTALL_DIR="$SRC_BIN" GG_APP_DIR="$SRC_APP" \
 	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/src.err" &&
 	grep -q 'falling back to source install' "$TMPDIR_TEST/src.err" &&
 	[ "$("$SRC_BIN/trail" --version)" = "trail 0.28.0+gg.source" ] &&
 	[ "$("$SRC_BIN/graft" --version)" = "graft 0.28.0+gg.source" ]; then
-	pass "0-release Location falls back cleanly to offline git + npm build"
+	pass "0-release Location falls back cleanly to isolated git shim + npm build"
 else
 	fail "source fallback failed: $(cat "$TMPDIR_TEST/src.err")"
 fi
 
-# Explicit --from-source re-installs cleanly over existing app + wrappers
+# API 404 fallback in offline api.github.com mock (--release-only rejects, auto falls back)
+STUB_API404="$SHIM_BASE/src-api404"
+make_curl_shim "$STUB_API404" "api-404"
+make_git_shim "$STUB_API404" "$SRC_ORIGIN"
+make_npm_shim "$STUB_API404"
+if PATH="$STUB_API404:$PATH" HOME="$TMPDIR_TEST/home-api404" GG_INSTALL_DIR="$TMPDIR_TEST/api404-relonly" \
+	"$REAL_SH" "$INSTALL_SH" --release-only >/dev/null 2>"$TMPDIR_TEST/api404-relonly.err"; then
+	fail "--release-only should fail when api.github.com returns 404"
+elif grep -q 'no published GitHub release' "$TMPDIR_TEST/api404-relonly.err" &&
+	PATH="$STUB_API404:$PATH" HOME="$TMPDIR_TEST/home-api404" GG_INSTALL_DIR="$TMPDIR_TEST/api404-bin" \
+	GG_APP_DIR="$TMPDIR_TEST/api404-app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/api404-auto.err" &&
+	[ "$("$TMPDIR_TEST/api404-bin/trail" --version)" = "trail 0.28.0+gg.source" ]; then
+	pass "api.github.com 404 fails closed with --release-only and falls back to source in auto mode"
+else
+	fail "api.github.com 404 fallback failed: $(cat "$TMPDIR_TEST/api404-auto.err")"
+fi
+
+# Failing built graft.js smoke test refuses before install
+STUB_BAD_GRAFT="$SHIM_BASE/src-bad-graft"
+make_curl_shim "$STUB_BAD_GRAFT" "empty"
+make_git_shim "$STUB_BAD_GRAFT" "$SRC_BAD_GRAFT"
+make_npm_shim "$STUB_BAD_GRAFT"
+if PATH="$STUB_BAD_GRAFT:$PATH" HOME="$TMPDIR_TEST/home-bad-graft" GG_INSTALL_DIR="$TMPDIR_TEST/bad-src-graft-bin" \
+	GG_APP_DIR="$TMPDIR_TEST/bad-src-graft-app" "$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>"$TMPDIR_TEST/bad-src-graft.err"; then
+	fail "failing built graft.js succeeded unexpectedly"
+elif grep -q 'built graft failed --version smoke check' "$TMPDIR_TEST/bad-src-graft.err" &&
+	[ ! -e "$TMPDIR_TEST/bad-src-graft-bin" ] && [ ! -e "$TMPDIR_TEST/bad-src-graft-app" ]; then
+	pass "built graft.js failing smoke check refuses before install"
+else
+	fail "built graft.js error or target leak: $(cat "$TMPDIR_TEST/bad-src-graft.err")"
+fi
+
+# Adversarial real-git S2: url.*.insteadOf rewrite to file:// must be ignored before build runs
+S2_CANARY="$SHIM_BASE/s2-canary"
+mkdir -p "$S2_CANARY"
+S2_NPM_HIT="$TMPDIR_TEST/s2-npm.hit"
+cat >"$S2_CANARY/npm" <<EOF
+#!/bin/sh
+: >"$S2_NPM_HIT"
+exit 0
+EOF
+chmod 755 "$S2_CANARY/npm"
+INSTEAD_HOME="$TMPDIR_TEST/home-insteadof"
+mkdir -p "$INSTEAD_HOME"
+cat >"$INSTEAD_HOME/.gitconfig" <<EOF
+[url "file://${SRC_ORIGIN}"]
+	insteadOf = https://127.0.0.1:9/GrievousGreps.git
+EOF
 if GIT_CONFIG_COUNT=1 \
-	GIT_CONFIG_KEY_0="url.${SRC_ORIGIN}.insteadOf" \
-	GIT_CONFIG_VALUE_0="https://github.com/yungSNAT/GrievousGreps.git" \
-	PATH="$STUB_TOOLS:$PATH" HOME="$TMPDIR_TEST/home-src" \
+	GIT_CONFIG_KEY_0="url.file://${SRC_ORIGIN}.insteadOf" \
+	GIT_CONFIG_VALUE_0="https://127.0.0.1:9/GrievousGreps.git" \
+	PATH="$S2_CANARY:$PATH" HOME="$INSTEAD_HOME" \
+	GG_REPO_URL="https://127.0.0.1:9/GrievousGreps.git" \
+	GG_INSTALL_DIR="$TMPDIR_TEST/s2-bin" GG_APP_DIR="$TMPDIR_TEST/s2-app" \
+	"$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>"$TMPDIR_TEST/s2-insteadof.err"; then
+	fail "url.*.insteadOf -> file:// bypassed Git config isolation"
+elif [ ! -e "$S2_NPM_HIT" ] && [ ! -e "$TMPDIR_TEST/s2-bin" ] && [ ! -e "$TMPDIR_TEST/s2-app" ]; then
+	pass "Git config isolation blocks url.*.insteadOf -> file:// before build"
+else
+	fail "url.*.insteadOf -> file:// reached build or wrote target"
+fi
+
+if [ -n "$TLS_PORT" ]; then
+	rm -f "$DOWNGRADE_HIT" "$S2_NPM_HIT"
+	if PATH="$S2_CANARY:$PATH" HOME="$INSTEAD_HOME" CURL_CA_BUNDLE="$TLS_CERT" SSL_CERT_FILE="$TLS_CERT" GIT_SSL_CAINFO="$TLS_CERT" \
+		GG_REPO_URL="https://127.0.0.1:${TLS_PORT}/git-downgrade.git" \
+		GG_INSTALL_DIR="$TMPDIR_TEST/s2-redir-bin" GG_APP_DIR="$TMPDIR_TEST/s2-redir-app" \
+		"$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>"$TMPDIR_TEST/s2-redir.err"; then
+		fail "Git HTTPS->HTTP redirect succeeded despite GIT_ALLOW_PROTOCOL=https"
+	elif [ ! -e "$DOWNGRADE_HIT" ] && [ ! -e "$S2_NPM_HIT" ] && [ ! -e "$TMPDIR_TEST/s2-redir-bin" ]; then
+		pass "GIT_ALLOW_PROTOCOL=https blocks HTTPS->HTTP git clone redirect before build"
+	else
+		fail "Git HTTPS->HTTP redirect hit HTTP endpoint or ran build: $(cat "$TMPDIR_TEST/s2-redir.err")"
+	fi
+fi
+
+# Explicit --from-source re-installs cleanly over existing app + wrappers
+if PATH="$STUB_TOOLS:$PATH" HOME="$TMPDIR_TEST/home-src" \
 	GG_INSTALL_DIR="$SRC_BIN" GG_APP_DIR="$SRC_APP" \
 	"$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>&1 &&
 	[ "$("$SRC_BIN/trail" --version)" = "trail 0.28.0+gg.source" ]; then
