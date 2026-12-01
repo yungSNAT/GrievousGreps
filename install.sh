@@ -132,6 +132,9 @@ EOF
 	*) fail "GG_INSTALL_METHOD must be auto, release or source, got: $INSTALL_METHOD" ;;
 	esac
 
+	case "$INSTALL_DIR" in -*) INSTALL_DIR="./$INSTALL_DIR" ;; esac
+	case "$APP_DIR" in -*) APP_DIR="./$APP_DIR" ;; esac
+
 	detect_platform() {
 		raw_os=$(uname -s)
 		case "$raw_os" in
@@ -378,7 +381,7 @@ EOF
 		for bin in $BIN_LIST; do
 			rm -f -- "$INSTALL_DIR/.$bin.new"
 			cp -- "$STAGE_BIN_DIR/$bin" "$INSTALL_DIR/.$bin.new" || fail "could not write to $INSTALL_DIR; nothing was installed."
-			chmod 755 -- "$INSTALL_DIR/.$bin.new"
+			chmod 755 "$INSTALL_DIR/.$bin.new"
 			if [ -f "$INSTALL_DIR/$bin" ]; then
 				ln -f -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" 2>/dev/null ||
 					cp -p -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" ||
@@ -418,7 +421,7 @@ EOF
 		for bin in $BIN_LIST; do
 			rm -f -- "$INSTALL_DIR/.$bin.new"
 			cp -- "$STAGE_BIN_DIR/$bin" "$INSTALL_DIR/.$bin.new" || fail "could not write to $INSTALL_DIR; nothing was installed."
-			chmod 755 -- "$INSTALL_DIR/.$bin.new"
+			chmod 755 "$INSTALL_DIR/.$bin.new"
 			if [ -f "$INSTALL_DIR/$bin" ]; then
 				ln -f -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" 2>/dev/null ||
 					cp -p -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" ||
@@ -474,7 +477,7 @@ EOF
 		fi
 
 		info "Installing dependencies and building in $src_dir..."
-		(cd "$src_dir" && npm ci --no-audit --no-fund </dev/null) || fail "source build failed during npm ci."
+		(cd "$src_dir" && npm ci --ignore-scripts --no-audit --no-fund </dev/null && npm run build </dev/null) || fail "source build failed."
 		[ -f "$src_dir/dist/bin/trail.js" ] && [ -f "$src_dir/dist/bin/graft.js" ] ||
 			fail "source build succeeded without dist/bin/trail.js and dist/bin/graft.js."
 
@@ -642,7 +645,7 @@ EOF
 			fi
 		done
 		for bin in $BIN_LIST; do
-			chmod 755 -- "$payload/$bin"
+			chmod 755 "$payload/$bin"
 		done
 		"$payload/trail" --version </dev/null >/dev/null 2>&1 ||
 			fail "downloaded trail binary cannot run on this system; nothing was installed."

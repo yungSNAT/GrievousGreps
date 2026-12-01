@@ -35,7 +35,7 @@ Check your environment first without changing anything (`--check`), or force a b
 curl -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh -s -- --check
 ```
 
-Once a GitHub release is published, `install.sh` verifies the release archive's SHA-256 checksum and archive entries (rejecting absolute paths, `..` traversal and symlinks) and runs `--version` before replacing any existing files. Until the first GitHub release is published, `install.sh` falls back to cloning and building from source (`--release-only` disables that fallback).
+Once a GitHub release is published, `install.sh` verifies the release archive's SHA-256 checksum and archive entries (rejecting absolute paths, `..` traversal and symlinks) and runs `--version` before replacing any existing files. Until the first GitHub release is published, `install.sh` falls back to cloning and building from source with `npm ci --ignore-scripts` and `npm run build` (`--release-only` disables that fallback).
 
 GrievousGreps has no npm package yet, so building from source needs Node 22.3 or later, plus git and a C++ toolchain for the native grammars.
 

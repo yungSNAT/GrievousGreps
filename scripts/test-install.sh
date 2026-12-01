@@ -64,6 +64,7 @@ check_pattern "HTTPS-only curl transport" "curl --proto '=https' --proto-redir '
 check_pattern "SHA-256 length=64 hex check" 'length\(found\) == 64 && found ~ /\^\[0-9a-f\]\+\$/'
 check_pattern "CWE-22 path traversal check" "tar -tzf \"\\\$archive\" </dev/null \\| grep -Eq '\\^/\\|\\(\\^\\|/\\)\\\\\\.\\\\\\.\\(/\\|\\$\\)'"
 check_pattern "non-regular tar entry rejection" "tar -tvzf \"\\\$archive\" </dev/null \\| grep -Eq '\\^\\[\\^-d\\]'"
+check_pattern "source build skips third-party install scripts" 'npm ci --ignore-scripts --no-audit --no-fund'
 
 echo "==> CLI options & HTTPS URL refusals"
 
@@ -442,46 +443,49 @@ printf 'OLD_TRAIL\n' >"$RB_BIN/trail"
 printf 'OLD_GRAFT\n' >"$RB_BIN/graft"
 chmod 755 "$RB_BIN/trail" "$RB_BIN/graft"
 
+RB_HIT="$TMPDIR_TEST/rb.hit"
 MV_FAIL_SHIM="$SHIM_BASE/mv-fail"
 make_curl_shim "$MV_FAIL_SHIM" "tag"
 cat >"$MV_FAIL_SHIM/mv" <<EOF
 #!/bin/sh
 case "\$*" in
-*.graft.new*) exit 1 ;;
+*.graft.new*) : >"$RB_HIT"; exit 1 ;;
 esac
 exec "$REAL_MV" "\$@"
 EOF
 chmod 755 "$MV_FAIL_SHIM/mv"
 
 if PATH="$MV_FAIL_SHIM:$PATH" HOME="$TMPDIR_TEST/home-rb" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" GG_INSTALL_DIR="$RB_BIN" \
-	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1; then
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/rb.err"; then
 	fail "atomic rollback test should have failed on graft move"
-elif [ "$(cat "$RB_BIN/trail")" = "OLD_TRAIL" ] && [ "$(cat "$RB_BIN/graft")" = "OLD_GRAFT" ] &&
+elif [ -f "$RB_HIT" ] && grep -q 'previous install restored' "$TMPDIR_TEST/rb.err" &&
+	[ "$(cat "$RB_BIN/trail")" = "OLD_TRAIL" ] && [ "$(cat "$RB_BIN/graft")" = "OLD_GRAFT" ] &&
 	[ ! -e "$RB_BIN/.trail.new" ] && [ ! -e "$RB_BIN/.trail.old" ]; then
 	pass "mid-update failure restores previous binaries cleanly"
 else
-	fail "mid-update failure corrupted rollback bin dir"
+	fail "mid-update failure rollback incomplete: $(cat "$TMPDIR_TEST/rb.err")"
 fi
 
+TERM_HIT="$TMPDIR_TEST/term.hit"
 MV_TERM_SHIM="$SHIM_BASE/mv-term"
 make_curl_shim "$MV_TERM_SHIM" "tag"
 cat >"$MV_TERM_SHIM/mv" <<EOF
 #!/bin/sh
 case "\$*" in
-*.graft.new*) kill -TERM "\$PPID"; sleep 1; exit 1 ;;
+*.graft.new*) : >"$TERM_HIT"; kill -TERM "\$PPID"; sleep 1; exit 1 ;;
 esac
 exec "$REAL_MV" "\$@"
 EOF
 chmod 755 "$MV_TERM_SHIM/mv"
 
 if PATH="$MV_TERM_SHIM:$PATH" HOME="$TMPDIR_TEST/home-term" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" GG_INSTALL_DIR="$RB_BIN" \
-	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1; then
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/term.err"; then
 	fail "signal-interrupted install should exit non-zero"
-elif [ "$(cat "$RB_BIN/trail")" = "OLD_TRAIL" ] && [ "$(cat "$RB_BIN/graft")" = "OLD_GRAFT" ] &&
+elif [ -f "$TERM_HIT" ] && [ "$(cat "$RB_BIN/trail")" = "OLD_TRAIL" ] && [ "$(cat "$RB_BIN/graft")" = "OLD_GRAFT" ] &&
 	[ ! -e "$RB_BIN/.trail.new" ] && [ ! -e "$RB_BIN/.trail.old" ]; then
 	pass "SIGTERM during replacement restores previous binaries cleanly"
 else
-	fail "SIGTERM during replacement corrupted rollback bin dir"
+	fail "SIGTERM during replacement rollback incomplete: $(cat "$TMPDIR_TEST/term.err")"
 fi
 
 echo "==> OS & architecture detection checks"
@@ -544,12 +548,21 @@ git -C "$SRC_ORIGIN" config user.email "test@example.invalid"
 git -C "$SRC_ORIGIN" add -A
 git -C "$SRC_ORIGIN" commit -q -m "seed"
 
-# Stub npm ci to avoid network/node_modules installs during offline test
+# Stub npm ci --ignore-scripts and npm run build to avoid network/node_modules installs during offline test
 STUB_TOOLS="$SHIM_BASE/src-tools"
 make_curl_shim "$STUB_TOOLS" "empty"
 cat >"$STUB_TOOLS/npm" <<'EOF'
 #!/bin/sh
 if [ "${1:-}" = "ci" ]; then
+	case " $* " in
+	*" --ignore-scripts "*)
+		touch .ci-done
+		exit 0
+		;;
+	esac
+	exit 1
+fi
+if [ "${1:-}" = "run" ] && [ "${2:-}" = "build" ] && [ -f .ci-done ]; then
 	mkdir -p dist/bin
 	cp bin/trail.js bin/graft.js dist/bin/
 	exit 0
