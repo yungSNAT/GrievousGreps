@@ -130,7 +130,7 @@ fi
 echo "==> Building offline release fixtures & mock HTTP server"
 
 FIXTURES="$TMPDIR_TEST/srv"
-mkdir -p "$FIXTURES/rel-bin" "$FIXTURES/rel-bundle" "$FIXTURES/rel-gnu" "$FIXTURES/rel-bad-smoke"
+mkdir -p "$FIXTURES/rel-bin" "$FIXTURES/rel-bundle" "$FIXTURES/rel-gnu" "$FIXTURES/rel-other" "$FIXTURES/rel-bad-smoke"
 mkdir -p "$FIXTURES/rel-bad-sum" "$FIXTURES/rel-dup-sum" "$FIXTURES/rel-invalid-hex"
 mkdir -p "$FIXTURES/rel-trav" "$FIXTURES/rel-abs" "$FIXTURES/rel-mid" "$FIXTURES/rel-sym"
 mkdir -p "$FIXTURES/gh/releases-empty" "$FIXTURES/gh/releases-tag" "$FIXTURES/gh/api-404"
@@ -224,6 +224,8 @@ write_tar_and_sums(os.path.join(fixtures, "rel-bad-smoke"), f"{stem_host}.tar.gz
 write_tar_and_sums(os.path.join(fixtures, "rel-bad-sum"), f"{stem_host}.tar.gz", lambda tf: build_bin(tf, stem_host), "SHA256SUMS", override_sum="0" * 64)
 write_tar_and_sums(os.path.join(fixtures, "rel-dup-sum"), f"{stem_host}.tar.gz", lambda tf: build_bin(tf, stem_host), "dup")
 write_tar_and_sums(os.path.join(fixtures, "rel-invalid-hex"), f"{stem_host}.tar.gz", lambda tf: build_bin(tf, stem_host), "SHA256SUMS", override_sum="not-hex")
+with open(os.path.join(fixtures, "rel-other", "SHA256SUMS"), "w") as sf:
+    sf.write(f"{'0'*64}  grievousgreps-other-target.tar.gz\n")
 
 # Traversal & symlink fixtures WITH valid checksums so tar checks must catch them.
 def build_entry(entry_name, linkname=None):
@@ -508,7 +510,7 @@ EOF
 	chmod 755 "$u_shim/uname"
 	u_out="$TMPDIR_TEST/uname-out-${label}"
 	u_err="$TMPDIR_TEST/uname-${label}.err"
-	if PATH="$u_shim:$PATH" HOME="$TMPDIR_TEST/home-u" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" GG_INSTALL_DIR="$u_out" \
+	if PATH="$u_shim:$PATH" HOME="$TMPDIR_TEST/home-u" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-other" GG_INSTALL_DIR="$u_out" \
 		"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$u_err"; then
 		fail "$label unexpectedly succeeded"
 	elif grep -q "$needle" "$u_err" && [ ! -e "$u_out" ]; then
@@ -523,6 +525,7 @@ test_uname_case "freebsd" "FreeBSD" "amd64" "unsupported operating system: FreeB
 test_uname_case "riscv64" "Linux" "riscv64" "unsupported architecture: riscv64"
 test_uname_case "darwin-arm64-lookup" "Darwin" "arm64" "grievousgreps-aarch64-apple-darwin.tar.gz"
 test_uname_case "darwin-amd64-lookup" "Darwin" "amd64" "grievousgreps-x86_64-apple-darwin.tar.gz"
+test_uname_case "linux-amd64-lookup" "Linux" "amd64" "grievousgreps-x86_64-unknown-linux-musl.tar.gz"
 
 echo "==> Source fallback when no GitHub release is published yet"
 
