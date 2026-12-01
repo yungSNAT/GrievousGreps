@@ -1,0 +1,14 @@
+{
+  "nodes": [
+    { "id": "q.ts", "name": "q.ts", "kind": "file", "span": "L1-L9", "origin": "lsp" },
+    { "id": "q.ts#a", "name": "﻿", "kind": "function", "span": "L2-L3", "origin": "2" },
+    { "id": "q.ts#b", "name": "\u0085", "kind": "7", "span": "L4-L5", "origin": "lsp" },
+    { "id": "q.ts#c", "name": "c", "kind": "function", "span": "L6-L7" }
+  ],
+  "edges": [
+    { "source": "q.ts", "target": "q.ts#a", "relation": "contains" },
+    { "source": "q.ts#a", "target": "q.ts#b", "relation": "calls" },
+    { "source": "q.ts#b", "target": "q.ts#c", "relation": "calls", "confidence": "undefined" },
+    { "source": "q.ts#c", "target": "q.ts#a", "relation": "calls", "confidence": "extracted" }
+  ]
+}

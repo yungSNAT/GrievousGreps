@@ -1,6 +1,7 @@
 import { test, describe, before, after, mock } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join, sep } from "node:path";
 import { claudeGlobalTargets, installClaudeGlobal } from "../src/hosts/claude-global.js";
 import { serverEntry } from "../src/hosts/mcp-config.js";
@@ -179,6 +180,32 @@ describe("Claude user-scope MCP configuration during install", () => {
       id: mcpId, path: mcp, action: "unchanged",
     });
     assert.equal(readFileSync(mcp, "utf8"), original);
+  });
+
+  test("an MCP write failure leaves existing configuration intact and reports the skipped write", () => {
+    const home = scratchHome("mcp-write-failure");
+    const { mcp, settings, shim } = paths(home);
+    const original = JSON.stringify({ mcpServers: { custom: { command: "custom" } } });
+    writeFileSync(mcp, original);
+
+    const write = fs.writeFileSync;
+    const stub = mock.method(fs, "writeFileSync", (...args: Parameters<typeof write>) => {
+      if (args[0] === mcp) throw new Error("fixture write failed");
+      return write(...args);
+    });
+    try {
+      syncBuiltinESMExports();
+      const writes = installClaudeGlobal(home, "graft");
+      const mcpId = "claude-global-mcp";
+      assert.deepEqual(writes.find(({ id }) => id === mcpId), {
+        id: mcpId, path: mcp, action: "skipped-unparseable",
+      });
+      assert.equal(readFileSync(mcp, "utf8"), original);
+      assert.ok(sessionStartCommands(settings).some((command) => command.includes(sessionStartInvocation(shim))));
+    } finally {
+      stub.mock.restore();
+      syncBuiltinESMExports();
+    }
   });
 
   for (const brand of ["graft", "trail"] as const) {
