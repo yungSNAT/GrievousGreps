@@ -2,8 +2,9 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
-use gg_docs::index::{Index, Refresh};
+use gg_docs::index::{Index, MAX_BYTES, Refresh};
 use gg_docs::search::search;
 
 fn paths(index: &Index, query: &str) -> Vec<String> {
@@ -128,6 +129,69 @@ fn a_reopened_index_keeps_its_documents() {
     let mut again = open(&dir);
     assert_eq!(again.refresh().unwrap().unchanged, 1);
     assert_eq!(paths(&again, "heron"), ["a.md"]);
+}
+
+#[test]
+fn opening_an_index_recovers_search_after_a_stopped_bulk_refresh() {
+    let (dir, root) = setup();
+    write(&root, "wolff.md", "# Ledger\nThe kestrel hovers.\n");
+    let mut index = open(&dir);
+    assert_eq!(index.refresh().unwrap().added, 1);
+    // A bulk refresh drops the search index before updating the stored documents.
+    pollster::block_on(index.conn.execute("DROP INDEX chunk_fts", ())).unwrap();
+    drop(index);
+    let mut recovered = open(&dir);
+    assert_eq!(paths(&recovered, "kestrel"), ["wolff.md"]);
+    assert_eq!(recovered.refresh().unwrap().unchanged, 1);
+}
+
+#[test]
+fn touched_files_stay_searchable_until_they_exceed_the_size_limit() {
+    let (dir, root) = setup();
+    let doc = root.join("ledger.md");
+    fs::write(&doc, "# Ledger\nThe heron flies.\n").unwrap();
+    let mut index = open(&dir);
+    assert_eq!(index.refresh().unwrap().added, 1);
+    let file = fs::OpenOptions::new().write(true).open(doc).unwrap();
+    let original = file.metadata().unwrap().modified().unwrap();
+    file.set_modified(original + Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(
+        index.refresh().unwrap(),
+        Refresh {
+            unchanged: 1,
+            ..Refresh::default()
+        }
+    );
+    assert_eq!(paths(&index, "heron"), ["ledger.md"]);
+    file.set_len(MAX_BYTES + 1).unwrap();
+    assert_eq!(
+        index.refresh().unwrap(),
+        Refresh {
+            removed: 1,
+            skipped_large: 1,
+            ..Refresh::default()
+        }
+    );
+    assert!(paths(&index, "heron").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn files_with_non_utf8_paths_are_counted_as_unreadable() {
+    use std::os::unix::ffi::OsStrExt;
+    let (dir, root) = setup();
+    let name = std::ffi::OsStr::from_bytes(b"ledger\xff.md");
+    fs::write(root.join(name), "# Ledger\nThe heron flies.\n").unwrap();
+    let mut index = open(&dir);
+    assert_eq!(
+        index.refresh().unwrap(),
+        Refresh {
+            skipped_unreadable: 1,
+            ..Refresh::default()
+        }
+    );
+    assert!(paths(&index, "heron").is_empty());
 }
 
 #[test]
