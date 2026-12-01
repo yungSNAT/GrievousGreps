@@ -20,6 +20,7 @@ import {
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
+import { TOML_OPTIONS } from "./cargo-targets.js";
 
 export const MAX_LOCKFILE_BYTES = 16 * 1024 * 1024;
 export const MAX_MANIFEST_BYTES = 256 * 1024;
@@ -131,7 +132,7 @@ function readManifestIdentity(manifestPath: string): { name: string; version?: s
     return null;
   }
   try {
-    const parsed = parseToml(raw) as { package?: { name?: unknown; version?: unknown } };
+    const parsed = parseToml(raw, TOML_OPTIONS) as { package?: { name?: unknown; version?: unknown } };
     const name = typeof parsed.package?.name === "string" ? parsed.package.name : null;
     if (!name) return null;
     const ver = parsed.package?.version;
@@ -188,7 +189,7 @@ function resolveWorkspaceVersion(crateDir: string, boundary: string): string | n
       }
       let parsed: { workspace?: { package?: { version?: unknown } } };
       try {
-        parsed = parseToml(raw) as { workspace?: { package?: { version?: unknown } } };
+        parsed = parseToml(raw, TOML_OPTIONS) as { workspace?: { package?: { version?: unknown } } };
       } catch (err) {
         throw new WorkspaceManifestParseError(
           `malformed workspace manifest ${manifest}: ${err instanceof Error ? err.message : String(err)}`,
