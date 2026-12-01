@@ -1,0 +1,91 @@
+{
+  "nodes": [
+    {
+      "id": "b.py",
+      "name": "b.py",
+      "kind": "file",
+      "span": "L1-L9",
+      "origin": "tree-sitter"
+    },
+    {
+      "id": "b.py#f",
+      "name": "f",
+      "kind": "function",
+      "span": "L5-L2",
+      "origin": null
+    },
+    {
+      "id": "b.py#f",
+      "name": "  ",
+      "kind": "function",
+      "span": "L3-L4"
+    },
+    {
+      "id": "b.py#g",
+      "name": "g",
+      "kind": "macro",
+      "span": "3-4"
+    },
+    {
+      "id": "b.py#h",
+      "kind": "method"
+    },
+    {
+      "id": "b.py#k",
+      "name": 0,
+      "kind": "struct",
+      "span": "L10-L9",
+      "origin": "lsp"
+    },
+    {
+      "id": "b.py#m",
+      "name": "m",
+      "kind": "method",
+      "span": "L1-L2",
+      "origin": "lsp"
+    }
+  ],
+  "edges": [
+    {
+      "source": "b.py#f",
+      "target": "b.py#missing",
+      "relation": "calls",
+      "confidence": "extracted"
+    },
+    {
+      "source": "b.py#gone",
+      "target": "b.py#g",
+      "relation": "references",
+      "confidence": "guessed"
+    },
+    {
+      "source": "b.py#g",
+      "target": "Base",
+      "relation": "extends",
+      "confidence": "extracted"
+    },
+    {
+      "source": "b.py#g",
+      "target": "b.py#f",
+      "relation": "uses",
+      "confidence": "inferred"
+    },
+    {
+      "source": "b.py#g",
+      "target": "b.py#g",
+      "relation": "calls",
+      "confidence": "lsp_dispatch"
+    },
+    {
+      "source": "b.py",
+      "target": "b.py#nowhere",
+      "relation": "contains"
+    },
+    {
+      "source": "b.py#m",
+      "target": "b.py#m2",
+      "relation": "calls",
+      "confidence": "extracted"
+    }
+  ]
+}

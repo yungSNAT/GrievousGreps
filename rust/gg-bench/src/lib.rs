@@ -3,6 +3,7 @@
 pub mod ask;
 pub mod lsp;
 pub mod process;
+pub mod quality;
 pub mod run;
 pub mod score;
 pub mod truth;
