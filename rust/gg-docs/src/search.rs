@@ -73,13 +73,8 @@ async fn best_sections(
     let mut best: HashMap<String, (i64, f64)> = HashMap::new();
     while let Some(row) = rows.next().await.map_err(sql)? {
         let (id, score): (i64, f64) = (row.get(1).map_err(sql)?, row.get(2).map_err(sql)?);
-        best.entry(row.get(0).map_err(sql)?)
-            .and_modify(|b| {
-                if score > b.1 {
-                    *b = (id, score);
-                }
-            })
-            .or_insert((id, score));
+        // Descending SQL order puts each document's highest-scoring section first.
+        best.entry(row.get(0).map_err(sql)?).or_insert((id, score));
     }
     let mut ranked: Vec<_> = best.into_iter().map(|(p, (id, s))| (p, id, s)).collect();
     ranked.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));

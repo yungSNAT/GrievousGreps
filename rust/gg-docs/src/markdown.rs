@@ -248,6 +248,20 @@ mod tests {
     }
 
     #[test]
+    fn long_unheaded_text_keeps_line_numbers_and_omits_a_blank_tail() {
+        let line = format!("{}\n", "x".repeat(MAX_SECTION_BYTES));
+        for (text, starts) in [
+            (line.clone(), &[1][..]),
+            (format!("{line}\n"), &[1][..]),
+            (line.repeat(3), &[1, 2, 3][..]),
+        ] {
+            let chunks = parse(&text, "f").chunks;
+            assert_eq!(chunks.iter().map(|c| c.line).collect::<Vec<_>>(), starts);
+            assert!(chunks.iter().all(|c| c.heading.is_empty() && c.body == line));
+        }
+    }
+
+    #[test]
     fn not_headings() {
         assert_eq!(heading("#tag"), None);
         assert_eq!(heading("    # indented code"), None);
