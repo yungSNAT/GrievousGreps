@@ -378,6 +378,10 @@ pub fn locate_program(name: &str, cwd: &Path) -> Result<PathBuf, String> {
             if let Ok(r) = fs::canonicalize(&dir) {
                 dirs.push(r);
             }
+            // The parent as written too: on POSIX `lk/../bin` is beside the folder lk points to.
+            if let Some(Ok(r)) = p.parent().map(fs::canonicalize) {
+                dirs.push(r);
+            }
             if runnable(p) && rules.allows(p, &dirs) {
                 return Ok(p.to_path_buf());
             }
