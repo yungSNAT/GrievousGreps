@@ -1318,8 +1318,9 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
   // `list` in `list.map(…)` → the module path it was bound to. The qualifier is
   // the `as` alias when there is one, else the module path's last segment.
   const byQualifier = new Map<string, string>();
-  // `helper` from `import app/thing.{helper}` (or its `as` alias) → that module.
-  const byName = new Map<string, string>();
+  // An unqualified import can give a symbol a different name in this file.
+  const byName = new Map<string, { module: string; name: string }>();
+  const tagCount = rawEdges.length;
   for (let i = 0; i < (root.namedChildCount ?? 0); i++) {
     const imp = root.namedChild?.(i);
     if (imp?.type !== "import") continue;
@@ -1332,8 +1333,9 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
       const u = unqualified?.namedChild?.(j);
       if (u?.type !== "unqualified_import") continue;
       // `{ other as o }` binds `o`; `{ type Handler }` binds a type, harmless here.
-      const local = u.childForFieldName?.("alias")?.text ?? u.childForFieldName?.("name")?.text;
-      if (local) byName.set(local, mod);
+      const name = u.childForFieldName?.("name")?.text;
+      const local = u.childForFieldName?.("alias")?.text ?? name;
+      if (name && local) byName.set(local, { module: mod, name });
     }
   }
   // This file's own functions, and the module path that names this file, so a
@@ -1346,19 +1348,6 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
   }
   const ownModule = rel.replace(/\.gleam$/, "");
   const ownNames = new Set(defs.map((d) => d.id.slice(rel.length + 1).replace(/~\d+$/, "")));
-
-  // A bare name in Gleam is this file's own definition, an unqualified import, or
-  // a local — there is nowhere else for it to come from. So every bare edge
-  // tags.scm emitted is pinned to the one module it can mean, and one that means
-  // neither (a parameter being called, a prelude `Ok` or `Int`) is dropped rather
-  // than left to match a same-named definition somewhere else in the repo.
-  for (let i = rawEdges.length - 1; i >= 0; i--) {
-    const e = rawEdges[i];
-    if ((e.relation !== "calls" && e.relation !== "references") || e.specifier || !e.name) continue;
-    const mod = byName.get(e.name) ?? (ownNames.has(e.name) ? ownModule : undefined);
-    if (mod) e.specifier = mod;
-    else rawEdges.splice(i, 1);
-  }
 
   // Every name a function binds — parameters, `let`, `use` and `case` patterns,
   // at any depth. There is no scope analysis here, so a name bound ANYWHERE in
@@ -1418,8 +1407,14 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
     if (relation === "references" && !enc) return; // no sound source to hang it on
     rawEdges.push({ source: enc ? enc.id : rel, relation, file: rel, name: name.text, specifier: mod });
   };
+  const definitionIds = new Map(defs.map((d) => [d.startIndex, d.id]));
+  const localsBySource = new Map<string, Set<string>>();
   const visit = (n: TsNode, parent: TsNode | null, bound: Set<string>): void => {
-    if (n.type === "function") bound = boundIn(n);
+    if (n.type === "function") {
+      bound = boundIn(n);
+      const id = definitionIds.get(n.startIndex);
+      if (id) localsBySource.set(id, bound);
+    }
     if (n.type === "function_call") {
       // `list.map(…)` — a remote function call.
       const fn = n.childForFieldName?.("function");
@@ -1446,13 +1441,15 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
       // The same two shapes for a bare name, which is only ever this file's own
       // function or an unqualified import — anything a local could be is dropped.
       const enc = enclosingDef(defs, n.startIndex);
-      const mod = byName.get(n.text) ?? (ownFns.has(n.text) ? ownModule : undefined);
+      const imported = byName.get(n.text);
+      const mod = imported?.module ?? (ownFns.has(n.text) ? ownModule : undefined);
+      const name = imported?.name ?? n.text;
       if (!mod || !enc || enc.id === `${rel}#${n.text}`) {
         // not a function this file can name, or the function naming itself
       } else if (piped(n, parent)) {
-        rawEdges.push({ source: enc.id, relation: "calls", file: rel, name: n.text, specifier: mod });
+        rawEdges.push({ source: enc.id, relation: "calls", file: rel, name, specifier: mod });
       } else if (passed(n, parent)) {
-        rawEdges.push({ source: enc.id, relation: "references", file: rel, name: n.text, specifier: mod });
+        rawEdges.push({ source: enc.id, relation: "references", file: rel, name, specifier: mod });
       }
     } else if (n.type === "remote_constructor_name") {
       // `thing.Busy(since: 1)`, a record update, or a `case` pattern — all apply
@@ -1468,6 +1465,22 @@ function extractGleamModules(root: TsNode, rel: string, defs: Def[], rawEdges: R
     }
   };
   visit(root, null, NONE);
+
+  // The initial Gleam tags are named, bare calls and references. Resolve them
+  // using the same local-binding check as for piped and passed values.
+  for (let i = tagCount - 1; i >= 0; i--) {
+    const e = rawEdges[i];
+    const name = e.name!;
+    const imported = byName.get(name);
+    if (imported && (imported.name === name || !localsBySource.get(e.source)?.has(name))) {
+      e.name = imported.name;
+      e.specifier = imported.module;
+    } else if (!imported && ownNames.has(name)) {
+      e.specifier = ownModule;
+    } else {
+      rawEdges.splice(i, 1);
+    }
+  }
 }
 
 /** Elixir: module-scoped alias resolution for remote calls.
