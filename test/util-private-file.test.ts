@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, closeSync, constants, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendPrivateFile, ensurePrivateDir, writePrivateFile } from "../src/util/private-file.js";
@@ -53,4 +53,19 @@ test("a real folder at 0755 is tightened to 0700, and a missing one is made at 0
   assert.equal(statSync(dir).mode & 0o777, 0o700);
   writePrivateFile(join(dir, "new", "c.json"), "{}");
   assert.equal(statSync(join(dir, "new")).mode & 0o777, 0o700);
+});
+
+test("an unreadable folder owned by the current user is tightened to 0700", (t) => {
+  if (process.platform === "win32" || constants.O_NOFOLLOW === undefined || process.getuid?.() === 0) {
+    return t.skip("requires an unprivileged user and POSIX directory permissions");
+  }
+  const dir = mkdtempSync(join(tmpdir(), "private-unreadable-"));
+  t.after(() => {
+    chmodSync(dir, 0o700);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  chmodSync(dir, 0o100);
+  assert.throws(() => closeSync(openSync(dir, constants.O_RDONLY | constants.O_NOFOLLOW)), { code: "EACCES" });
+  ensurePrivateDir(dir);
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
 });
