@@ -6,4 +6,5 @@ pub mod process;
 pub mod quality;
 pub mod run;
 pub mod score;
+pub mod tally;
 pub mod truth;
