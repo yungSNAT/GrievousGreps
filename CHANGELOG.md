@@ -73,6 +73,7 @@ Built on Trail-Code 0.28.0. Sections below this one are upstream's.
 
 ### Fixed
 
+- **Swift calls resolve when they omit default arguments or use variadic arguments.** The overload picker now counts only the required parameters as its lower bound on a call's arguments.
 - **`blast` module labels no longer cut an emoji in half.** A long concept name with no word break cut at 30 UTF-16 units could end in a lone surrogate or split a flag or skin-toned emoji; the cut now falls on a character boundary before the limit.
 - **The MCP tools refuse a workspace whose index lists a linked child.** When a child folder named in `workspace.json` has become a symlink, every MCP tool now answers 'refusing to follow a symlink' with the child's name, instead of 'no wiring graph' from the parent's own graph.
 - **The skill's `callers` section names the node id form.** It listed bare, qualified and package-qualified symbols only, though `callers` has accepted a `path#symbol` node id since #174.
@@ -133,8 +134,6 @@ Built on Trail-Code 0.28.0. Sections below this one are upstream's.
   rules stay authoritative; the flag only lifts graft's own skip.
 
 ### Fixed
-
-- **Swift calls resolve when they omit default arguments or use variadic arguments.**
 
 - Prevent telemetry helpers from repeatedly starting new copies when a sandbox
   blocks writes to the telemetry state. Internal flush commands skip startup
