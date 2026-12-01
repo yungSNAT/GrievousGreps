@@ -20,22 +20,6 @@ enum Token {
     },
 }
 
-impl Token {
-    fn matches(&self, unit: u16) -> bool {
-        match self {
-            Self::Star => false,
-            Self::Any => true,
-            Self::Unit(literal) => *literal == unit,
-            Self::Class { negate, ranges } => {
-                ranges
-                    .iter()
-                    .any(|&(low, high)| low <= unit && unit <= high)
-                    != *negate
-            }
-        }
-    }
-}
-
 /// A compiled COPY or ADD source. Stars match within one path segment.
 pub struct DeployGlob(Vec<Vec<Token>>);
 
@@ -109,25 +93,34 @@ fn segment_matches(tokens: &[Token], name: &[u16]) -> bool {
     let (mut token, mut unit) = (0, 0);
     let mut last_star = None;
     while unit < name.len() {
-        match tokens.get(token) {
+        let matched = match tokens.get(token) {
             Some(Token::Star) => {
                 last_star = Some((token, unit));
                 token += 1;
+                continue;
             }
-            Some(atom) if atom.matches(name[unit]) => {
-                token += 1;
-                unit += 1;
+            Some(Token::Any) => true,
+            Some(Token::Unit(literal)) => *literal == name[unit],
+            Some(Token::Class { negate, ranges }) => {
+                ranges
+                    .iter()
+                    .any(|&(low, high)| low <= name[unit] && name[unit] <= high)
+                    != *negate
             }
-            _ => {
-                let Some((star, matched_through)) = &mut last_star else {
-                    return false;
-                };
-                // Let the last star consume one more unit before retrying its suffix.
-                *matched_through += 1;
-                unit = *matched_through;
-                token = *star + 1;
-            }
+            None => false,
+        };
+        if matched {
+            token += 1;
+            unit += 1;
+            continue;
         }
+        let Some((star, matched_through)) = &mut last_star else {
+            return false;
+        };
+        // Let the last star consume one more unit before retrying its suffix.
+        *matched_through += 1;
+        unit = *matched_through;
+        token = *star + 1;
     }
     tokens[token..].iter().all(|t| matches!(t, Token::Star))
 }
@@ -173,6 +166,8 @@ mod tests {
             ("x*a*b", "xxaac", false),
             ("[z-a]", "m", false),
             ("[^a-c]", "x", true),
+            ("[ab]", "b", true),
+            ("[a-]", "-", true),
             (r"a\*", r"a\file", true),
             ("?", "𐀀", false),
             ("??", "𐀀", true),
