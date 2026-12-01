@@ -47,10 +47,14 @@ export function asciiJson(json: string): string {
   return json.replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
+/** English collation on every host: the host's own locale would reorder ids on a Danish or
+ * Swedish machine. gg-index writes the same order (root collation). */
+const order = new Intl.Collator("en").compare;
+
 export function writeGraph(graph: GraphV1, outDir: string): string {
   const sorted: GraphV1 = {
     ...graph,
-    nodes: [...graph.nodes].sort((a, b) => a.id.localeCompare(b.id)).map(stripBodyText),
+    nodes: [...graph.nodes].sort((a, b) => order(a.id, b.id)).map(stripBodyText),
     edges: [...graph.edges].sort(edgeOrder),
   };
   const path = wiringPath(outDir);
@@ -88,8 +92,8 @@ function stripBodyText(node: NodeV1): NodeV1 {
 
 function edgeOrder(a: EdgeV1, b: EdgeV1): number {
   return (
-    a.source.localeCompare(b.source) ||
-    a.relation.localeCompare(b.relation) ||
-    a.target.localeCompare(b.target)
+    order(a.source, b.source) ||
+    order(a.relation, b.relation) ||
+    order(a.target, b.target)
   );
 }
