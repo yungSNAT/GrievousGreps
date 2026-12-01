@@ -741,3 +741,66 @@ fn blast_markdown_prefers_symbols_and_falls_back_to_matching_imports() {
         "{md}"
     );
 }
+
+#[test]
+fn blast_markdown_ignores_unusable_source_evidence() {
+    let fixture = tempdir().unwrap();
+    let cases = [
+        ("unmatched.ts", "L1", "import './ledger\n"),
+        ("unrelated.ts", "L1", "import './elsewhere.ts';\n"),
+        ("invalid-span.ts", "L0-L1", "import './ledger.ts';\n"),
+        ("deployment.yml", "L1", "command: './ledger.ts'\n"),
+    ];
+    for (path, _, text) in cases {
+        fs::write(fixture.path().join(path), text).unwrap();
+    }
+
+    let mut report = markdown_fixture();
+    report.changed.push(ChangedFile {
+        path: "ledger".into(),
+        status: ChangeStatus::Modified,
+        old_path: None,
+        ranges: Vec::new(),
+        hunks: Vec::new(),
+    });
+    report.modules.push(ImpactedModule {
+        label: "Potential dependents".into(),
+        label_source: LabelSource::Symbol,
+        key: "potential dependents".into(),
+        files: cases.iter().map(|(path, _, _)| (*path).into()).collect(),
+        symbols: cases
+            .iter()
+            .map(|(path, span, _)| markdown_symbol(path, "fixture", span))
+            .collect(),
+        from: Vec::new(),
+        owners: None,
+    });
+    report.impacted = report.modules[0].symbols.clone();
+
+    let md = markdown_report(&report, Some(fixture.path()));
+    for (path, span, _) in cases {
+        assert!(md.contains(&format!("`{path}:{span}`")), "{md}");
+    }
+    assert!(
+        !md.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix("```")
+                .and_then(|quote| quote.as_bytes().first())
+                .is_some_and(u8::is_ascii_digit)
+        }),
+        "{md}"
+    );
+
+    fs::copy(
+        fixture.path().join("deployment.yml"),
+        fixture.path().join("configuration.ts"),
+    )
+    .unwrap();
+    report.modules[0].symbols[2].span = "L1".into();
+    report.modules[0].symbols[3].path = "configuration.ts".into();
+    report.modules[0].files[3] = "configuration.ts".into();
+    report.impacted = report.modules[0].symbols.clone();
+    let md = markdown_report(&report, Some(fixture.path()));
+    assert!(md.contains("1: import './ledger.ts';"), "{md}");
+    assert!(md.contains("1: command: './ledger.ts'"), "{md}");
+}
