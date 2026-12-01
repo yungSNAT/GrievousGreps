@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import { buildGraph } from "../src/graph/build.js";
 import { writeGraph, readGraph, wiringPath } from "../src/graph/write.js";
 import { contextDirFor } from "../src/context/node-file.js";
@@ -157,6 +158,33 @@ test("A3 PERMANENT gate: duplicate-named definitions still produce unique node i
     assertUniqueIds(graph!.nodes);
     const ids = graph!.nodes.map((n) => n.id);
     assert.ok(ids.includes("dup.ts#helper") && ids.includes("dup.ts#helper~2"), "sanity: the dup actually minted an ordinal id");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("writeGraph orders ids the same whatever the host's locale", () => {
+  const dir = mkdtempSync(join(tmpdir(), "graft-write-locale-"));
+  try {
+    // Danish and Swedish collation put `aa` and `ä` after `z`; English puts them with `a`.
+    const ids = ["a.ts#z", "a.ts#b", "a.ts#aa", "a.ts#ä"];
+    const child = spawnSync(process.execPath, [
+      "--import", "tsx", "--input-type=module", "--eval", `
+        import { writeGraph } from "./src/graph/write.js";
+        const ids = ${JSON.stringify(ids)};
+        writeGraph({
+          meta: { version: 1, nodeCount: ids.length, edgeCount: ids.length, languages: ["typescript"] },
+          nodes: ids.map((id) => ({ id })),
+          edges: ids.map((id) => ({ source: id, relation: "calls", target: id })),
+        }, ${JSON.stringify(dir)});
+      `,
+    ], { encoding: "utf8", env: { ...process.env, LC_ALL: "da_DK.UTF-8", LANG: "da_DK.UTF-8" } });
+    assert.equal(child.status, 0, child.stderr);
+
+    const raw = JSON.parse(readFileSync(wiringPath(dir), "utf8"));
+    const english = ["a.ts#ä", "a.ts#aa", "a.ts#b", "a.ts#z"];
+    assert.deepEqual(raw.nodes.map((n: NodeV1) => n.id), english);
+    assert.deepEqual(raw.edges.map((e: { source: string }) => e.source), english);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
