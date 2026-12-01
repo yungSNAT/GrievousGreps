@@ -1,0 +1,9 @@
+transcripts scanned:      2  (graft)
+turns that used graft:    6
+  ...reported a tally:    5  (83.3%)
+  ...silent:              1
+  ...named the call count 4/5
+median saved per turn:    1,100 tok
+reported number vs footer sum (±10%): exact 3 · over 1 · under 1
+
+⚠ 1 turn(s) claim ≥1,000,000 tokens saved (max 2,500,000) — an estimator artifact, excluded from the median. See savingsFor() in src/context/savings.ts.

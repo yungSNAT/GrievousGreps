@@ -407,6 +407,7 @@ export function resolveEdges(
     }
   };
   const cfgGated = new Map(rawEdges.flatMap((e) => e.rustCfgItems ?? []));
+  const macroScopes = new Map(rawEdges.flatMap((e) => e.rustMacroScopes ?? []));
   const modUses = new Map(rawEdges.flatMap((e) => (e.rustModUses ? [[e.file, e.rustModUses] as const] : [])));
   const rustPathCtx: RustPathCtx = {
     crates: opts.rustCrateDirs ?? new Map(), targets: opts.rustTargets ?? { off: new Map(), unknown: new Map(), listed: new Set(), dropped: new Set(), unsure: new Set() },
@@ -862,7 +863,11 @@ export function resolveEdges(
         const local = free(perFileName.get(e.file)?.get(e.name!));
         const inModule = (path: string) =>
           !e.onlyModules || e.onlyModules.some((m) => path.endsWith(`/${m}.rs`) || path.includes(`/${m}/`));
-        const global = free(globalName.get(e.name!)).filter((n) => reachable(e.file, n.path) && inModule(n.path));
+        // A macro_rules! in a function, const, static or inline module is in scope to the end of that block,
+        // which another file reaches only as one of that module's child module files.
+        const scope = (n: NodeV1) => macroScopes.get(n.id);
+        const global = free(globalName.get(e.name!)).filter((n) => reachable(e.file, n.path) && inModule(n.path)
+          && (n.path === e.file || !scope(n) || e.file.startsWith(scope(n)!.folder ?? "\0")));
         // Arms by name only for a call with no path: a path the follower above could not
         // settle may lead to a re-export or outside the repository, not to these arms.
         const one = (list: NodeV1[]) => (list.length === 1 || (e.rustForm === "free" && !e.rustPath && rustCfgArms(list, rustPathCtx.cfgGated)) ? list : undefined);
@@ -871,7 +876,14 @@ export function resolveEdges(
         // A generic parameter keeps the name, as its bound, not its name, says what it has.
         const generic = !!e.rustChain?.type && /^[A-Z]\d?$/.test(e.rustChain.type);
         const only = one(local) ?? (e.rustForm === "method" && !generic ? undefined : one(global));
-        if (only) for (const arm of only) add(e.source, arm.id, "calls", stated(local.length ? "extracted" : "inferred"));
+        // A method by name alone is a guess even in its own file (a file implementing Clone does not
+        // own `.clone()` on a String or a `T`), as is a file's own macro called outside its block.
+        const inBlock = (n: NodeV1) => {
+          const lines = scope(n)?.lines;
+          const [from, to] = lines ? byId.get(e.source)!.span.match(/\d+/g)!.map(Number) : [];
+          return !lines || (lines[0] <= from! && to! <= lines[1]);
+        };
+        if (only) for (const arm of only) add(e.source, arm.id, "calls", stated(local.length && e.rustForm !== "method" && inBlock(arm) ? "extracted" : "inferred"));
         else if (global.length > 1 && e.rustForm === "free") opts.unresolvedCalls?.push({ source: e.source, name: e.name!, through: e.rustPath ?? `${global.length} definitions of that name` });
         continue;
       }
