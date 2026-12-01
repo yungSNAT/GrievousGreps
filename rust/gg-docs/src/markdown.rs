@@ -257,7 +257,11 @@ mod tests {
         ] {
             let chunks = parse(&text, "f").chunks;
             assert_eq!(chunks.iter().map(|c| c.line).collect::<Vec<_>>(), starts);
-            assert!(chunks.iter().all(|c| c.heading.is_empty() && c.body == line));
+            assert!(
+                chunks
+                    .iter()
+                    .all(|c| c.heading.is_empty() && c.body == line)
+            );
         }
     }
 
