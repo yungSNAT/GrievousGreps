@@ -42,6 +42,21 @@ test("crate-source reports invalid registry authorities from the lockfile", (t) 
   }
 });
 
+test("crate-source matches equivalent IPv6 registry addresses", (t) => {
+  const { cargoHome, lock, lookup } = fixture(t);
+  const crate = join(cargoHome, "registry", "src", "local-index", "render-core-1.0.0");
+  const index = join(cargoHome, "registry", "index", "local-index", ".git");
+  mkdirSync(crate, { recursive: true });
+  mkdirSync(index, { recursive: true });
+  writeFileSync(join(crate, "Cargo.toml"), '[package]\nname = "render-core"\nversion = "1.0.0"\n');
+  writeFileSync(join(index, "config"), '[remote "origin"]\n\turl = https://[2001:0db8::1]:8443/index.git\n');
+  lock("registry+https://[2001:db8::1]:8443/index");
+
+  const resolved = lookup();
+  assert.equal(resolved.status, "found");
+  assert.equal(resolved.path, realpathSync(crate));
+});
+
 test("crate-source requires a full commit SHA in a Git lockfile entry", (t) => {
   const { lock, lookup } = fixture(t);
   const source = "git+https://catalog.example.invalid/render";

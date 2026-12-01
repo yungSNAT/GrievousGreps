@@ -248,6 +248,16 @@ describe("post-Bash hook", () => {
   });
 
   // Use representative failure text without running the commands.
+  test("a recognised command failure without a session ID produces no advice or telemetry", () => {
+    const command = "go test -tags integration ./...";
+    const error = "Exit code 1\npanic: rootless Docker not found";
+    const input = { ...bash(command), session_id: "", hook_event_name: "PostToolUseFailure", error };
+    assert.ok(wallOfResult(error, command, true));
+    assert.deepEqual(skillsGate(input, repo, env), { ok: false, why: "no-session" });
+    assert.deepEqual(postBashRun(input, repo, env, true), { out: {}, marked: false, sent: [] });
+    assert.deepEqual(marksFor(input.tool_use_id), []);
+  });
+
   const failures = [
     ["git push", "! [rejected] main -> main (non-fast-forward)\nerror: failed to push some refs"],
     ["git push", "fatal: Authentication failed for 'https://example.invalid/example/fixture.git'"],

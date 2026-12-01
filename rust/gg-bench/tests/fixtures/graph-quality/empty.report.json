@@ -1,0 +1,27 @@
+{
+  "graph": "empty.json",
+  "nodes": 0,
+  "symbolNodes": 0,
+  "edges": 0,
+  "byKind": {},
+  "byOrigin": {},
+  "byRelation": {},
+  "byConfidence": {},
+  "resolution": {
+    "calls": 0,
+    "resolvedToNode": 0,
+    "resolvedPct": null,
+    "unresolvedExternalImports": 0
+  },
+  "connectivity": {
+    "orphanSymbolNodes": 0,
+    "orphanPct": null
+  },
+  "invariants": {
+    "ok": true,
+    "danglingEdges": 0,
+    "selfLoopCalls": 0,
+    "violations": 0,
+    "sample": []
+  }
+}

@@ -55,7 +55,8 @@ in ~200 tokens, ~10x cheaper than reading the file.
 
 ### 4 · `graft callers <symbol>`: the exact edges
 Precomputed call/reference edges, not a text search. Symbol can be bare
-(`Foo`), qualified (`Class.method`), or package-qualified (`pkg.Fn`).
+(`Foo`), qualified (`Class.method`), package-qualified (`pkg.Fn`), or a
+node id (`src/a.ts#Foo`).
 - default `--direction in`: **who calls/references** this; run before you
   rename, delete, or change its signature.
 - `--direction out`: **what this symbol itself calls/depends on** (the old `callees`).
