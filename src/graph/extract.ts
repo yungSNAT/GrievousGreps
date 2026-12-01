@@ -180,6 +180,9 @@ export interface RawEdge {
   /** The definitions in this file that a `#[cfg(…)]` attribute or an item macro gates: each
    * node id and the inline module path it sits in (`a::b`, or "" outside one). */
   rustCfgItems?: [string, string][];
+  /** The `macro_rules!` in this file nested in a function or an inline module: each node id,
+   * the rows of the block it is in scope to, and the folder of that module's child files. */
+  rustMacroScopes?: [string, { lines: [number, number]; folder: string | null }][];
   /** A `macro_rules!` this file defines, and whether every arm captures its items as `item` or
    * `tt` and emits each of those captures again. */
   rustMacroDef?: { name: string; emits: boolean };
@@ -3029,19 +3032,17 @@ function kotlinExported(node: SyntaxNode): boolean {
   return !vis || vis.text === "public";
 }
 
-/** Declared parameter count for a Swift callable, for overload disambiguation
- * (the same role Java's `arity`/`argCount` pair plays). `parameter` nodes are
- * direct children of the declaration; a default value's `=` sits as a SIBLING
- * token after its parameter, and a variadic `...` sits inside its parameter.
- * `arity` is the REQUIRED minimum (parameters minus defaults) and `variadic`
- * marks any default or variadic parameter, so `narrowByArity`'s at-least
- * semantics keeps every overload a call of that shape could reach. */
+/** Argument count for Swift overload disambiguation. A default's `=` is a
+ * sibling of its parameter and a variadic `...` is a child. Both allow the
+ * argument to be omitted. The resolver reads `arity - 1` as the lower bound
+ * for a callable marked `variadic`. */
 function swiftArity(node: SyntaxNode): { arity: number; variadic?: boolean } {
   const params = node.children.filter((c) => c.type === "parameter");
   const defaults = node.children.filter((c) => c.type === "=").length;
-  const hasVariadic = params.some((p) => p.children.some((c) => c.type === "..."));
-  const arity = Math.max(0, params.length - defaults);
-  return hasVariadic || defaults > 0 ? { arity, variadic: true } : { arity };
+  const variadics = params.filter((p) => p.children.some((c) => c.type === "...")).length;
+  const optional = defaults + variadics;
+  const required = Math.max(0, params.length - optional);
+  return optional > 0 ? { arity: required + 1, variadic: true } : { arity: required };
 }
 
 /** Argument count at a Swift call site: the `value_argument`s plus one for a
