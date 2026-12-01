@@ -93,6 +93,31 @@ else
 	pass "--version without arg rejected"
 fi
 
+if "$REAL_SH" "$INSTALL_SH" --version "" >/dev/null 2>&1 || "$REAL_SH" "$INSTALL_SH" --version= >/dev/null 2>&1; then
+	fail "empty --version accepted"
+else
+	pass "empty --version rejected"
+fi
+
+if "$REAL_SH" "$INSTALL_SH" --dir "" >/dev/null 2>&1 || "$REAL_SH" "$INSTALL_SH" --dir= >/dev/null 2>&1; then
+	fail "empty --dir accepted"
+else
+	pass "empty --dir rejected"
+fi
+
+for bad_ref in . .. -evil; do
+	if "$REAL_SH" "$INSTALL_SH" --release-only --version "$bad_ref" >/dev/null 2>&1; then
+		fail "--release-only --version $bad_ref accepted"
+	fi
+	if "$REAL_SH" "$INSTALL_SH" --from-source --version "$bad_ref" >/dev/null 2>&1; then
+		fail "--from-source --version $bad_ref accepted"
+	fi
+	if GG_SOURCE_REF="$bad_ref" "$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>&1; then
+		fail "GG_SOURCE_REF=$bad_ref accepted"
+	fi
+done
+pass "invalid refs (., .. and leading -) rejected on release and source paths"
+
 if GG_INSTALL_METHOD=bogus "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>&1; then
 	fail "invalid GG_INSTALL_METHOD accepted"
 else
@@ -132,7 +157,8 @@ echo "==> Building offline release fixtures & mock HTTP server"
 FIXTURES="$TMPDIR_TEST/srv"
 mkdir -p "$FIXTURES/rel-bin" "$FIXTURES/rel-bundle" "$FIXTURES/rel-gnu" "$FIXTURES/rel-other" "$FIXTURES/rel-bad-smoke"
 mkdir -p "$FIXTURES/rel-bad-sum" "$FIXTURES/rel-dup-sum" "$FIXTURES/rel-invalid-hex"
-mkdir -p "$FIXTURES/rel-trav" "$FIXTURES/rel-abs" "$FIXTURES/rel-mid" "$FIXTURES/rel-sym"
+mkdir -p "$FIXTURES/rel-trav" "$FIXTURES/rel-abs" "$FIXTURES/rel-mid" "$FIXTURES/rel-sym" "$FIXTURES/rel-lnk"
+mkdir -p "$FIXTURES/rel-star-crlf" "$FIXTURES/rel-bad-wrap-exit" "$FIXTURES/rel-empty-wrap-ver"
 mkdir -p "$FIXTURES/gh/releases-empty" "$FIXTURES/gh/releases-tag" "$FIXTURES/gh/api-404"
 
 RAW_OS=$("$REAL_UNAME" -s)
@@ -193,6 +219,9 @@ def write_tar_and_sums(folder, asset, builder, checksum_mode="SHA256SUMS", overr
     elif checksum_mode == "dup":
         with open(os.path.join(folder, "SHA256SUMS"), "w") as sf:
             sf.write(f"{digest}  {asset}\n{'0'*64}  {asset}\n")
+    elif checksum_mode == "star-crlf":
+        with open(os.path.join(folder, "SHA256SUMS"), "wb") as sf:
+            sf.write(f"{digest} *./{asset}\r\n".encode("ascii"))
     return digest
 
 def build_bin(tf, stem, ver="0.28.0+gg.release"):
@@ -204,12 +233,14 @@ def build_bin(tf, stem, ver="0.28.0+gg.release"):
     add_bytes(tf, f"{stem}/graft", graft_sh, 0o755)
     add_bytes(tf, f"{stem}/gg-index", idx_sh, 0o755)
 
-def build_bundle(tf, stem):
+def build_bundle(tf, stem, trail_js=None):
     add_dir(tf, stem)
     add_dir(tf, f"{stem}/dist")
     add_dir(tf, f"{stem}/dist/bin")
     add_bytes(tf, f"{stem}/package.json", b'{"name":"@yungsnat/grievousgreps","version":"0.28.0+gg"}\n', 0o644)
-    add_bytes(tf, f"{stem}/dist/bin/trail.js", b"console.log('trail 0.28.0+gg.bundle');\n", 0o644)
+    if trail_js is None:
+        trail_js = b"console.log('trail 0.28.0+gg.bundle');\n"
+    add_bytes(tf, f"{stem}/dist/bin/trail.js", trail_js, 0o644)
     add_bytes(tf, f"{stem}/dist/bin/graft.js", b"console.log('graft 0.28.0+gg.bundle');\n", 0o644)
 
 def build_bad_smoke(tf, stem):
@@ -220,6 +251,19 @@ def build_bad_smoke(tf, stem):
 write_tar_and_sums(os.path.join(fixtures, "rel-bin"), f"{stem_host}.tar.gz", lambda tf: build_bin(tf, stem_host), "SHA256SUMS")
 write_tar_and_sums(os.path.join(fixtures, "rel-bundle"), f"{stem_host}.tar.gz", lambda tf: build_bundle(tf, stem_host), "per-asset")
 write_tar_and_sums(os.path.join(fixtures, "rel-gnu"), f"{stem_alt}.tar.gz", lambda tf: build_bin(tf, stem_alt, "0.28.0+gg.gnu"), "SHA256SUMS")
+write_tar_and_sums(os.path.join(fixtures, "rel-star-crlf"), f"{stem_host}.tar.gz", lambda tf: build_bin(tf, stem_host, "0.28.0+gg.starcrlf"), "star-crlf")
+write_tar_and_sums(
+    os.path.join(fixtures, "rel-bad-wrap-exit"),
+    f"{stem_host}.tar.gz",
+    lambda tf: build_bundle(tf, stem_host, b"console.log('trail 0.28.0+gg.badwrap');\nif (process.argv[1].includes('bad-wrap-app')) process.exit(1);\n"),
+    "SHA256SUMS",
+)
+write_tar_and_sums(
+    os.path.join(fixtures, "rel-empty-wrap-ver"),
+    f"{stem_host}.tar.gz",
+    lambda tf: build_bundle(tf, stem_host, b"if (!process.argv[1].includes('empty-wrap-app')) console.log('trail 0.28.0+gg.empty');\n"),
+    "SHA256SUMS",
+)
 write_tar_and_sums(os.path.join(fixtures, "rel-bad-smoke"), f"{stem_host}.tar.gz", lambda tf: build_bad_smoke(tf, stem_host), "SHA256SUMS")
 write_tar_and_sums(os.path.join(fixtures, "rel-bad-sum"), f"{stem_host}.tar.gz", lambda tf: build_bin(tf, stem_host), "SHA256SUMS", override_sum="0" * 64)
 write_tar_and_sums(os.path.join(fixtures, "rel-dup-sum"), f"{stem_host}.tar.gz", lambda tf: build_bin(tf, stem_host), "dup")
@@ -227,12 +271,15 @@ write_tar_and_sums(os.path.join(fixtures, "rel-invalid-hex"), f"{stem_host}.tar.
 with open(os.path.join(fixtures, "rel-other", "SHA256SUMS"), "w") as sf:
     sf.write(f"{'0'*64}  grievousgreps-other-target.tar.gz\n")
 
-# Traversal & symlink fixtures WITH valid checksums so tar checks must catch them.
-def build_entry(entry_name, linkname=None):
+# Traversal, symlink & hardlink fixtures WITH valid checksums so tar checks must catch them.
+def build_entry(entry_name, linkname=None, entry_type=tarfile.SYMTYPE):
     def fn(tf):
+        if entry_type == tarfile.LNKTYPE and linkname is not None:
+            add_dir(tf, stem_host)
+            add_bytes(tf, linkname, b"target", 0o755)
         ti = tarfile.TarInfo(name=entry_name)
         if linkname is not None:
-            ti.type = tarfile.SYMTYPE
+            ti.type = entry_type
             ti.linkname = linkname
             tf.addfile(ti)
         else:
@@ -245,6 +292,7 @@ write_tar_and_sums(os.path.join(fixtures, "rel-trav"), f"{stem_host}.tar.gz", bu
 write_tar_and_sums(os.path.join(fixtures, "rel-abs"), f"{stem_host}.tar.gz", build_entry("/tmp/evil_abs"), "SHA256SUMS")
 write_tar_and_sums(os.path.join(fixtures, "rel-mid"), f"{stem_host}.tar.gz", build_entry("grievousgreps/../../../evil"), "SHA256SUMS")
 write_tar_and_sums(os.path.join(fixtures, "rel-sym"), f"{stem_host}.tar.gz", build_entry(f"{stem_host}/trail", "/etc/passwd"), "SHA256SUMS")
+write_tar_and_sums(os.path.join(fixtures, "rel-lnk"), f"{stem_host}.tar.gz", build_entry(f"{stem_host}/trail", f"{stem_host}/graft", tarfile.LNKTYPE), "SHA256SUMS")
 PY
 
 PORT_FILE="$TMPDIR_TEST/server.port"
@@ -409,6 +457,16 @@ if [ "$HOST_OS" = "linux" ]; then
 	fi
 fi
 
+# *./asset binary-mode CRLF checksum entry + trailing-slash --dir
+STAR_BIN="$TMPDIR_TEST/out-star-crlf"
+if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-star" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-star-crlf" \
+	"$REAL_SH" "$INSTALL_SH" --dir "${STAR_BIN}//" >/dev/null 2>&1 &&
+	[ "$("$STAR_BIN/trail" --version)" = "trail 0.28.0+gg.starcrlf" ]; then
+	pass "*./asset CRLF checksum entry and trailing-slash --dir verified"
+else
+	fail "*./asset CRLF checksum or trailing-slash --dir install failed"
+fi
+
 echo "==> Refusal & security tests (must install nothing)"
 
 expect_refusal() {
@@ -435,7 +493,26 @@ expect_refusal "path traversal ../ rejected before extraction" "rel-trav" "unsaf
 expect_refusal "absolute path /tmp rejected before extraction" "rel-abs" "unsafe paths"
 expect_refusal "middle path traversal rejected before extraction" "rel-mid" "unsafe paths"
 expect_refusal "symlink tar entry rejected before extraction" "rel-sym" "unsupported entry type"
+expect_refusal "hardlink tar entry rejected before extraction" "rel-lnk" "unsupported entry type"
 expect_refusal "failing extracted binary smoke check refused" "rel-bad-smoke" "cannot run on this system"
+
+if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-wrap-fail" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bad-wrap-exit" \
+	GG_INSTALL_DIR="$TMPDIR_TEST/bad-wrap-bin" GG_APP_DIR="$TMPDIR_TEST/bad-wrap-app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/bad-wrap.err"; then
+	fail "failing installed trail wrapper --version succeeded unexpectedly"
+elif grep -q 'failed verification' "$TMPDIR_TEST/bad-wrap.err"; then
+	pass "installed trail --version non-zero exit detected without pipe masking"
+else
+	fail "failing installed trail --version unexpected error: $(cat "$TMPDIR_TEST/bad-wrap.err")"
+fi
+
+if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-wrap-empty" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-empty-wrap-ver" \
+	GG_INSTALL_DIR="$TMPDIR_TEST/empty-wrap-bin" GG_APP_DIR="$TMPDIR_TEST/empty-wrap-app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/empty-wrap.err"; then
+	fail "empty installed trail --version output succeeded unexpectedly"
+elif grep -q 'failed verification' "$TMPDIR_TEST/empty-wrap.err"; then
+	pass "empty installed trail --version output rejected"
+else
+	fail "empty installed trail --version unexpected error: $(cat "$TMPDIR_TEST/empty-wrap.err")"
+fi
 
 echo "==> Atomic rollback on partial move failure & signal"
 
@@ -488,6 +565,73 @@ elif [ -f "$TERM_HIT" ] && [ "$(cat "$RB_BIN/trail")" = "OLD_TRAIL" ] && [ "$(ca
 	pass "SIGTERM during replacement restores previous binaries cleanly"
 else
 	fail "SIGTERM during replacement rollback incomplete: $(cat "$TMPDIR_TEST/term.err")"
+fi
+
+RB_STALE_BIN="$TMPDIR_TEST/rb-stale-bin"
+mkdir -p "$RB_STALE_BIN"
+printf 'OLD_TRAIL\n' >"$RB_STALE_BIN/trail"
+printf 'STALE_GRAFT\n' >"$RB_STALE_BIN/.graft.old"
+chmod 755 "$RB_STALE_BIN/trail"
+rm -f "$RB_HIT"
+if PATH="$MV_FAIL_SHIM:$PATH" HOME="$TMPDIR_TEST/home-stale" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" GG_INSTALL_DIR="$RB_STALE_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/stale.err"; then
+	fail "stale-backup rollback test should have failed on graft move"
+elif [ -f "$RB_HIT" ] && [ "$(cat "$RB_STALE_BIN/trail")" = "OLD_TRAIL" ] && [ ! -e "$RB_STALE_BIN/graft" ] &&
+	[ ! -e "$RB_STALE_BIN/.graft.old" ] && [ ! -e "$RB_STALE_BIN/.trail.old" ]; then
+	pass "pre-existing stale .old backup is cleared and never resurrected on absent binary rollback"
+else
+	fail "stale-backup rollback leaked or failed: $(cat "$TMPDIR_TEST/stale.err")"
+fi
+
+RB_BUNDLE_BIN="$TMPDIR_TEST/rb-bundle-bin"
+RB_BUNDLE_APP="$TMPDIR_TEST/rb-bundle-app"
+mkdir -p "$RB_BUNDLE_BIN" "$RB_BUNDLE_APP"
+printf 'OLD_BUNDLE\n' >"$RB_BUNDLE_APP/marker"
+printf 'OLD_BUNDLE_TRAIL\n' >"$RB_BUNDLE_BIN/trail"
+printf 'OLD_BUNDLE_GRAFT\n' >"$RB_BUNDLE_BIN/graft"
+chmod 755 "$RB_BUNDLE_BIN/trail" "$RB_BUNDLE_BIN/graft"
+rm -f "$RB_HIT"
+if PATH="$MV_FAIL_SHIM:$PATH" HOME="$TMPDIR_TEST/home-rb-bundle" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$RB_BUNDLE_BIN/" GG_APP_DIR="$RB_BUNDLE_APP//" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/rb-bundle.err"; then
+	fail "bundle rollback test should have failed on graft move"
+elif [ -f "$RB_HIT" ] && grep -q 'previous install restored' "$TMPDIR_TEST/rb-bundle.err" &&
+	[ "$(cat "$RB_BUNDLE_APP/marker")" = "OLD_BUNDLE" ] && [ ! -e "$RB_BUNDLE_APP/dist" ] &&
+	[ "$(cat "$RB_BUNDLE_BIN/trail")" = "OLD_BUNDLE_TRAIL" ] && [ "$(cat "$RB_BUNDLE_BIN/graft")" = "OLD_BUNDLE_GRAFT" ] &&
+	[ -z "$(find "$TMPDIR_TEST" -maxdepth 1 \( -name 'rb-bundle-app.new.*' -o -name 'rb-bundle-app.old.*' \))" ]; then
+	pass "bundle move failure with trailing-slash GG_APP_DIR restores previous bundle and wrappers"
+else
+	fail "bundle rollback with trailing-slash GG_APP_DIR incomplete: $(cat "$TMPDIR_TEST/rb-bundle.err")"
+fi
+
+APP_TERM_HIT="$TMPDIR_TEST/app-term.hit"
+MV_APP_TERM_SHIM="$SHIM_BASE/mv-app-term"
+make_curl_shim "$MV_APP_TERM_SHIM" "tag"
+cat >"$MV_APP_TERM_SHIM/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*rb-bundle-app.old.*)
+	if [ ! -f "$APP_TERM_HIT" ]; then
+		"$REAL_MV" "\$@"
+		: >"$APP_TERM_HIT"
+		kill -TERM "\$PPID"
+		sleep 1
+		exit 0
+	fi
+	;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+chmod 755 "$MV_APP_TERM_SHIM/mv"
+
+if PATH="$MV_APP_TERM_SHIM:$PATH" HOME="$TMPDIR_TEST/home-app-term" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$RB_BUNDLE_BIN/" GG_APP_DIR="$RB_BUNDLE_APP/" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/app-term.err"; then
+	fail "SIGTERM right after moving APP_DIR to OLD_APP should exit non-zero"
+elif [ -f "$APP_TERM_HIT" ] && [ "$(cat "$RB_BUNDLE_APP/marker")" = "OLD_BUNDLE" ] &&
+	[ "$(cat "$RB_BUNDLE_BIN/trail")" = "OLD_BUNDLE_TRAIL" ] && [ "$(cat "$RB_BUNDLE_BIN/graft")" = "OLD_BUNDLE_GRAFT" ] &&
+	[ -z "$(find "$TMPDIR_TEST" -maxdepth 1 \( -name 'rb-bundle-app.new.*' -o -name 'rb-bundle-app.old.*' \))" ]; then
+	pass "SIGTERM right after moving bundle backup restores previous bundle instead of deleting backup"
+else
+	fail "SIGTERM right after moving bundle backup lost or leaked state: $(cat "$TMPDIR_TEST/app-term.err")"
 fi
 
 echo "==> OS & architecture detection checks"

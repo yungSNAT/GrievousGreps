@@ -50,6 +50,7 @@ main() {
 	STAGE_BIN_DIR=""
 	BASE_URL=""
 	RELEASE_FOUND=0
+	final_ver=""
 
 	fail() {
 		printf 'grievousgreps install: %s\n' "$*" >&2
@@ -105,20 +106,24 @@ EOF
 			;;
 		--version)
 			[ "$#" -ge 2 ] || fail "--version needs an argument."
+			[ -n "$2" ] || fail "--version cannot be empty."
 			VERSION="$2"
 			shift 2
 			;;
 		--version=*)
 			VERSION="${1#--version=}"
+			[ -n "$VERSION" ] || fail "--version cannot be empty."
 			shift
 			;;
 		--dir)
 			[ "$#" -ge 2 ] || fail "--dir needs an argument."
+			[ -n "$2" ] || fail "--dir cannot be empty."
 			INSTALL_DIR="$2"
 			shift 2
 			;;
 		--dir=*)
 			INSTALL_DIR="${1#--dir=}"
+			[ -n "$INSTALL_DIR" ] || fail "--dir cannot be empty."
 			shift
 			;;
 		*)
@@ -131,6 +136,15 @@ EOF
 	auto | release | source) ;;
 	*) fail "GG_INSTALL_METHOD must be auto, release or source, got: $INSTALL_METHOD" ;;
 	esac
+
+	[ -n "$INSTALL_DIR" ] || fail "--dir cannot be empty."
+	[ -n "$APP_DIR" ] || fail "bundle directory cannot be empty."
+	while [ "$INSTALL_DIR" != "/" ] && [ "${INSTALL_DIR%/}" != "$INSTALL_DIR" ]; do
+		INSTALL_DIR="${INSTALL_DIR%/}"
+	done
+	while [ "$APP_DIR" != "/" ] && [ "${APP_DIR%/}" != "$APP_DIR" ]; do
+		APP_DIR="${APP_DIR%/}"
+	done
 
 	case "$INSTALL_DIR" in -*) INSTALL_DIR="./$INSTALL_DIR" ;; esac
 	case "$APP_DIR" in -*) APP_DIR="./$APP_DIR" ;; esac
@@ -339,6 +353,7 @@ EOF
 		asset="$2"
 		single_file="$3"
 		awk -v asset="$asset" -v single="$single_file" '
+			{ sub(/\r$/, "") }
 			/^[[:space:]]*$/ || /^[[:space:]]*#/ { next }
 			{
 				hash = tolower($1)
@@ -347,8 +362,8 @@ EOF
 					found = hash
 				} else if (NF >= 2) {
 					name = $2
-					sub(/^\.\//, "", name)
 					sub(/^\*/, "", name)
+					sub(/^\.\//, "", name)
 					if (name == asset) {
 						count++
 						found = hash
@@ -382,6 +397,7 @@ EOF
 			rm -f -- "$INSTALL_DIR/.$bin.new"
 			cp -- "$STAGE_BIN_DIR/$bin" "$INSTALL_DIR/.$bin.new" || fail "could not write to $INSTALL_DIR; nothing was installed."
 			chmod 755 "$INSTALL_DIR/.$bin.new"
+			rm -f -- "$INSTALL_DIR/.$bin.old"
 			if [ -f "$INSTALL_DIR/$bin" ]; then
 				ln -f -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" 2>/dev/null ||
 					cp -p -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" ||
@@ -422,6 +438,7 @@ EOF
 			rm -f -- "$INSTALL_DIR/.$bin.new"
 			cp -- "$STAGE_BIN_DIR/$bin" "$INSTALL_DIR/.$bin.new" || fail "could not write to $INSTALL_DIR; nothing was installed."
 			chmod 755 "$INSTALL_DIR/.$bin.new"
+			rm -f -- "$INSTALL_DIR/.$bin.old"
 			if [ -f "$INSTALL_DIR/$bin" ]; then
 				ln -f -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" 2>/dev/null ||
 					cp -p -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" ||
@@ -430,19 +447,21 @@ EOF
 		done
 
 		RENAMING=1
+		APP_RENAMED=1
 		if [ -d "$APP_DIR" ]; then
 			mv -f -- "$APP_DIR" "$OLD_APP" || {
+				APP_RENAMED=""
 				RENAMING=""
 				fail "could not replace existing bundle at $APP_DIR; nothing was installed."
 			}
 		fi
-		APP_RENAMED=1
+		APP_INSTALLED=1
 		if ! mv -f -- "$STAGING_APP" "$APP_DIR"; then
+			APP_INSTALLED=""
 			restore_app || true
 			RENAMING=""
 			fail "could not move new bundle into $APP_DIR; previous install restored."
 		fi
-		APP_INSTALLED=1
 
 		for bin in $BIN_LIST; do
 			mv -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/$bin" || {
@@ -455,8 +474,35 @@ EOF
 
 		RENAMING=""
 		APP_RENAMED=""
+		APP_INSTALLED=""
 		rm -rf -- "$OLD_APP" || true
 		OLD_APP=""
+	}
+
+	verify_installed_trail() {
+		ver_out=$("$INSTALL_DIR/trail" --version </dev/null 2>/dev/null) || return 1
+		final_ver=$(printf '%s\n' "$ver_out" | head -n 1) || return 1
+		[ -n "$final_ver" ] || return 1
+	}
+
+	validate_release_tag() {
+		tag="$1"
+		label="$2"
+		case "$tag" in
+		"" | . | .. | -*) fail "$label: $tag" ;;
+		esac
+		printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9._+-]+$' || fail "$label: $tag"
+	}
+
+	validate_source_ref() {
+		ref="$1"
+		label="$2"
+		case "$ref" in
+		"" | . | .. | -* | /* | */ | *..* | *//* | *./* | */.* | *.lock)
+			fail "$label: $ref"
+			;;
+		esac
+		printf '%s' "$ref" | grep -Eq '^[A-Za-z0-9._+/-]+$' || fail "$label: $ref"
 	}
 
 	install_from_source() {
@@ -469,8 +515,10 @@ EOF
 		src_dir="$TMP_DIR/src"
 		info "Cloning $REPO_URL..."
 		if [ -n "$SOURCE_REF" ]; then
+			validate_source_ref "$SOURCE_REF" "invalid GG_SOURCE_REF"
 			git clone --depth 1 --branch "$SOURCE_REF" -- "$REPO_URL" "$src_dir" </dev/null || fail "git clone failed."
 		elif [ "$VERSION" != "latest" ]; then
+			validate_source_ref "$VERSION" "invalid git ref"
 			git clone --depth 1 --branch "$VERSION" -- "$REPO_URL" "$src_dir" </dev/null || fail "git clone failed."
 		else
 			git clone --depth 1 -- "$REPO_URL" "$src_dir" </dev/null || fail "git clone failed."
@@ -486,8 +534,7 @@ EOF
 
 		install_bundle_and_wrappers "$src_dir"
 
-		final_ver=$("$INSTALL_DIR/trail" --version </dev/null 2>/dev/null | head -n 1) ||
-			fail "installed $INSTALL_DIR/trail failed verification."
+		verify_installed_trail || fail "installed $INSTALL_DIR/trail failed verification."
 		info "Installed $final_ver from source ($APP_DIR) with commands in $INSTALL_DIR."
 		print_path_hint
 	}
@@ -502,7 +549,7 @@ EOF
 		fi
 
 		if [ "$VERSION" != "latest" ]; then
-			printf '%s' "$VERSION" | grep -Eq '^[A-Za-z0-9._+-]+$' || fail "invalid release version tag: $VERSION"
+			validate_release_tag "$VERSION" "invalid release version tag"
 			BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 			RELEASE_FOUND=1
 			return 0
@@ -518,7 +565,7 @@ EOF
 		https://github.com/*/releases/tag/*)
 			VERSION="${loc##*/releases/tag/}"
 			VERSION="${VERSION%%/*}"
-			printf '%s' "$VERSION" | grep -Eq '^[A-Za-z0-9._+-]+$' || fail "unexpected release tag from GitHub redirect: $VERSION"
+			validate_release_tag "$VERSION" "unexpected release tag from GitHub redirect"
 			BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 			RELEASE_FOUND=1
 			return 0
@@ -537,7 +584,7 @@ EOF
 		[ "$api_code" = "200" ] || fail "GitHub releases API returned HTTP $api_code."
 		VERSION=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$api_json" | head -n 1)
 		[ -n "$VERSION" ] || fail "could not determine latest release tag for $REPO."
-		printf '%s' "$VERSION" | grep -Eq '^[A-Za-z0-9._+-]+$' || fail "unexpected release tag from GitHub API: $VERSION"
+		validate_release_tag "$VERSION" "unexpected release tag from GitHub API"
 		BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 		RELEASE_FOUND=1
 		return 0
@@ -629,8 +676,7 @@ EOF
 			node "$payload/dist/bin/trail.js" --version </dev/null >/dev/null 2>&1 ||
 				fail "packaged trail failed --version smoke test; nothing was installed."
 			install_bundle_and_wrappers "$payload"
-			final_ver=$("$INSTALL_DIR/trail" --version </dev/null 2>/dev/null | head -n 1) ||
-				fail "installed $INSTALL_DIR/trail failed verification."
+			verify_installed_trail || fail "installed $INSTALL_DIR/trail failed verification."
 			info "Installed GrievousGreps $final_ver into $APP_DIR with commands in $INSTALL_DIR."
 			print_path_hint
 			return 0
@@ -653,8 +699,7 @@ EOF
 			fail "downloaded graft binary cannot run on this system; nothing was installed."
 
 		install_bins_atomically "$payload"
-		final_ver=$("$INSTALL_DIR/trail" --version </dev/null 2>/dev/null | head -n 1) ||
-			fail "installed $INSTALL_DIR/trail failed verification."
+		verify_installed_trail || fail "installed $INSTALL_DIR/trail failed verification."
 		info "Installed $final_ver ($BIN_LIST) in $INSTALL_DIR."
 		print_path_hint
 	}
