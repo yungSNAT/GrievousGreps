@@ -37,7 +37,7 @@ import { seedGraph, type SeedResult } from "./seed.js";
 import { filterByOnlyDirs, listSourceStats, normalizeExtensions } from "./source-files.js";
 import { auditPolyglotFiles, type PolyglotAudit } from "./polyglot-audit.js";
 import { readPythonRoots } from "./python-roots.js";
-import { isTable, readCargoTargets } from "./cargo-targets.js";
+import { isTable, readCargoTargets, TOML_OPTIONS } from "./cargo-targets.js";
 import { parse as parseToml } from "smol-toml";
 import { resolveEdges, type GoModule, type RustTargets, type TsPackage, type TsPaths } from "./resolve.js";
 import { readFileInside } from "../util/safe-fs.js";
@@ -361,7 +361,7 @@ function readRustCrates(root: string, repoFiles: string[], errors: string[]): { 
     if (text === null) continue;
     let doc: Record<string, unknown>;
     try {
-      doc = parseToml(text);
+      doc = parseToml(text, TOML_OPTIONS);
     } catch {
       continue; // readCargoTargets reports a manifest that is not TOML
     }

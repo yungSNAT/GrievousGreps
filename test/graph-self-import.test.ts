@@ -157,8 +157,8 @@ test("Rust: `crate::` and a workspace member's own name both reach it", async (t
   assert.deepEqual(calls(graph, "crates/app/src/main.rs#main"), ["crates/grep-printer/src/util.rs#f"]);
 });
 
-// Each crate defines `go`, so only its crate name tells the 3 calls apart.
-test("Rust: a crate's name is read as TOML: `[project]`, a dotted or quoted key and a trailing comment", async (t) => {
+// Each crate defines `go`, so only its crate name tells the 4 calls apart.
+test("Rust: a crate's name is read as TOML: `[project]`, a dotted or quoted key, a trailing comment and an integer past 2^53-1", async (t) => {
   const graph = await build(t, {
     "Cargo.toml": `[workspace]\nmembers = ["crates/*"]\n`,
     "crates/old/Cargo.toml": `[project]\nname = "old-style"\n`,
@@ -167,10 +167,12 @@ test("Rust: a crate's name is read as TOML: `[project]`, a dotted or quoted key 
     "crates/dotted/src/lib.rs": "pub fn go() {}\n",
     "crates/quoted/Cargo.toml": `[package]\n"name" = "quoted-name" # the published name\n`,
     "crates/quoted/src/lib.rs": "pub fn go() {}\n",
+    "crates/big/Cargo.toml": `[package]\nname = "big-int"\n\n[package.metadata.fuzz]\nseed = 9007199254740993\n`,
+    "crates/big/src/lib.rs": "pub fn go() {}\n",
     "crates/app/Cargo.toml": `[package]\nname = "app"\n`,
-    "crates/app/src/main.rs": "fn main() { old_style::go(); dotted_name::go(); quoted_name::go(); }\n",
+    "crates/app/src/main.rs": "fn main() { old_style::go(); dotted_name::go(); quoted_name::go(); big_int::go(); }\n",
   });
-  assert.deepEqual(calls(graph, "crates/app/src/main.rs#main"), ["crates/dotted/src/lib.rs#go", "crates/old/src/lib.rs#go", "crates/quoted/src/lib.rs#go"]);
+  assert.deepEqual(calls(graph, "crates/app/src/main.rs#main"), ["crates/big/src/lib.rs#go", "crates/dotted/src/lib.rs#go", "crates/old/src/lib.rs#go", "crates/quoted/src/lib.rs#go"]);
 });
 
 test("Rust: a dependency named by a dotted or quoted key is outside the repo", async (t) => {
