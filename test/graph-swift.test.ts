@@ -109,6 +109,20 @@ extension Point {
   assert.ok(call?.source.includes("scaled"), "call attributed to the extension method");
 });
 
+test("swift: a qualified extension contributes members to the final type name", () => {
+  const { nodes } = extract(`
+enum Drawing {
+  struct Point {}
+}
+
+extension Drawing.Point {
+  func reset() {}
+}
+`);
+  assert.deepEqual(byName(nodes, "Point").map((n) => n.kind).sort(), ["module", "struct"]);
+  assert.equal(byName(nodes, "reset")[0]?.owner, "Point");
+});
+
 test("swift: call edges — bare, member with receiver, self and super", () => {
   const { rawEdges } = extract(`
 class Animal {
@@ -200,6 +214,7 @@ test("swift: top-level let/var are variables; type properties are not nodes", ()
   const { nodes } = extract(`
 let topLevel = 42
 private var hidden = 1
+let (width, height) = (640, 480)
 
 class Animal {
   var legs = 4
@@ -209,6 +224,8 @@ class Animal {
   assert.equal(byName(nodes, "topLevel")[0]?.exported, true);
   assert.equal(byName(nodes, "hidden")[0]?.exported, false);
   assert.equal(byName(nodes, "legs").length, 0, "a stored property is a field, not a node");
+  assert.equal(byName(nodes, "width").length, 0, "a tuple pattern does not declare a single named binding");
+  assert.equal(byName(nodes, "height").length, 0);
 });
 
 /** Resolution-level pins (extract → resolve, through buildGraph): the three call
@@ -475,6 +492,34 @@ func use(store: Store) {
   const loadTargets = calls.filter((e) => byId.get(e.target)?.name === "load");
   assert.equal(loadTargets.length, 1, "distinct-arity overload resolves");
   assert.equal(byId.get(loadTargets[0]!.target)?.arity, 1, "…to the one-parameter overload");
+});
+
+test("swift: omitted optional arguments do not erase the only matching overload", async () => {
+  const graph = await buildSwift({
+    "Store.swift": `
+class Store {
+  func load() {}
+  func load(_ id: Int, from region: String = "") {}
+  func collect(_ ids: Int..., labels: String...) {}
+  func collect(_ ids: Double..., labels: String..., stamp: Int) {}
+}
+`,
+    "Main.swift": `
+func use(store: Store) {
+  store.load()
+  store.collect()
+}
+`,
+  });
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const targets = graph.edges
+    .filter((edge) => edge.relation === "calls" && byId.get(edge.source)?.name === "use")
+    .map((edge) => {
+      const target = byId.get(edge.target)!;
+      return `${target.name}/${target.arity}`;
+    })
+    .sort();
+  assert.deepEqual(targets, ["collect/1", "load/0"]);
 });
 
 test("swift: super.method() resolves to the parent class's method", async () => {
