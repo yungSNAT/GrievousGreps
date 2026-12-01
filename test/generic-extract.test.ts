@@ -721,6 +721,8 @@ test("a Gleam function that is piped into or passed as a value is not an orphan"
       join(dir, "src", "app", "thing.gleam"),
       `pub const limit = 3
 
+pub type RemoteStatus { Available }
+
 pub fn piped(n: Int) -> Int { n }
 
 pub fn handed(n: Int) -> Int { n }
@@ -731,7 +733,9 @@ pub fn name(n: Int) -> Int { n }
     writeFileSync(
       join(dir, "src", "app.gleam"),
       `import gleam/list
-import app/thing
+import app/thing.{piped as convert, type RemoteStatus as ImportedStatus}
+
+pub type StatusAlias = ImportedStatus
 
 pub fn local(n: Int) -> Int { n }
 
@@ -742,6 +746,11 @@ pub fn run(xs: List(Int), cb) {
   list.map(xs, cb)
   n + thing.limit
 }
+
+pub fn direct_alias(n) { convert(n) }
+pub fn piped_alias(n) { n |> convert }
+pub fn alias_value() { [convert] }
+pub fn shadow_alias(convert, n) { #(convert(n), [convert]) }
 
 pub fn show(thing) { thing.name }
 
@@ -772,6 +781,12 @@ pub fn unwrap(s: Shape) {
 
     // `cb` is a parameter: nothing to point at, piped or passed.
     assert.equal(run.find((e) => e.endsWith("#cb") || e.endsWith(" cb")), undefined);
+
+    assert.deepEqual(from("src/app.gleam#direct_alias"), ["calls src/app/thing.gleam#piped"]);
+    assert.deepEqual(from("src/app.gleam#piped_alias"), ["calls src/app/thing.gleam#piped"]);
+    assert.deepEqual(from("src/app.gleam#alias_value"), ["references src/app/thing.gleam#piped"]);
+    assert.deepEqual(from("src/app.gleam#shadow_alias"), []);
+    assert.deepEqual(from("src/app.gleam#StatusAlias"), ["references src/app/thing.gleam#RemoteStatus"]);
 
     // In `show` and `apply`, `thing` is a parameter that shadows the import. Read
     // as a value, `thing.name` is a record field — not app/thing's `name`. Applied,
