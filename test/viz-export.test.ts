@@ -13,10 +13,11 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { exportViz } from "../src/viz/export.js";
 
 const VIEWER_HTML = `<!doctype html>
@@ -39,8 +40,7 @@ function viewerDir(appJs = "console.log('app');"): string {
   return dir;
 }
 
-function contextDir(summary = "Alpha coordinates the show."): string {
-  const dir = mkdtempSync(join(tmpdir(), "graft-ctx-"));
+function contextDir(summary = "Alpha coordinates the show.", dir = mkdtempSync(join(tmpdir(), "graft-ctx-"))): string {
   writeFileSync(
     join(dir, "alpha.md"),
     `---
@@ -180,6 +180,28 @@ test("viz export: tabs can be trimmed, and the payload goes with them", () => {
   assert.equal(one.codeNodes, 0, "no code graph is read");
   assert.match(readFileSync(one.file, "utf8"), /codeGraph: null/);
   assert.ok(all.codeNodes > 0 && readFileSync(all.file, "utf8").length > readFileSync(one.file, "utf8").length);
+});
+
+test("viz --export from the source CLI uses the built viewer", (t) => {
+  const repo = out();
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const exported = join(repo, "exported");
+  const graph = join(repo, "graft");
+  mkdirSync(graph);
+  contextDir(undefined, graph);
+  execFileSync(process.execPath, [
+    "--import", "tsx", "src/cli.ts", "viz", repo, "--export", exported,
+    "--title", "Generated fixture", "--tabs", "context",
+  ], { cwd: fileURLToPath(new URL("../", import.meta.url)), encoding: "utf8", stdio: "pipe", timeout: 30000 });
+
+  const page = readFileSync(join(exported, "index.html"), "utf8");
+  assert.match(page, /^<style>\s*[^<\s]/m);
+  assert.match(page, /^<script type="module">\s*[^<\s]/m);
+  assert.doesNotMatch(page, /<script\b[^>]*\bsrc\s*=|<link\b(?=[^>]*\brel\s*=\s*["']stylesheet["'])[^>]*\bhref\s*=/i);
+  assert.match(page, /window\.__GRAFT_DATA__ = \{/);
+  assert.ok(page.includes('"subtitle":"Generated fixture"'));
+  assert.ok(page.includes('"tabs":["context"]'));
+  assert.ok(page.includes("Alpha coordinates the show."));
 });
 
 test("viz --tabs: a bad tab name fails loudly rather than exporting a page missing a tab", () => {

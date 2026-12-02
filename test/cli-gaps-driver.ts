@@ -95,6 +95,13 @@ const driver = `
     });
   }
 
+  if (process.env.GG_MISSING_VIEWER_INDEX) {
+    const fs = (await import("node:fs")).default;
+    const read = fs.readFileSync;
+    const index = ${JSON.stringify(fileURLToPath(new URL("../dist/viewer/index.html", import.meta.url)))};
+    mock.method(fs, "readFileSync", (file, ...args) =>
+      read(file === index ? process.env.GG_MISSING_VIEWER_INDEX : file, ...args));
+  }
   const spawn = childProcess.spawn;
   mock.method(childProcess, "spawn", (file, args, options) => {
     if ((Array.isArray(args) ? options : args)?.detached) {
