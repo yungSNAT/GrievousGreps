@@ -167,12 +167,13 @@ export function readSmall(path: string, max = MAX_SMALL_READ): string | null {
   }
 }
 
-function resolvePointerTarget(baseDir: string, target: string): string | null {
+function resolvePointerTarget(baseDir: string, target: string, allowMissing = false): string | null {
   if (!target || isNetworkPath(target)) return null;
   try {
     const raw = isAbsolute(target) ? (sep === "\\" && !/^(?:[A-Za-z]:|[\\/]{2}\?[\\/][A-Za-z]:)/.test(target) ? parse(resolve(baseDir)).root + target.slice(1) : target) : `${baseDir}${sep}${target}`;
-    const real = safeRealpath(raw);
-    return lstatSync(real).isDirectory() ? real : null;
+    const real = safeRealpath(raw, allowMissing);
+    const st = lstatSync(real, { throwIfNoEntry: false });
+    return st ? (st.isDirectory() ? real : null) : (allowMissing ? real : null);
   } catch {
     return null;
   }
@@ -185,13 +186,25 @@ export function hasGitEntry(dir: string): boolean {
   return Boolean(st && (st.isDirectory() || st.isFile()));
 }
 
+/** Whether `target` exists inside `base` through real directories and leaf without following symlinks or probing network paths. */
+export function existsInside(base: string, target: string): boolean {
+  if (!base) return false;
+  try {
+    const safeBase = safeRealpath(base, true);
+    const abs = resolveInside(safeBase, target);
+    return Boolean(lstatSync(abs, { throwIfNoEntry: false }));
+  } catch {
+    return false;
+  }
+}
+
 /** Parse a `.git` file's `gitdir:` target in linear time, refusing symlinks and network targets. */
-export function readGitDirPointer(dotGitPath: string, baseDir: string): string | null {
+export function readGitDirPointer(dotGitPath: string, baseDir: string, allowMissing = false): string | null {
   const raw = readSmall(dotGitPath, 4096);
   if (raw === null) return null;
   const line = raw.split(/\r?\n/).find((l) => l.startsWith("gitdir:"));
   const target = line?.slice("gitdir:".length).trim();
-  return target ? resolvePointerTarget(baseDir, target) : null;
+  return target ? resolvePointerTarget(baseDir, target, allowMissing) : null;
 }
 
 /** Resolve `<gitDir>/commondir`, falling back to `gitDir` when absent and returning null on symlinks or network targets. */

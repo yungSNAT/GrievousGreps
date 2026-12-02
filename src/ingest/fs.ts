@@ -4,7 +4,7 @@
 import { findProgram, spawnSync } from "../util/program.js";
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { hasGitEntry, readGitDirPointer, safeRealpath } from "../util/safe-fs.js";
+import { readCommonGitDir, readGitDirPointer, safeRealpath } from "../util/safe-fs.js";
 
 /** Directories that are dependency/build output, never source. */
 export const SKIP_DIRS = new Set([
@@ -164,10 +164,15 @@ export function walkDir(
 }
 
 function hasSafeChildGit(abs: string): boolean {
-  const st = lstatSync(abs, { throwIfNoEntry: false });
-  if (!st || st.isSymbolicLink() || !st.isDirectory() || !hasGitEntry(abs)) return false;
+  const dir = lstatSync(abs, { throwIfNoEntry: false });
+  if (!dir || !dir.isDirectory()) return false;
   const dot = join(abs, ".git");
-  return !lstatSync(dot, { throwIfNoEntry: false })?.isFile() || readGitDirPointer(dot, abs) !== null;
+  const st = lstatSync(dot, { throwIfNoEntry: false });
+  if (st?.isDirectory()) return true;
+  if (!st?.isFile()) return false;
+  const gitDir = readGitDirPointer(dot, abs, true);
+  if (!gitDir) return false;
+  return !lstatSync(gitDir, { throwIfNoEntry: false }) || readCommonGitDir(gitDir) !== null;
 }
 
 /** Git's canonical working-tree file set, relative to `dir`. Tracked files are
