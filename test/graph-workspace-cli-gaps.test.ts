@@ -226,7 +226,7 @@ describe("workspace CLI gaps", { concurrency: false }, () => {
       mkdirSync(join(repo, project));
       writeFileSync(join(repo, project, "package.json"), "{}\n");
       // Each project needs five symbols for the graph to retain its own scope.
-      const helpers = Array.from({ length: 5 }, (_, i) => `export const helper${i} = ${i};`);
+      const helpers = Array.from({ length: 5 }, (_, i) => `export function helper${i}() { return ${i}; }`);
       writeFileSync(join(repo, project, "helpers.ts"), helpers.join("\n") + "\n");
     }
     const longSource = [
@@ -258,8 +258,9 @@ describe("workspace CLI gaps", { concurrency: false }, () => {
       assert.doesNotMatch(hit.code, /closing marker/);
       assert.ok(hit.code.includes(`+${longSource.length - 80} more lines; open frontend/ledger.ts:L1-L${longSource.length}`));
       assert.equal(result.budget?.max_tokens, budgeted ? 10000 : undefined);
+      const scopes = new Set(result.hits.map((item) => item.scope));
       for (const scope of ["repoA/frontend", "repoA/backend", "repoB"]) {
-        assert.ok(result.hits.some((item) => item.scope === scope), `expected a hit in ${scope}`);
+        assert.ok(scopes.has(scope), `expected ${scope} amongst ${[...scopes].join(", ")}`);
       }
       const pointers = result.hits.map((item) => item.pointer);
       if (ranked) assert.deepEqual(pointers, ranked);
