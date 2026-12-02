@@ -45,10 +45,12 @@ main() {
 	APP_RENAMED=""
 	APP_INSTALLED=""
 	RENAMING=""
+	RENAME_ATTEMPTED=""
 	KEEP_OLD=""
 	KEEP_OLD_APP=""
 	COMMITTED=""
 	BIN_LIST=""
+	BIN_TARGET_ERR=""
 	BINS_REPLACED=""
 	STAGE_BIN_DIR=""
 	LOCK_BIN=""
@@ -152,6 +154,7 @@ EOF
 	NL=$(printf '\n_')
 	NL="${NL%_}"
 	CR=$(printf '\r')
+	TAB=$(printf '\t')
 
 	reject_control_path() {
 		path_label="$1"
@@ -259,30 +262,177 @@ EOF
 		fi
 	}
 
-	check_non_overlapping_dirs() {
-		cmp_install="$INSTALL_DIR"
-		cmp_app="$APP_DIR"
-		case "$(uname -s 2>/dev/null || true)" in
-		Darwin)
-			ascii_tolower "$INSTALL_DIR"
-			cmp_install="$LOWER_VAL"
-			ascii_tolower "$APP_DIR"
-			cmp_app="$LOWER_VAL"
-			;;
-		esac
-		if [ "$cmp_install" = "$cmp_app" ]; then
+	deepest_existing_dir() {
+		probe="$1"
+		while [ -n "$probe" ] && [ "$probe" != "/" ] && [ ! -d "$probe" ]; do
+			parent="${probe%/*}"
+			[ -n "$parent" ] || parent="/"
+			probe="$parent"
+		done
+		[ -d "$probe" ] || probe="/"
+		printf '%sx' "$probe"
+	}
+
+	path_suffix_from() {
+		full_p="$1"
+		base_p="$2"
+		if [ "$base_p" = "/" ]; then
+			printf '%sx' "$full_p"
+		else
+			printf '%sx' "${full_p#"$base_p"}"
+		fi
+	}
+
+	darwin_volume_is_case_sensitive() {
+		vol_anc="$1"
+		du_cmd=""
+		if command -v diskutil >/dev/null 2>&1; then
+			du_cmd="diskutil"
+		elif [ -x /usr/sbin/diskutil ]; then
+			du_cmd="/usr/sbin/diskutil"
+		else
+			return 1
+		fi
+		du_info=$("$du_cmd" info "$vol_anc" 2>/dev/null || true)
+		[ -n "$du_info" ] || return 1
+		printf '%s\n' "$du_info" | {
+			while IFS= read -r du_line; do
+				while :; do
+					case "$du_line" in
+					" "*) du_line="${du_line# }" ;;
+					"$TAB"*) du_line="${du_line#"$TAB"}" ;;
+					*) break ;;
+					esac
+				done
+				case "$du_line" in
+				"File System Personality:"* | "Name (User Visible):"*)
+					ascii_tolower "$du_line"
+					case "$LOWER_VAL" in
+					*case-sensitive*) return 0 ;;
+					esac
+					;;
+				esac
+			done
+			return 1
+		}
+	}
+
+	darwin_fold_path() {
+		fold_in="$1"
+		perl_cmd=""
+		if command -v perl >/dev/null 2>&1; then
+			perl_cmd="perl"
+		elif [ -x /usr/bin/perl ]; then
+			perl_cmd="/usr/bin/perl"
+		fi
+		if [ -n "$perl_cmd" ]; then
+			# shellcheck disable=SC2016
+			if folded=$("$perl_cmd" -e '
+				use strict;
+				use Encode qw(decode encode FB_CROAK);
+				use Unicode::Normalize qw(NFD);
+				my $s = $ARGV[0];
+				my $out = eval {
+					my $u = decode("UTF-8", $s, FB_CROAK);
+					encode("UTF-8", NFD(CORE::fc(NFD($u))), FB_CROAK);
+				};
+				if ($@) {
+					($out = $s) =~ tr/A-Z/a-z/;
+				}
+				print $out, "x";
+			' -- "$fold_in" 2>/dev/null); then
+				FOLDED_VAL="${folded%x}"
+				return 0
+			fi
+		fi
+		ascii_tolower "$fold_in"
+		FOLDED_VAL="$LOWER_VAL"
+	}
+
+	paths_overlap() {
+		p_install="$1"
+		p_app="$2"
+		if [ "$p_install" = "$p_app" ]; then
 			fail "GG_INSTALL_DIR and GG_APP_DIR cannot be the same directory ($INSTALL_DIR)."
 		fi
-		case "$cmp_app/" in
-		"$cmp_install/"*)
+		case "$p_app/" in
+		"$p_install/"*)
 			fail "GG_APP_DIR ($APP_DIR) cannot be inside GG_INSTALL_DIR ($INSTALL_DIR)."
 			;;
 		esac
-		case "$cmp_install/" in
-		"$cmp_app/"*)
+		case "$p_install/" in
+		"$p_app/"*)
 			fail "GG_INSTALL_DIR ($INSTALL_DIR) cannot be inside GG_APP_DIR ($APP_DIR)."
 			;;
 		esac
+	}
+
+	check_non_overlapping_dirs() {
+		paths_overlap "$INSTALL_DIR" "$APP_DIR"
+		case "$(uname -s 2>/dev/null || true)" in
+		Darwin) ;;
+		*) return 0 ;;
+		esac
+
+		anc_install=$(deepest_existing_dir "$INSTALL_DIR")
+		anc_install="${anc_install%x}"
+		anc_app=$(deepest_existing_dir "$APP_DIR")
+		anc_app="${anc_app%x}"
+
+		if [ -d "$INSTALL_DIR" ]; then
+			probe="$anc_app"
+			while :; do
+				if [ "$probe" -ef "$INSTALL_DIR" ]; then
+					if [ "$probe" = "$APP_DIR" ]; then
+						fail "GG_INSTALL_DIR and GG_APP_DIR cannot be the same directory ($INSTALL_DIR)."
+					fi
+					fail "GG_APP_DIR ($APP_DIR) cannot be inside GG_INSTALL_DIR ($INSTALL_DIR)."
+				fi
+				[ "$probe" != "/" ] || break
+				parent="${probe%/*}"
+				[ -n "$parent" ] || parent="/"
+				probe="$parent"
+			done
+		fi
+		if [ -d "$APP_DIR" ]; then
+			probe="$anc_install"
+			while :; do
+				if [ "$probe" -ef "$APP_DIR" ]; then
+					fail "GG_INSTALL_DIR ($INSTALL_DIR) cannot be inside GG_APP_DIR ($APP_DIR)."
+				fi
+				[ "$probe" != "/" ] || break
+				parent="${probe%/*}"
+				[ -n "$parent" ] || parent="/"
+				probe="$parent"
+			done
+		fi
+
+		if [ "$anc_install" -ef "$anc_app" ]; then
+			suf_install=$(path_suffix_from "$INSTALL_DIR" "$anc_install")
+			suf_install="${suf_install%x}"
+			suf_app=$(path_suffix_from "$APP_DIR" "$anc_app")
+			suf_app="${suf_app%x}"
+			if darwin_volume_is_case_sensitive "$anc_install"; then
+				paths_overlap "$suf_install" "$suf_app"
+			else
+				darwin_fold_path "$suf_install"
+				cmp_install="$FOLDED_VAL"
+				darwin_fold_path "$suf_app"
+				cmp_app="$FOLDED_VAL"
+				paths_overlap "$cmp_install" "$cmp_app"
+			fi
+			return 0
+		fi
+
+		if darwin_volume_is_case_sensitive "$anc_install" && darwin_volume_is_case_sensitive "$anc_app"; then
+			return 0
+		fi
+
+		darwin_fold_path "$INSTALL_DIR"
+		cmp_install="$FOLDED_VAL"
+		darwin_fold_path "$APP_DIR"
+		cmp_app="$FOLDED_VAL"
+		paths_overlap "$cmp_install" "$cmp_app"
 	}
 
 	reject_control_path "GG_INSTALL_DIR" "$INSTALL_DIR"
@@ -483,7 +633,7 @@ EOF
 	}
 
 	reconcile_rollback_state() {
-		[ -z "${COMMITTED:-}" ] && [ -z "${KEEP_OLD_APP:-}" ] || return 0
+		[ -z "${COMMITTED:-}" ] && [ -z "${KEEP_OLD_APP:-}" ] && [ -n "${RENAME_ATTEMPTED:-}" ] || return 0
 		if [ -n "${OLD_APP:-}" ] && [ -d "$OLD_APP" ]; then
 			if [ ! -e "$APP_DIR" ] && [ ! -L "$APP_DIR" ]; then
 				APP_RENAMED=1
@@ -518,29 +668,45 @@ EOF
 		restore_app || true
 		APP_INSTALLED=""
 		APP_RENAMED=""
+		RENAME_ATTEMPTED=""
 		SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
 		if [ "${IN_CLEANUP:-0}" -eq 0 ]; then
 			flush_pending_signal
 		fi
 	}
 
+	release_one_lock() {
+		lock_dir="$1"
+		[ -n "$lock_dir" ] || return 0
+		if [ -L "$lock_dir" ] || [ ! -d "$lock_dir" ]; then
+			return 0
+		fi
+		lock_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
+		if [ "$lock_pid" != "$$" ]; then
+			return 0
+		fi
+		if run_shielded rm -rf -- "$lock_dir"; then
+			return 0
+		fi
+		if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ]; then
+			return 0
+		fi
+		lock_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
+		if [ "$lock_pid" != "$$" ]; then
+			return 0
+		fi
+		return 1
+	}
+
 	release_locks() {
 		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
 		if [ -n "${LOCK_APP:-}" ]; then
-			if [ -d "$LOCK_APP" ]; then
-				if run_shielded rm -rf -- "$LOCK_APP"; then
-					LOCK_APP=""
-				fi
-			else
+			if release_one_lock "$LOCK_APP"; then
 				LOCK_APP=""
 			fi
 		fi
 		if [ -n "${LOCK_BIN:-}" ]; then
-			if [ -d "$LOCK_BIN" ]; then
-				if run_shielded rm -rf -- "$LOCK_BIN"; then
-					LOCK_BIN=""
-				fi
-			else
+			if release_one_lock "$LOCK_BIN"; then
 				LOCK_BIN=""
 			fi
 		fi
@@ -569,6 +735,7 @@ EOF
 	commit_install() {
 		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
 		RENAMING=""
+		RENAME_ATTEMPTED=""
 		APP_RENAMED=""
 		APP_INSTALLED=""
 		BINS_REPLACED=""
@@ -641,7 +808,16 @@ EOF
 				bin) LOCK_BIN="$lock_dir" ;;
 				app) LOCK_APP="$lock_dir" ;;
 				esac
-				printf '%s\n' "$$" >"$lock_dir/pid" 2>/dev/null || true
+				if ! printf '%s\n' "$$" >"$lock_dir/pid" 2>/dev/null; then
+					rmdir -- "$lock_dir" 2>/dev/null || true
+					case "$slot" in
+					bin) LOCK_BIN="" ;;
+					app) LOCK_APP="" ;;
+					esac
+					SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+					flush_pending_signal
+					fail "could not record lock ownership in $lock_dir; nothing was installed."
+				fi
 				SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
 				flush_pending_signal
 				break
@@ -707,7 +883,25 @@ EOF
 		} >"$dest"
 	}
 
+	check_bin_targets() {
+		for bin in $BIN_LIST; do
+			dest="$INSTALL_DIR/$bin"
+			if [ -d "$dest" ]; then
+				BIN_TARGET_ERR="refusing to overwrite directory destination $dest; nothing was installed."
+				return 1
+			elif [ -p "$dest" ]; then
+				BIN_TARGET_ERR="refusing to overwrite FIFO destination $dest; nothing was installed."
+				return 1
+			elif [ -e "$dest" ] && [ ! -f "$dest" ]; then
+				BIN_TARGET_ERR="refusing to overwrite non-regular destination $dest; nothing was installed."
+				return 1
+			fi
+		done
+	}
+
 	stage_bins() {
+		BIN_TARGET_ERR=""
+		check_bin_targets || fail "$BIN_TARGET_ERR"
 		for bin in $BIN_LIST; do
 			rm -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/.$bin.old"
 			cp -- "$STAGE_BIN_DIR/$bin" "$INSTALL_DIR/.$bin.new" || fail "could not write to $INSTALL_DIR; nothing was installed."
@@ -716,9 +910,13 @@ EOF
 	}
 
 	swap_bins() {
+		BIN_TARGET_ERR=""
+		if ! check_bin_targets; then
+			rollback_install
+			fail "$BIN_TARGET_ERR"
+		fi
 		for bin in $BIN_LIST; do
 			if [ -e "$INSTALL_DIR/$bin" ] || [ -L "$INSTALL_DIR/$bin" ]; then
-				rm -f -- "$INSTALL_DIR/.$bin.old"
 				if ! run_shielded cp -P -p -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old"; then
 					rollback_install
 					fail "could not keep backup of $INSTALL_DIR/$bin; nothing was installed."
@@ -782,6 +980,7 @@ EOF
 		RENAMING=1
 		if [ -d "$APP_DIR" ]; then
 			SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
+			RENAME_ATTEMPTED=1
 			APP_RENAMED=1
 			if ! run_shielded mv -f -- "$APP_DIR" "$OLD_APP"; then
 				if [ ! -e "$APP_DIR" ] && [ ! -L "$APP_DIR" ] && [ -d "$OLD_APP" ]; then
@@ -791,6 +990,7 @@ EOF
 					fail "could not replace existing bundle at $APP_DIR; previous install restored."
 				fi
 				APP_RENAMED=""
+				RENAME_ATTEMPTED=""
 				RENAMING=""
 				SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
 				flush_pending_signal
@@ -798,8 +998,11 @@ EOF
 			fi
 			SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
 			flush_pending_signal
+		else
+			OLD_APP=""
 		fi
 		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
+		RENAME_ATTEMPTED=1
 		APP_INSTALLED=1
 		if ! run_shielded mv -f -- "$STAGING_APP" "$APP_DIR"; then
 			if [ ! -e "$APP_DIR" ] && [ ! -L "$APP_DIR" ]; then
