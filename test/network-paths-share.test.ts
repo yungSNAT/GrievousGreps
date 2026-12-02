@@ -21,8 +21,10 @@ import {
   sameShareParts,
 } from "../src/util/paths.js";
 import {
+  ensureDirInside,
   linkLeavingRoot,
   readFileInside,
+  removeFileInside,
   resolveInside,
   safeRealpath,
   safeRealpathAllowSameShare,
@@ -361,6 +363,20 @@ test("resolveParentTarget enforces identical validated parent across POSIX case 
   const root = tmpRepo("net-parent-base");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   assert.throws(() => readFileInside(root, "."), /outside/);
+
+  // Existing regular file in parent position must fail with refusing a non-directory, not ENOTDIR/EEXIST.
+  writeFileSync(join(root, "plain.txt"), "x\n");
+  mkdirSync(join(root, "nested"), { recursive: true });
+  writeFileSync(join(root, "nested", "inner.txt"), "y\n");
+  assert.throws(() => writeFileInside(root, "plain.txt/leaf.txt", "bad"), /refusing a non-directory/);
+  assert.throws(() => readFileInside(root, "plain.txt/leaf.txt"), /refusing a non-directory/);
+  assert.throws(() => removeFileInside(root, "plain.txt/leaf.txt"), /refusing a non-directory/);
+  assert.throws(() => writeFileInside(root, "nested/inner.txt/leaf.txt", "bad"), /refusing a non-directory/);
+  assert.throws(() => readFileInside(root, "nested/inner.txt/leaf.txt"), /refusing a non-directory/);
+  assert.throws(() => ensureDirInside(root, "plain.txt"), /refusing a non-directory/);
+  if (plantSymlink(t, join(root, "plain.txt"), join(root, "link-file.txt"), "file")) {
+    assert.throws(() => writeFileInside(root, "link-file.txt/leaf.txt", "bad"), /symlink/);
+  }
 
   if (sep === "/") {
     const posixTmp = mkdtempSync("/tmp/gg-b1c-");

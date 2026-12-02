@@ -335,7 +335,7 @@ function resolveParentTarget(base: string, target: string): { abs: string; paren
   const root = resolvePreservingRoot(base);
   const parentParts = parts.slice(0, -1);
   const parentTarget = parentParts.length === 0 ? root : joinPreservingRoot(root, ...parentParts);
-  const parent = resolveInside(base, parentTarget);
+  const parent = resolveInside(base, parentTarget, true);
   return { parent, abs: joinPreservingRoot(parent, parts[parts.length - 1]) };
 }
 
@@ -343,15 +343,16 @@ function resolveParentTarget(base: string, target: string): { abs: string; paren
  * Resolve `target` (absolute, or relative to `base`) and prove it stays inside
  * `base` through real directories: no `..` or absolute escape, and no existing
  * component below `base` — the leaf included — is a symlink (or, above the leaf,
- * anything but a directory). Components that do not exist yet are fine: there is
- * nothing to follow. Throws on a violation; returns the absolute path.
+ * or at the leaf when `requireLeafDir` is true, anything but a directory).
+ * Components that do not exist yet are fine: there is nothing to follow. Throws
+ * on a violation; returns the absolute path.
  *
  * shortcut: these checks run before the mkdir, open or rename they guard, so they stop a
  * link planted in a repository but not a swap made between the check and the write. The
  * ceiling is a process already running on the machine, which needs no such route. The
  * upgrade, if that ever changes, is fd-relative I/O (open each directory, then its child).
  */
-export function resolveInside(base: string, target: string): string {
+export function resolveInside(base: string, target: string, requireLeafDir = false): string {
   const root = resolvePreservingRoot(base);
   const parts = containedRelativeParts(base, target);
   if (!parts) {
@@ -370,7 +371,9 @@ export function resolveInside(base: string, target: string): string {
       throw e;
     }
     if (st.isSymbolicLink()) throw new Error(`refusing to follow a symlink: ${cur}`);
-    if (i < parts.length - 1 && !st.isDirectory()) throw new Error(`refusing a non-directory: ${cur}`);
+    if ((i < parts.length - 1 || requireLeafDir) && !st.isDirectory()) {
+      throw new Error(`refusing a non-directory: ${cur}`);
+    }
   }
   return abs;
 }
@@ -427,7 +430,7 @@ function isSameOrUnder(real: string, id: BigIntStats): boolean {
  * Every existing component was just proved a real directory, so the recursive
  * mkdir only ever creates real directories inside `base`. */
 export function ensureDirInside(base: string, dir: string): string {
-  const abs = resolveInside(base, dir);
+  const abs = resolveInside(base, dir, true);
   mkdirSync(abs, { recursive: true });
   return abs;
 }

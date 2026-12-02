@@ -256,4 +256,131 @@ test("walkDir falls back when git is absent from PATH and alternates stay worktr
   mkdirSync(join(repo, ".git", "objects", "shared"), { recursive: true });
   writeFileSync(join(wtGitDir, "objects", "info", "alternates"), "../../../objects/shared\n");
   assert.equal(hasSafeGitMetadata(wt), true);
+
+  // If main .git/config pins core.worktree = .., it points to main repo, not linked worktree `wt`.
+  const origCfg = readFileSync(join(repo, ".git", "config"), "utf8");
+  writeFileSync(join(repo, ".git", "config"), `${origCfg}\n[core]\n\tworktree = ..\n`);
+  assert.equal(hasSafeGitMetadata(repo), true);
+  assert.equal(hasSafeGitMetadata(wt), false);
+  writeFileSync(join(repo, ".git", "config"), origCfg);
+});
+
+test("hasSafeGitMetadata rejects unsafe core.worktree targets and malformed entries without probing", (t) => {
+  const root = tmpRepo("net-gitmeta-worktree");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const outside = join(root, "outside");
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(outside, "leak_only.ts"), "export const leak = 1;\n");
+
+  const repo = initCleanRepo(root, "repo");
+  const subDir = join(repo, "sub");
+  mkdirSync(subDir, { recursive: true });
+  writeFileSync(join(subDir, "inside.ts"), "export const inside = 1;\n");
+  writeFileSync(join(repo, ".gitignore"), "ignored.ts\n");
+  writeFileSync(join(repo, "ignored.ts"), "export const ign = 1;\n");
+
+  const cfgPath = join(repo, ".git", "config");
+  const origCfg = readFileSync(cfgPath, "utf8");
+
+  // Legitimate self-pointing worktree forms (quoted, inline comments, duplicate safe keys).
+  for (const okWorktree of [
+    "[core]\n\tworktree = ..",
+    "[core]\n\tworktree = \"..\" # trailing comment",
+    "[core]\n\tworktree = .. ; semicolon comment\n\tworktree = \"..\"",
+  ]) {
+    writeFileSync(cfgPath, `${origCfg}\n${okWorktree}\n`);
+    assert.equal(hasSafeGitMetadata(repo), true, okWorktree);
+    assert.equal(hasSafeGitMetadata(subDir), true, okWorktree);
+  }
+
+  // UNC probe & external directory redirection must fail closed before git runs.
+  for (const bad of [
+    "[core]\n\tworktree = //0.0.0.0/share/evil",
+    "[core]\n\tworktree = \"//0.0.0.0/share/evil\"",
+    `[core]\n\tworktree = ${outside.replaceAll("\\", "/")}`,
+    "[core]\n\tworktree = ../outside",
+    "[core]\n\tworktree = ..\\..\\outside",
+    "[core]\n\tworktree = ../repo/sub",
+    "[core]\n\tworktree = ..\n\tworktree = ../outside",
+    "[core]\n\tworktree",
+    "[core]\n\tworktree = \"\"",
+    "[core]\n\tworktree =   # empty",
+    "[core]\n\tworktree = \"..",
+    "[core]\n\tworktree = \"..\" \"extra\"",
+    "[core]\n\tworktree = \\\n..",
+    "[core]\n\tworktree = ..\\0",
+    "[core]\n\tworktree = ..\\\"",
+    "[core]\n\t\"bad\" = 1",
+  ]) {
+    writeFileSync(cfgPath, `${origCfg}\n${bad}\n`);
+    withFsProbes((_probed, allProbed) => {
+      assert.equal(hasSafeGitMetadata(repo), false, bad);
+      assert.equal(allProbed.some((p) => p.includes("0.0.0.0")), false);
+      for (const opts of [{}, { followSubmodules: true }]) {
+        const files = walkDir(repo, undefined, opts);
+        assert.equal(files.some((f) => f.endsWith("leak_only.ts")), false, bad);
+        assert.equal(files.some((f) => f.endsWith("ok.ts")), true, bad);
+      }
+    });
+  }
+
+  // Fail closed if resolving worktreeRoot itself fails while checking core.worktree.
+  writeFileSync(cfgPath, `${origCfg}\n[core]\n\tworktree = ..\n`);
+  const origLstat = fs.lstatSync;
+  const normRepo = repo.replaceAll("\\", "/").toLowerCase();
+  mock.method(fs, "lstatSync", ((p: fs.PathLike, opts?: fs.StatOptions) => {
+    if (String(p).replaceAll("\\", "/").toLowerCase() === normRepo) {
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    }
+    return origLstat(p, opts);
+  }) as typeof fs.lstatSync);
+  syncBuiltinESMExports();
+  try {
+    assert.equal(hasSafeGitMetadata(repo), false);
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  writeFileSync(cfgPath, origCfg);
+});
+
+test("walkDir with --follow-submodules and subdir walks support real module worktree configs", (t) => {
+  const root = tmpRepo("net-gitmeta-submodule");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const child = join(root, "child");
+  mkdirSync(child, { recursive: true });
+  writeFileSync(join(child, "sub.ts"), "export const sub = 1;\n");
+  writeFileSync(join(child, ".gitignore"), "sub_ignored.ts\n");
+  writeFileSync(join(child, "sub_ignored.ts"), "export const si = 1;\n");
+  gitOk(child, ["init", "-q"]);
+  gitOk(child, ["add", "sub.ts", ".gitignore"]);
+  gitOk(child, ["-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "sub"]);
+
+  const parent = join(root, "parent");
+  mkdirSync(join(parent, "sub"), { recursive: true });
+  writeFileSync(join(parent, "root.ts"), "export const r = 1;\n");
+  writeFileSync(join(parent, "sub", "nested.ts"), "export const n = 1;\n");
+  writeFileSync(join(parent, ".gitignore"), "parent_ignored.ts\n");
+  writeFileSync(join(parent, "parent_ignored.ts"), "export const pi = 1;\n");
+  writeFileSync(join(parent, "sub", "parent_ignored.ts"), "export const spi = 1;\n");
+  gitOk(parent, ["init", "-q"]);
+  gitOk(parent, ["add", "root.ts", "sub/nested.ts", ".gitignore"]);
+  gitOk(parent, ["-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "parent"]);
+  gitOk(parent, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", child.replaceAll("\\", "/"), "my mods/sub 1"]);
+  gitOk(parent, ["-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "add sub"]);
+
+  // Add ignored file inside checked-out submodule to prove git ls-files honors its ignore rules too.
+  writeFileSync(join(parent, "my mods", "sub 1", "sub_ignored.ts"), "export const si = 2;\n");
+
+  const withSubs = walkDir(parent, undefined, { followSubmodules: true });
+  assert.equal(withSubs.some((f) => f.endsWith("root.ts")), true);
+  assert.equal(withSubs.some((f) => f.endsWith("sub.ts")), true);
+  assert.equal(withSubs.some((f) => f.endsWith("parent_ignored.ts")), false);
+  assert.equal(withSubs.some((f) => f.endsWith("sub_ignored.ts")), false);
+
+  // Walking a subdirectory still resolves parent GIT_DIR and GIT_WORK_TREE accurately.
+  const subOnly = walkDir(join(parent, "sub"));
+  assert.equal(subOnly.some((f) => f.endsWith("nested.ts")), true);
+  assert.equal(subOnly.some((f) => f.endsWith("root.ts")), false);
+  assert.equal(subOnly.some((f) => f.endsWith("parent_ignored.ts")), false);
 });

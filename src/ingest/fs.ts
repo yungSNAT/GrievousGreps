@@ -191,6 +191,19 @@ const UNSAFE_GIT_CONFIG_KEYS = new Set([
   "objectdirectory",
 ]);
 
+const GIT_VALUE_ESCAPES: Record<string, string> = {
+  "\\": "\\",
+  "\"": "\"",
+  n: "\n",
+  t: "\t",
+  b: "\b",
+};
+
+interface GitMetaContext {
+  gitDir: string;
+  worktreeRoot: string;
+}
+
 function skipConfigSection(line: string, start: number): { unsafe: boolean; next: number } {
   if (/^include(?:if)?(?=[\s"\]])/i.test(line.slice(start + 1))) return { unsafe: true, next: line.length };
   let inQuote = false;
@@ -209,11 +222,49 @@ function skipConfigSection(line: string, start: number): { unsafe: boolean; next
   return { unsafe: true, next: line.length };
 }
 
-function hasUnsafeGitConfig(raw: string): boolean {
+function parseGitConfigValue(rest: string): string | null {
+  const match = /^[ \t]*=[ \t]*(.*)$/.exec(rest);
+  if (!match) return null;
+  const src = match[1];
+  let out = "";
+  let lastNonSpace = 0;
+  let inQuote = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (!inQuote && (ch === "#" || ch === ";")) break;
+    if (!inQuote && (ch === " " || ch === "\t")) { out += ch; continue; }
+    if (ch === "\"") {
+      inQuote = !inQuote;
+    } else if (ch === "\\") {
+      const mapped = GIT_VALUE_ESCAPES[src.charAt(++i)];
+      if (mapped === undefined) return null;
+      out += mapped;
+    } else {
+      out += ch;
+    }
+    lastNonSpace = out.length;
+  }
+  return inQuote || lastNonSpace === 0 ? null : out.slice(0, lastNonSpace);
+}
+
+function isSafeWorktreeValue(dir: string, rest: string, worktreeRoot: string): boolean {
+  const expected = resolvePointerTarget(worktreeRoot, ".", false);
+  const val = parseGitConfigValue(rest);
+  if (!expected || !val) return false;
+  const resolved = resolvePointerTarget(dir, val, false);
+  return Boolean(resolved && relative(expected, resolved) === "");
+}
+
+function isUnsafeConfigKey(key: string, rest: string, dir: string, worktreeRoot: string): boolean {
+  if (!key || UNSAFE_GIT_CONFIG_KEYS.has(key) || key.startsWith("alternate")) return true;
+  return key === "worktree" && !isSafeWorktreeValue(dir, rest, worktreeRoot);
+}
+
+function hasUnsafeGitConfig(raw: string, dir: string, worktreeRoot: string): boolean {
   for (const line of raw.split(/\r?\n/)) {
     let i = 0;
     while (i < line.length) {
-      while (i < line.length && (line[i] === " " || line[i] === "\t")) i++;
+      while (line[i] === " " || line[i] === "\t") i++;
       if (i >= line.length || line[i] === "#" || line[i] === ";") break;
       if (line[i] === "[") {
         const sec = skipConfigSection(line, i);
@@ -224,7 +275,7 @@ function hasUnsafeGitConfig(raw: string): boolean {
       const keyStart = i;
       while (i < line.length && /[A-Za-z0-9-]/.test(line[i])) i++;
       const key = line.slice(keyStart, i).toLowerCase();
-      if (UNSAFE_GIT_CONFIG_KEYS.has(key) || key.startsWith("alternate")) return true;
+      if (isUnsafeConfigKey(key, line.slice(i), dir, worktreeRoot)) return true;
       break;
     }
   }
@@ -243,7 +294,7 @@ function hasSafeAlternates(gitDir: string, safeGitDir: string, raw: string): boo
   return true;
 }
 
-function isSafeGitMetaDir(gitDir: string): boolean {
+function isSafeGitMetaDir(gitDir: string, worktreeRoot: string): boolean {
   const safeGitDir = readCommonGitDir(gitDir);
   if (!safeGitDir) return false;
   for (const dir of new Set([gitDir, safeGitDir])) {
@@ -255,7 +306,9 @@ function isSafeGitMetaDir(gitDir: string): boolean {
         if (!st.isFile()) return false;
         const raw = readSmall(entry);
         if (raw === null) return false;
-        const bad = rel === "objects/info/alternates" ? !hasSafeAlternates(dir, safeGitDir, raw) : hasUnsafeGitConfig(raw);
+        const bad = rel === "objects/info/alternates"
+          ? !hasSafeAlternates(dir, safeGitDir, raw)
+          : hasUnsafeGitConfig(raw, dir, worktreeRoot);
         if (bad) return false;
       }
     }
@@ -263,25 +316,29 @@ function isSafeGitMetaDir(gitDir: string): boolean {
   return true;
 }
 
-/** Verify the nearest ancestor `.git` governing `root` is not a symlink or unsafe pointer. */
-export function hasSafeGitMetadata(root: string): boolean {
-  if (!root || isNetworkPath(root)) return false;
+function resolveSafeGitContext(root: string): GitMetaContext | null {
+  if (!root || isNetworkPath(root)) return null;
   let cur = resolve(root);
-  if (isNetworkPath(cur)) return false;
+  if (isNetworkPath(cur)) return null;
   while (true) {
     const dot = join(cur, ".git");
     const st = statOptional(dot);
-    if (st === null) return false;
+    if (st === null) return null;
     if (st) {
-      if (st.isDirectory()) return isSafeGitMetaDir(dot);
-      if (!st.isFile()) return false;
+      if (st.isDirectory()) return isSafeGitMetaDir(dot, cur) ? { gitDir: dot, worktreeRoot: cur } : null;
+      if (!st.isFile()) return null;
       const gitDir = readGitDirPointer(dot, cur, false);
-      return Boolean(gitDir && isSafeGitMetaDir(gitDir));
+      return gitDir && isSafeGitMetaDir(gitDir, cur) ? { gitDir, worktreeRoot: cur } : null;
     }
     const parent = dirname(cur);
-    if (parent === cur) return false;
+    if (parent === cur) return null;
     cur = parent;
   }
+}
+
+/** Verify the nearest ancestor `.git` governing `root` is not a symlink or unsafe pointer. */
+export function hasSafeGitMetadata(root: string): boolean {
+  return resolveSafeGitContext(root) !== null;
 }
 
 /** Prove every directory segment above `rel`'s leaf under `root` is a non-symlink directory. */
@@ -309,11 +366,11 @@ function hasSafeChildGit(abs: string): boolean {
   if (!dir || !dir.isDirectory()) return false;
   const dot = join(abs, ".git");
   const st = safeLstat(dot);
-  if (st?.isDirectory()) return isSafeGitMetaDir(dot);
+  if (st?.isDirectory()) return isSafeGitMetaDir(dot, abs);
   if (!st?.isFile()) return false;
   const gitDir = readGitDirPointer(dot, abs, true);
   if (!gitDir) return false;
-  return !safeLstat(gitDir) || isSafeGitMetaDir(gitDir);
+  return !safeLstat(gitDir) || isSafeGitMetaDir(gitDir, abs);
 }
 
 const GIT_SAFE_FLAGS = [
@@ -353,6 +410,21 @@ export function safeGitEnv(baseEnv: NodeJS.ProcessEnv = process.env, isWin = pro
   return env;
 }
 
+function spawnGitLsFiles(root: string, git: string, gitCtx: GitMetaContext, extraFlags: string[]) {
+  return spawnSync(
+    git,
+    [...GIT_SAFE_FLAGS, "ls-files", ...extraFlags, "--cached", "--others", "--exclude-standard", "-z", "--"],
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...safeGitEnv(), GIT_DIR: gitCtx.gitDir, GIT_WORK_TREE: gitCtx.worktreeRoot },
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 64 * 1024 * 1024,
+      windowsHide: true,
+    },
+  );
+}
+
 /** Git's canonical working-tree file set, relative to `dir`. Tracked files are
  * deliberately included even when a later ignore rule matches them; `.gitignore`
  * only controls untracked files in Git, and graft follows the same contract. */
@@ -363,7 +435,8 @@ function gitVisibleFiles(
   traversal?: { topRoot: string; activeRoots: Set<string>; git: string | null },
 ): string[] | null {
   const root = resolve(dir);
-  if (!hasSafeGitMetadata(root)) return null;
+  const gitCtx = resolveSafeGitContext(root);
+  if (!gitCtx) return null;
   // Git is looked up once, with the top root as the working folder: a child alone would admit a
   // `git` on PATH elsewhere in the top tree.
   const state = traversal ?? { topRoot: root, activeRoots: new Set<string>(), git: findProgram("git", { cwd: root }) };
@@ -372,7 +445,7 @@ function gitVisibleFiles(
   // only when at least one boundary-crossing opt-in is on. With both off the
   // walk is byte-for-byte the historical one.
   if (opts.followSubmodules !== true && opts.followNestedRepos !== true) {
-    return gitVisibleFilesShallow(root, state.git, includes);
+    return gitVisibleFilesShallow(root, state.git, gitCtx, includes);
   }
 
   const rootKey = process.platform === "win32" ? root.toLowerCase() : root;
@@ -381,18 +454,7 @@ function gitVisibleFiles(
 
   // Following uses `-t --stage` so one process can distinguish gitlinks from
   // tracked and untracked files. `-z` keeps either form safe for unusual paths.
-  const result = spawnSync(
-    state.git,
-    [...GIT_SAFE_FLAGS, "ls-files", "-t", "--stage", "--cached", "--others", "--exclude-standard", "-z", "--"],
-    {
-      cwd: root,
-      encoding: "utf8",
-      env: safeGitEnv(),
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
-      windowsHide: true,
-    },
-  );
+  const result = spawnGitLsFiles(root, state.git, gitCtx, ["-t", "--stage"]);
   if (result.status !== 0 || result.error || typeof result.stdout !== "string") {
     state.activeRoots.delete(rootKey);
     return null;
@@ -488,19 +550,8 @@ function gitVisibleFiles(
 /** The historical, non-recursive Git path. Kept separate so the default does
  * exactly the same command, filtering, ordering, and duplicate handling as it
  * did before submodule support existed. */
-function gitVisibleFilesShallow(root: string, git: string, includes?: ReadonlySet<string>): string[] | null {
-  const result = spawnSync(
-    git,
-    [...GIT_SAFE_FLAGS, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--"],
-    {
-      cwd: root,
-      encoding: "utf8",
-      env: safeGitEnv(),
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
-      windowsHide: true,
-    },
-  );
+function gitVisibleFilesShallow(root: string, git: string, gitCtx: GitMetaContext, includes?: ReadonlySet<string>): string[] | null {
+  const result = spawnGitLsFiles(root, git, gitCtx, []);
   if (result.status !== 0 || result.error || typeof result.stdout !== "string") return null;
 
   const dirOk = new Map<string, boolean>();
