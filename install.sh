@@ -317,14 +317,16 @@ EOF
 	}
 
 	release_locks() {
-		if [ -n "${LOCK_APP:-}" ] && [ -d "$LOCK_APP" ]; then
-			rm -rf -- "$LOCK_APP" || true
-		fi
+		old_lock="${LOCK_APP:-}"
 		LOCK_APP=""
-		if [ -n "${LOCK_BIN:-}" ] && [ -d "$LOCK_BIN" ]; then
-			rm -rf -- "$LOCK_BIN" || true
+		if [ -n "$old_lock" ] && [ -d "$old_lock" ]; then
+			rm -rf -- "$old_lock" || true
 		fi
+		old_lock="${LOCK_BIN:-}"
 		LOCK_BIN=""
+		if [ -n "$old_lock" ] && [ -d "$old_lock" ]; then
+			rm -rf -- "$old_lock" || true
+		fi
 	}
 
 	clean_staging_and_backups() {
@@ -461,9 +463,12 @@ EOF
 	}
 
 	install_bins_atomically() {
-		STAGE_BIN_DIR="$1"
+		stage_bin_dir="$1"
+		staged_bins="$2"
 		mkdir -p -- "$INSTALL_DIR" || fail "could not create directory $INSTALL_DIR; nothing was installed."
 		acquire_lock bin "$INSTALL_DIR/.grievousgreps-install.lock"
+		STAGE_BIN_DIR="$stage_bin_dir"
+		BIN_LIST="$staged_bins"
 		for bin in $BIN_LIST; do
 			rm -f -- "$INSTALL_DIR/.$bin.new"
 			cp -- "$STAGE_BIN_DIR/$bin" "$INSTALL_DIR/.$bin.new" || fail "could not write to $INSTALL_DIR; nothing was installed."
@@ -785,13 +790,13 @@ EOF
 
 		[ -f "$payload/trail" ] && [ -f "$payload/graft" ] ||
 			fail "release archive is missing trail and graft executables; nothing was installed."
-		BIN_LIST="trail graft"
+		staged_bins="trail graft"
 		for extra in gg-docs gg-index gg-query; do
 			if [ -f "$payload/$extra" ]; then
-				BIN_LIST="$BIN_LIST $extra"
+				staged_bins="$staged_bins $extra"
 			fi
 		done
-		for bin in $BIN_LIST; do
+		for bin in $staged_bins; do
 			chmod 755 "$payload/$bin"
 		done
 		"$payload/trail" --version </dev/null >/dev/null 2>&1 ||
@@ -799,7 +804,7 @@ EOF
 		"$payload/graft" --version </dev/null >/dev/null 2>&1 ||
 			fail "downloaded graft binary cannot run on this system; nothing was installed."
 
-		install_bins_atomically "$payload"
+		install_bins_atomically "$payload" "$staged_bins"
 		verify_installed_commands || fail "installed commands in $INSTALL_DIR failed verification; previous install restored."
 		installed_bins="$BIN_LIST"
 		commit_install

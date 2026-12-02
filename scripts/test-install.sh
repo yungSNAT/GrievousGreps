@@ -28,6 +28,7 @@ REAL_HEAD=$(command -v head)
 REAL_MV=$(command -v mv)
 REAL_NODE=$(command -v node)
 REAL_RM=$(command -v rm)
+REAL_SLEEP=$(command -v sleep)
 REAL_UNAME=$(command -v uname)
 REAL_SH=$(command -v sh)
 
@@ -1161,6 +1162,200 @@ if [ "$HO_RC1" -eq 0 ] && [ "$HO_RC2" -eq 0 ] && [ "$HO_PRESERVED" -eq 1 ] &&
 	pass "post-commit EXIT trap skips cleanup and preserves waiting installer .new/.old files"
 else
 	fail "post-commit EXIT trap handoff raced (rc=$HO_RC1,$HO_RC2 preserved=$HO_PRESERVED): $(cat "$TMPDIR_TEST/ho1.err" "$TMPDIR_TEST/ho2.err")"
+fi
+
+PRELOCK_BIN="$TMPDIR_TEST/prelock-bin"
+mkdir -p "$PRELOCK_BIN"
+printf 'PL_OLD_TRAIL\n' >"$PRELOCK_BIN/trail"
+printf 'PL_OLD_GRAFT\n' >"$PRELOCK_BIN/graft"
+printf 'PL_OLD_IDX\n' >"$PRELOCK_BIN/gg-index"
+chmod 755 "$PRELOCK_BIN/trail" "$PRELOCK_BIN/graft" "$PRELOCK_BIN/gg-index"
+PRELOCK_READY="$TMPDIR_TEST/prelock.ready"
+PRELOCK_GO="$TMPDIR_TEST/prelock.go"
+PRELOCK_P1_SHIM="$SHIM_BASE/prelock-p1"
+PRELOCK_TO_SHIM="$SHIM_BASE/prelock-timeout"
+PRELOCK_SIG_SHIM="$SHIM_BASE/prelock-sig"
+PRELOCK_WAIT="$TMPDIR_TEST/prelock-sig.wait"
+make_curl_shim "$PRELOCK_P1_SHIM" "tag"
+make_curl_shim "$PRELOCK_TO_SHIM" "tag"
+make_curl_shim "$PRELOCK_SIG_SHIM" "tag"
+cat >"$PRELOCK_P1_SHIM/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.trail.new*)
+	if [ ! -f "$PRELOCK_READY" ]; then
+		: >"$PRELOCK_READY"
+		pi=0
+		while [ ! -f "$PRELOCK_GO" ] && [ "\$pi" -lt 150 ]; do
+			sleep 0.1
+			pi=\$((pi + 1))
+		done
+	fi
+	;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+cat >"$PRELOCK_TO_SHIM/sleep" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "0.1" ]; then
+	exit 1
+fi
+exit 0
+EOF
+cat >"$PRELOCK_SIG_SHIM/sleep" <<EOF
+#!/bin/sh
+: >"$PRELOCK_WAIT"
+exec "$REAL_SLEEP" 1
+EOF
+chmod 755 "$PRELOCK_P1_SHIM/mv" "$PRELOCK_TO_SHIM/sleep" "$PRELOCK_SIG_SHIM/sleep"
+
+PATH="$PRELOCK_P1_SHIM:$PATH" HOME="$TMPDIR_TEST/home-pl1" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" GG_INSTALL_DIR="$PRELOCK_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/pl1.err" &
+PL_P1=$!
+pi=0
+while [ ! -f "$PRELOCK_READY" ] && [ "$pi" -lt 100 ]; do
+	sleep 0.1
+	pi=$((pi + 1))
+done
+
+prelock_artifacts_ok() {
+	[ -d "$PRELOCK_BIN/.grievousgreps-install.lock" ] &&
+		[ -f "$PRELOCK_BIN/.trail.new" ] && [ -f "$PRELOCK_BIN/.trail.old" ] &&
+		[ -f "$PRELOCK_BIN/.graft.new" ] && [ -f "$PRELOCK_BIN/.graft.old" ] &&
+		[ -f "$PRELOCK_BIN/.gg-index.new" ] && [ -f "$PRELOCK_BIN/.gg-index.old" ]
+}
+
+PL_OK=1
+if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-pl-smoke" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bad-smoke" GG_INSTALL_DIR="$PRELOCK_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/pl-smoke.err"; then
+	PL_OK=0
+elif ! grep -q 'cannot run on this system' "$TMPDIR_TEST/pl-smoke.err" || ! prelock_artifacts_ok; then
+	PL_OK=0
+fi
+
+if PATH="$PRELOCK_TO_SHIM:$PATH" HOME="$TMPDIR_TEST/home-pl-to" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" GG_INSTALL_DIR="$PRELOCK_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/pl-to.err"; then
+	PL_OK=0
+elif ! grep -q 'timed out waiting for active install lock' "$TMPDIR_TEST/pl-to.err" || ! prelock_artifacts_ok; then
+	PL_OK=0
+fi
+
+PATH="$PRELOCK_SIG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-pl-sig" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" GG_INSTALL_DIR="$PRELOCK_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/pl-sig.err" &
+PL_SIG=$!
+si=0
+while [ ! -f "$PRELOCK_WAIT" ] && [ "$si" -lt 100 ]; do
+	sleep 0.1
+	si=$((si + 1))
+done
+if [ ! -f "$PRELOCK_WAIT" ]; then
+	PL_OK=0
+fi
+kill -TERM "$PL_SIG" 2>/dev/null || true
+PL_SIG_RC=0
+wait "$PL_SIG" || PL_SIG_RC=$?
+if [ "$PL_SIG_RC" -eq 0 ] || ! prelock_artifacts_ok; then
+	PL_OK=0
+fi
+
+: >"$PRELOCK_GO"
+PL_P1_RC=0
+wait "$PL_P1" || PL_P1_RC=$?
+if [ "$PL_OK" -eq 1 ] && [ "$PL_P1_RC" -eq 0 ] &&
+	[ "$("$PRELOCK_BIN/trail" --version)" = "trail 0.28.0+gg.release" ] &&
+	[ "$("$PRELOCK_BIN/graft" --version)" = "graft 0.28.0+gg.release" ] &&
+	[ "$("$PRELOCK_BIN/gg-index" --version)" = "gg-index 0.1.0" ] &&
+	[ ! -e "$PRELOCK_BIN/.grievousgreps-install.lock" ] &&
+	[ ! -e "$PRELOCK_BIN/.trail.new" ] && [ ! -e "$PRELOCK_BIN/.trail.old" ]; then
+	pass "pre-lock smoke failure, lock timeout and SIGTERM preserve active standalone .new/.old files"
+else
+	fail "pre-lock standalone cleanup raced (ok=$PL_OK p1=$PL_P1_RC sig=$PL_SIG_RC): $(cat "$TMPDIR_TEST/pl1.err" "$TMPDIR_TEST/pl-smoke.err" "$TMPDIR_TEST/pl-to.err" "$TMPDIR_TEST/pl-sig.err")"
+fi
+
+RELSIG_BIN="$TMPDIR_TEST/relsig-bin"
+mkdir -p "$RELSIG_BIN"
+printf 'RS_OLD\n' >"$RELSIG_BIN/trail"
+printf 'RS_OLD\n' >"$RELSIG_BIN/graft"
+chmod 755 "$RELSIG_BIN/trail" "$RELSIG_BIN/graft"
+RELSIG_P1_LOCKED="$TMPDIR_TEST/relsig-p1.locked"
+RELSIG_RELEASED="$TMPDIR_TEST/relsig.released"
+RELSIG_P2_LOCKED="$TMPDIR_TEST/relsig-p2.locked"
+RELSIG_CHECKED="$TMPDIR_TEST/relsig.checked"
+RELSIG_P1_SHIM="$SHIM_BASE/relsig-p1"
+RELSIG_P2_SHIM="$SHIM_BASE/relsig-p2"
+make_curl_shim "$RELSIG_P1_SHIM" "tag"
+make_curl_shim "$RELSIG_P2_SHIM" "tag"
+cat >"$RELSIG_P1_SHIM/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.trail.new*) : >"$RELSIG_P1_LOCKED" ;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+cat >"$RELSIG_P1_SHIM/rm" <<EOF
+#!/bin/sh
+case "\$*" in
+*.grievousgreps-install.lock*)
+	"$REAL_RM" "\$@"
+	rc=\$?
+	if [ ! -f "$RELSIG_RELEASED" ]; then
+		: >"$RELSIG_RELEASED"
+		ri=0
+		while [ ! -f "$RELSIG_P2_LOCKED" ] && [ "\$ri" -lt 150 ]; do
+			sleep 0.1
+			ri=\$((ri + 1))
+		done
+		kill -TERM "\$PPID" 2>/dev/null || true
+	fi
+	exit "\$rc"
+	;;
+esac
+exec "$REAL_RM" "\$@"
+EOF
+cat >"$RELSIG_P2_SHIM/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.trail.new*)
+	if [ ! -f "$RELSIG_P2_LOCKED" ]; then
+		: >"$RELSIG_P2_LOCKED"
+		rj=0
+		while [ ! -f "$RELSIG_CHECKED" ] && [ "\$rj" -lt 150 ]; do
+			sleep 0.1
+			rj=\$((rj + 1))
+		done
+	fi
+	;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+chmod 755 "$RELSIG_P1_SHIM/mv" "$RELSIG_P1_SHIM/rm" "$RELSIG_P2_SHIM/mv"
+
+PATH="$RELSIG_P1_SHIM:$PATH" HOME="$TMPDIR_TEST/home-rs1" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" GG_INSTALL_DIR="$RELSIG_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/rs1.err" &
+RS_P1=$!
+ri=0
+while [ ! -f "$RELSIG_P1_LOCKED" ] && [ "$ri" -lt 100 ]; do
+	sleep 0.1
+	ri=$((ri + 1))
+done
+PATH="$RELSIG_P2_SHIM:$PATH" HOME="$TMPDIR_TEST/home-rs2" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-star-crlf" GG_INSTALL_DIR="$RELSIG_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/rs2.err" &
+RS_P2=$!
+RS_RC1=0
+wait "$RS_P1" || RS_RC1=$?
+RS_LOCK_OWNER=""
+if [ -d "$RELSIG_BIN/.grievousgreps-install.lock" ] && [ -f "$RELSIG_BIN/.grievousgreps-install.lock/pid" ]; then
+	RS_LOCK_OWNER=$(cat "$RELSIG_BIN/.grievousgreps-install.lock/pid")
+fi
+: >"$RELSIG_CHECKED"
+RS_RC2=0
+wait "$RS_P2" || RS_RC2=$?
+if [ "$RS_RC1" -ne 0 ] && [ "$RS_RC2" -eq 0 ] && [ "$RS_LOCK_OWNER" = "$RS_P2" ] &&
+	[ "$("$RELSIG_BIN/trail" --version)" = "trail 0.28.0+gg.starcrlf" ] &&
+	[ ! -e "$RELSIG_BIN/.grievousgreps-install.lock" ]; then
+	pass "SIGTERM right after release_locks rm does not delete waiter's newly acquired lock"
+else
+	fail "release_locks signal window raced (rc1=$RS_RC1 rc2=$RS_RC2 owner=$RS_LOCK_OWNER p2=$RS_P2): $(cat "$TMPDIR_TEST/rs1.err" "$TMPDIR_TEST/rs2.err")"
 fi
 
 echo "==> OS & architecture detection checks"
