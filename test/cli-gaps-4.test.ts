@@ -232,7 +232,7 @@ describe("viz", () => {
     assert.equal(r.status, 1, r.detail);
     assert.match(r.stderr, /ENOENT/);
     assert.ok(r.stderr.includes(index), r.detail);
-    assert.ok(!existsSync(join(out, "index.html")));
+    assert.ok(!existsSync(out), r.detail);
   });
 
   test("serving prints the address and opens the browser, or carries on when it can't", () => {
