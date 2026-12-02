@@ -114,7 +114,10 @@ fn canonical_walk_root_rejects_network_and_unc_symlink_targets() {
     std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\repo", &link).expect("symlink");
     assert_eq!(canonical_walk_root(&link), None);
     assert!(WalkContext::open(&link).is_none());
-    assert_eq!(canonical_walk_root(&link.join("..").join("real-repo")), None);
+    assert_eq!(
+        canonical_walk_root(&link.join("..").join("real-repo")),
+        None
+    );
     for bad in [
         "\\\\0.0.0.0\\share\\repo",
         "//0.0.0.0/share/repo",

@@ -61,7 +61,9 @@ fn contained_canonical_rejects_network_shares_and_escapes() {
         )
         .is_none()
     );
-    assert!(contained_canonical(Path::new("Cargo.lock"), Path::new("smb://0.0.0.0/share")).is_none());
+    assert!(
+        contained_canonical(Path::new("Cargo.lock"), Path::new("smb://0.0.0.0/share")).is_none()
+    );
     assert!(contained_canonical(Path::new("../outside/Cargo.lock"), bound).is_none());
     assert!(contained_canonical(Path::new("/outside/Cargo.lock"), bound).is_none());
     assert!(
@@ -171,9 +173,7 @@ fn contained_canonical_handles_unc_boundaries_and_windows_case() {
         .is_none()
     );
     let tmp = tempdir().unwrap();
-    assert!(
-        contained_canonical(Path::new("smb://0.0.0.0/share/Cargo.lock"), tmp.path()).is_none()
-    );
+    assert!(contained_canonical(Path::new("smb://0.0.0.0/share/Cargo.lock"), tmp.path()).is_none());
 
     #[cfg(windows)]
     {
