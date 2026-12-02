@@ -27,6 +27,7 @@ REAL_CURL=$(command -v curl)
 REAL_GIT=$(command -v git)
 REAL_HEAD=$(command -v head)
 REAL_MKDIR=$(command -v mkdir)
+REAL_MKTEMP=$(command -v mktemp)
 REAL_MV=$(command -v mv)
 REAL_NODE=$(command -v node)
 REAL_RM=$(command -v rm)
@@ -313,12 +314,15 @@ S20_CJK_UNIFIED=$(printf '\350\261\210')
 S16_NFC_LOW=$(printf 'Caf\303\251')
 S16_NFC_SAME=$(printf 'caf\303\251')
 S20_CAFE_NFD=$(printf 'Cafe\314\201')
+S24_COMP_A=$(printf 'a\342\203\220\314\243')
+S24_COMP_B=$(printf 'a\314\243\342\203\220')
 if ! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/Bin" GG_APP_DIR="$TMPDIR_TEST/s6ci/bin" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S6_U_NFC}/Bin" GG_APP_DIR="$TMPDIR_TEST/s6ci/${S6_U_NFD}/bin" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S6_SZ}" GG_APP_DIR="$TMPDIR_TEST/s6ci/STRASSE/sub/app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S20_ANG_NFC}" GG_APP_DIR="$TMPDIR_TEST/s6ci/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S20_NEQ}" GG_APP_DIR="$TMPDIR_TEST/S6CI/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S20_CJK_COMPAT}" GG_APP_DIR="$TMPDIR_TEST/S6CI/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S24_COMP_A}" GG_APP_DIR="$TMPDIR_TEST/S6CI/${S24_COMP_B}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$TMPDIR_TEST/S6CI" ] && [ ! -e "$TMPDIR_TEST/s6ci" ]; then
 	pass "S6 + S20 Darwin case-insensitive APFS diskutil rejects folded and standard-NFD overlaps without writes"
 else
@@ -342,8 +346,9 @@ if PATH="$S20_DARWIN_JHFS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S2
 	PATH="$S20_DARWIN_JHFS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S20JHFS/${S20_CJK_COMPAT}" GG_APP_DIR="$TMPDIR_TEST/S20JHFS/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s20-jhfs-cjk.err" &&
 	! PATH="$S20_DARWIN_JHFS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S20JHFS/Bin" GG_APP_DIR="$TMPDIR_TEST/s20jhfs/bin" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S20_DARWIN_JHFS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S20JHFS/${S16_NFC_LOW}" GG_APP_DIR="$TMPDIR_TEST/S20JHFS/${S20_CAFE_NFD}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	! PATH="$S20_DARWIN_JHFS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S20JHFS/${S24_COMP_A}" GG_APP_DIR="$TMPDIR_TEST/S20JHFS/${S24_COMP_B}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$TMPDIR_TEST/S20JHFS" ] && [ ! -e "$TMPDIR_TEST/s20jhfs" ]; then
-	pass "S20 Darwin case-insensitive Journaled HFS+ preserves TN1150 non-decomposing ranges whilst rejecting case and NFD overlaps"
+	pass "S20 Darwin case-insensitive Journaled HFS+ preserves TN1150 non-decomposing ranges whilst rejecting case, NFD and reordered combining overlaps"
 else
 	fail "S20 Darwin case-insensitive Journaled HFS+ test failed: $(cat "$TMPDIR_TEST/s20-jhfs-neq.err" "$TMPDIR_TEST/s20-jhfs-cjk.err" 2>/dev/null || true)"
 fi
@@ -384,14 +389,16 @@ if PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/Bin"
 	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S20_ANG_NFC}" GG_APP_DIR="$S16_CS_ROOT/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S20_NEQ}" GG_APP_DIR="$S16_CS_ROOT/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S20_CJK_COMPAT}" GG_APP_DIR="$S16_CS_ROOT/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S24_COMP_A}" GG_APP_DIR="$S16_CS_ROOT/${S24_COMP_B}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S16_NFC_SAME}" GG_APP_DIR="$S16_CS_ROOT/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/Bin" GG_APP_DIR="$S16_CS_ROOT/Bin/sub" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$S16_CS_ROOT/Bin" ] && [ ! -e "$S16_CS_ROOT/bin" ] &&
 	[ ! -e "$S16_CS_ROOT/${S16_NFC_LOW}" ] && [ ! -e "$S16_CS_ROOT/${S16_NFC_SAME}" ] && [ ! -e "$S16_CS_ROOT/${S6_U_NFD}" ] &&
 	[ ! -e "$S16_CS_ROOT/${S20_ANG_NFC}" ] && [ ! -e "$S16_CS_ROOT/${S20_ANG_SIGN}" ] &&
 	[ ! -e "$S16_CS_ROOT/${S20_NEQ}" ] && [ ! -e "$S16_CS_ROOT/${S20_EQ_SLASH}" ] &&
-	[ ! -e "$S16_CS_ROOT/${S20_CJK_COMPAT}" ] && [ ! -e "$S16_CS_ROOT/${S20_CJK_UNIFIED}" ]; then
-	pass "S16 + S20 Darwin case-sensitive APFS accepts distinct case whilst rejecting standard NFD overlaps (Angstrom, U+2260, U+F900) without writes"
+	[ ! -e "$S16_CS_ROOT/${S20_CJK_COMPAT}" ] && [ ! -e "$S16_CS_ROOT/${S20_CJK_UNIFIED}" ] &&
+	[ ! -e "$S16_CS_ROOT/${S24_COMP_A}" ] && [ ! -e "$S16_CS_ROOT/${S24_COMP_B}" ]; then
+	pass "S16 + S20 Darwin case-sensitive APFS accepts distinct case whilst rejecting standard NFD overlaps (Angstrom, U+2260, U+F900, reordered combining marks) without writes"
 else
 	fail "S16 Darwin case-sensitive APFS test failed: $(cat "$TMPDIR_TEST/s16-cs-ok.err" "$TMPDIR_TEST/s16-cs-uni.err" 2>/dev/null || true)"
 fi
@@ -416,12 +423,14 @@ if PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/Bi
 	PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S20_NEQ}" GG_APP_DIR="$S16_CS_ROOT/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-hfsx-neq.err" &&
 	PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S20_CJK_COMPAT}" GG_APP_DIR="$S16_CS_ROOT/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-hfsx-cjk.err" &&
 	! PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S16_NFC_SAME}" GG_APP_DIR="$S16_CS_ROOT/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	! PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S24_COMP_A}" GG_APP_DIR="$S16_CS_ROOT/${S24_COMP_B}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$S16_CS_ROOT/Bin" ] && [ ! -e "$S16_CS_ROOT/bin" ] &&
 	[ ! -e "$S16_CS_ROOT/${S16_NFC_LOW}" ] && [ ! -e "$S16_CS_ROOT/${S16_NFC_SAME}" ] && [ ! -e "$S16_CS_ROOT/${S6_U_NFD}" ] &&
 	[ ! -e "$S16_CS_ROOT/${S20_ANG_NFC}" ] && [ ! -e "$S16_CS_ROOT/${S20_ANG_SIGN}" ] &&
 	[ ! -e "$S16_CS_ROOT/${S20_NEQ}" ] && [ ! -e "$S16_CS_ROOT/${S20_EQ_SLASH}" ] &&
-	[ ! -e "$S16_CS_ROOT/${S20_CJK_COMPAT}" ] && [ ! -e "$S16_CS_ROOT/${S20_CJK_UNIFIED}" ]; then
-	pass "S16 + S20 Darwin case-sensitive HFS+ accepts distinct case and TN1150 pairs (Angstrom, U+2260, U+F900) without writes whilst rejecting NFC/NFD same-case overlaps"
+	[ ! -e "$S16_CS_ROOT/${S20_CJK_COMPAT}" ] && [ ! -e "$S16_CS_ROOT/${S20_CJK_UNIFIED}" ] &&
+	[ ! -e "$S16_CS_ROOT/${S24_COMP_A}" ] && [ ! -e "$S16_CS_ROOT/${S24_COMP_B}" ]; then
+	pass "S16 + S20 + S24 Darwin case-sensitive HFS+ accepts distinct case and TN1150 pairs whilst rejecting NFC/NFD and reordered combining mark overlaps"
 else
 	fail "S16 Darwin case-sensitive HFS+ test failed: $(cat "$TMPDIR_TEST/s16-hfsx-ok.err" "$TMPDIR_TEST/s16-hfsx-uni.err" "$TMPDIR_TEST/s16-hfsx-ang.err" "$TMPDIR_TEST/s16-hfsx-neq.err" "$TMPDIR_TEST/s16-hfsx-cjk.err" 2>/dev/null || true)"
 fi
@@ -476,31 +485,36 @@ if [ "$("$REAL_UNAME" -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; t
 			fail "real Darwin $vol_fs volume check failed: $(cat "$TMPDIR_TEST/real-${vol_tag}-ok.err" "$TMPDIR_TEST/real-${vol_tag}-uni.err" "$TMPDIR_TEST/real-${vol_tag}-mix1.err" "$TMPDIR_TEST/real-${vol_tag}-mix2.err" 2>/dev/null || true)"
 		fi
 		if [ "$vol_tag" = "apfs" ]; then
-			if mkdir "$vol_mnt/fs-probe/${S20_ANG_NFC}" "$vol_mnt/fs-probe/${S20_NEQ}" "$vol_mnt/fs-probe/${S20_CJK_COMPAT}" &&
-				[ -d "$vol_mnt/fs-probe/${S20_ANG_SIGN}" ] && [ -d "$vol_mnt/fs-probe/${S20_EQ_SLASH}" ] && [ -d "$vol_mnt/fs-probe/${S20_CJK_UNIFIED}" ] &&
+			if mkdir "$vol_mnt/fs-probe/${S20_ANG_NFC}" "$vol_mnt/fs-probe/${S20_NEQ}" "$vol_mnt/fs-probe/${S20_CJK_COMPAT}" "$vol_mnt/fs-probe/${S24_COMP_A}" &&
+				[ -d "$vol_mnt/fs-probe/${S20_ANG_SIGN}" ] && [ -d "$vol_mnt/fs-probe/${S20_EQ_SLASH}" ] && [ -d "$vol_mnt/fs-probe/${S20_CJK_UNIFIED}" ] && [ -d "$vol_mnt/fs-probe/${S24_COMP_B}" ] &&
 				! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_ANG_NFC}" GG_APP_DIR="$vol_mnt/sub/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 				! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_NEQ}" GG_APP_DIR="$vol_mnt/sub/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 				! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_CJK_COMPAT}" GG_APP_DIR="$vol_mnt/sub/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+				! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S24_COMP_A}" GG_APP_DIR="$vol_mnt/sub/${S24_COMP_B}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 				[ ! -e "$OV_CANARY_HIT" ] &&
 				[ ! -e "$vol_mnt/sub/${S20_ANG_NFC}" ] && [ ! -e "$vol_mnt/sub/${S20_ANG_SIGN}" ] &&
 				[ ! -e "$vol_mnt/sub/${S20_NEQ}" ] && [ ! -e "$vol_mnt/sub/${S20_EQ_SLASH}" ] &&
-				[ ! -e "$vol_mnt/sub/${S20_CJK_COMPAT}" ] && [ ! -e "$vol_mnt/sub/${S20_CJK_UNIFIED}" ]; then
-				pass "real Darwin $vol_fs kernel collides NFD pairs (Angstrom, U+2260, U+F900) and install.sh rejects them"
+				[ ! -e "$vol_mnt/sub/${S20_CJK_COMPAT}" ] && [ ! -e "$vol_mnt/sub/${S20_CJK_UNIFIED}" ] &&
+				[ ! -e "$vol_mnt/sub/${S24_COMP_A}" ] && [ ! -e "$vol_mnt/sub/${S24_COMP_B}" ]; then
+				pass "real Darwin $vol_fs kernel collides NFD pairs (Angstrom, U+2260, U+F900, reordered combining marks) and install.sh rejects them"
 			else
 				fail "real Darwin $vol_fs NFD parity check failed"
 			fi
 		else
-			if mkdir "$vol_mnt/fs-probe/${S20_ANG_NFC}" "$vol_mnt/fs-probe/${S20_NEQ}" "$vol_mnt/fs-probe/${S20_CJK_COMPAT}" &&
+			if mkdir "$vol_mnt/fs-probe/${S20_ANG_NFC}" "$vol_mnt/fs-probe/${S20_NEQ}" "$vol_mnt/fs-probe/${S20_CJK_COMPAT}" "$vol_mnt/fs-probe/${S24_COMP_A}" &&
 				[ ! -d "$vol_mnt/fs-probe/${S20_ANG_SIGN}" ] && [ ! -d "$vol_mnt/fs-probe/${S20_EQ_SLASH}" ] && [ ! -d "$vol_mnt/fs-probe/${S20_CJK_UNIFIED}" ] &&
+				[ -d "$vol_mnt/fs-probe/${S24_COMP_B}" ] &&
 				mkdir "$vol_mnt/fs-probe/${S20_ANG_SIGN}" "$vol_mnt/fs-probe/${S20_EQ_SLASH}" "$vol_mnt/fs-probe/${S20_CJK_UNIFIED}" &&
 				PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_ANG_NFC}" GG_APP_DIR="$vol_mnt/sub/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-ang.err" &&
 				PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_NEQ}" GG_APP_DIR="$vol_mnt/sub/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-neq.err" &&
 				PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_CJK_COMPAT}" GG_APP_DIR="$vol_mnt/sub/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-cjk.err" &&
+				! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S24_COMP_A}" GG_APP_DIR="$vol_mnt/sub/${S24_COMP_B}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 				[ ! -e "$OV_CANARY_HIT" ] &&
 				[ ! -e "$vol_mnt/sub/${S20_ANG_NFC}" ] && [ ! -e "$vol_mnt/sub/${S20_ANG_SIGN}" ] &&
 				[ ! -e "$vol_mnt/sub/${S20_NEQ}" ] && [ ! -e "$vol_mnt/sub/${S20_EQ_SLASH}" ] &&
-				[ ! -e "$vol_mnt/sub/${S20_CJK_COMPAT}" ] && [ ! -e "$vol_mnt/sub/${S20_CJK_UNIFIED}" ]; then
-				pass "real Darwin $vol_fs kernel preserves TN1150 pairs (Angstrom, U+2260, U+F900) and install.sh --check accepts them"
+				[ ! -e "$vol_mnt/sub/${S20_CJK_COMPAT}" ] && [ ! -e "$vol_mnt/sub/${S20_CJK_UNIFIED}" ] &&
+				[ ! -e "$vol_mnt/sub/${S24_COMP_A}" ] && [ ! -e "$vol_mnt/sub/${S24_COMP_B}" ]; then
+				pass "real Darwin $vol_fs kernel preserves TN1150 pairs (Angstrom, U+2260, U+F900) whilst colliding reordered combining marks and install.sh matches"
 			else
 				fail "real Darwin $vol_fs TN1150 parity check failed: $(cat "$TMPDIR_TEST/real-${vol_tag}-ang.err" "$TMPDIR_TEST/real-${vol_tag}-neq.err" "$TMPDIR_TEST/real-${vol_tag}-cjk.err" 2>/dev/null || true)"
 			fi
@@ -2548,6 +2562,7 @@ printf 'S17B_OLD\n' >"$S17B_BIN/graft"
 chmod 755 "$S17B_BIN/trail" "$S17B_BIN/graft"
 S17B_P1_LOCKED="$TMPDIR_TEST/s17b-p1.locked"
 S17B_PARTIAL="$TMPDIR_TEST/s17b.partial"
+S17B_P1_STAGE_FILE="$TMPDIR_TEST/s17b-p1.stage"
 S17B_P2_LOCKED="$TMPDIR_TEST/s17b-p2.locked"
 S17B_CHECKED="$TMPDIR_TEST/s17b.checked"
 S17B_P1_SHIM="$SHIM_BASE/s17b-p1"
@@ -2571,6 +2586,7 @@ case "\$last" in
 */.gg-rel.*)
 	if [ ! -f "$S17B_PARTIAL" ]; then
 		: >"$S17B_PARTIAL"
+		printf '%s\n' "\$last" >"$S17B_P1_STAGE_FILE"
 		"$REAL_RM" -f -- "\$last/lock/pid"
 		si=0
 		while [ ! -f "$S17B_P2_LOCKED" ] && [ "\$si" -lt 150 ]; do
@@ -2619,17 +2635,20 @@ S17B_LOCK_OWNER=""
 if [ -d "$S17B_BIN/.grievousgreps-install.lock" ] && [ -f "$S17B_BIN/.grievousgreps-install.lock/pid" ]; then
 	S17B_LOCK_OWNER=$(cat "$S17B_BIN/.grievousgreps-install.lock/pid")
 fi
-S17B_LEFTOVER_REL=$(find "$S17B_BIN" -maxdepth 1 \( -name '*.releasing.*' -o -name '.gg-rel.*' \))
+S17B_P1_STAGE=$(cat "$S17B_P1_STAGE_FILE" 2>/dev/null || true)
+S17B_LEFTOVER_REL=$(find "$S17B_BIN" -maxdepth 1 -name '*.releasing.*')
+S17B_DETACHED_LOCK=$(find "$S17B_BIN" -maxdepth 2 -path '*/.gg-rel.*/lock')
 : >"$S17B_CHECKED"
 S17B_RC2=0
 wait "$S17B_P2" || S17B_RC2=$?
 if [ "$S17B_RC1" -ne 0 ] && [ "$S17B_RC2" -eq 0 ] && [ -f "$S17B_PARTIAL" ] &&
-	[ -z "$S17B_LEFTOVER_REL" ] && [ "$S17B_LOCK_OWNER" = "$S17B_P2" ] &&
+	[ -n "$S17B_P1_STAGE" ] && [ ! -e "$S17B_P1_STAGE" ] &&
+	[ -z "$S17B_LEFTOVER_REL" ] && [ -z "$S17B_DETACHED_LOCK" ] && [ "$S17B_LOCK_OWNER" = "$S17B_P2" ] &&
 	[ "$("$S17B_BIN/trail" --version)" = "trail 0.28.0+gg.starcrlf" ] &&
 	[ -z "$(find "$S17B_BIN" -maxdepth 1 \( -name '*.grievousgreps-install.lock*' -o -name '.gg-rel.*' \))" ]; then
 	pass "S17b partial rm deleting .gg-rel.*/lock/pid + SIGTERM cleans detached lock and preserves waiter's lock"
 else
-	fail "S17b partial rm raced or leaked lock (rc1=$S17B_RC1 rc2=$S17B_RC2 owner=$S17B_LOCK_OWNER p2=$S17B_P2 rel=$S17B_LEFTOVER_REL): $(cat "$TMPDIR_TEST/s17b1.err" "$TMPDIR_TEST/s17b2.err")"
+	fail "S17b partial rm raced or leaked lock (rc1=$S17B_RC1 rc2=$S17B_RC2 owner=$S17B_LOCK_OWNER p2=$S17B_P2 p1_stage=$S17B_P1_STAGE rel=$S17B_LEFTOVER_REL det=$S17B_DETACHED_LOCK): $(cat "$TMPDIR_TEST/s17b1.err" "$TMPDIR_TEST/s17b2.err")"
 fi
 
 # S17b2: external partial removal of $lock_dir/pid before mv + SIGTERM still detaches and removes lock
@@ -2676,6 +2695,7 @@ printf 'S17C_OLD\n' >"$S17C_BIN/graft"
 chmod 755 "$S17C_BIN/trail" "$S17C_BIN/graft"
 S17C_P1_LOCKED="$TMPDIR_TEST/s17c-p1.locked"
 S17C_MV_HIT="$TMPDIR_TEST/s17c-mv.hit"
+S17C_P1_STAGE_FILE="$TMPDIR_TEST/s17c-p1.stage"
 S17C_P2_LOCKED_NOPID="$TMPDIR_TEST/s17c-p2.nopid"
 S17C_P1_DONE="$TMPDIR_TEST/s17c-p1.done"
 S17C_P1_SHIM="$SHIM_BASE/s17c-p1"
@@ -2696,6 +2716,7 @@ case "\$last" in
 	"$REAL_MV" "\$@"
 	if [ ! -f "$S17C_MV_HIT" ]; then
 		: >"$S17C_MV_HIT"
+		printf '%s\n' "\${last%/*}" >"$S17C_P1_STAGE_FILE"
 		sk=0
 		while [ ! -f "$S17C_P2_LOCKED_NOPID" ] && [ "\$sk" -lt 150 ]; do
 			sleep 0.1
@@ -2750,17 +2771,18 @@ S17C_P2_LOCK_ALIVE=0
 if [ -d "$S17C_BIN/.grievousgreps-install.lock" ] && [ ! -e "$S17C_BIN/.grievousgreps-install.lock/pid" ]; then
 	S17C_P2_LOCK_ALIVE=1
 fi
-S17C_P1_REL=$(find "$S17C_BIN" -maxdepth 1 -name '.gg-rel.*')
+S17C_P1_STAGE=$(cat "$S17C_P1_STAGE_FILE" 2>/dev/null || true)
+S17C_DETACHED_LOCK=$(find "$S17C_BIN" -maxdepth 2 -path '*/.gg-rel.*/lock')
 : >"$S17C_P1_DONE"
 S17C_RC2=0
 wait "$S17C_P2" || S17C_RC2=$?
 if [ "$S17C_RC1" -ne 0 ] && [ "$S17C_RC2" -eq 0 ] && [ -f "$S17C_MV_HIT" ] && [ -f "$S17C_P2_LOCKED_NOPID" ] &&
-	[ "$S17C_P2_LOCK_ALIVE" -eq 1 ] && [ -z "$S17C_P1_REL" ] &&
+	[ "$S17C_P2_LOCK_ALIVE" -eq 1 ] && [ -n "$S17C_P1_STAGE" ] && [ ! -e "$S17C_P1_STAGE" ] && [ -z "$S17C_DETACHED_LOCK" ] &&
 	[ "$("$S17C_BIN/trail" --version)" = "trail 0.28.0+gg.starcrlf" ] &&
 	[ -z "$(find "$S17C_BIN" -maxdepth 1 \( -name '*.grievousgreps-install.lock*' -o -name '.gg-rel.*' \))" ]; then
 	pass "S17c mv non-zero exit after rename reconciles to detached lock, preserves waiter lock lacking pid, and leaves zero .gg-rel.* residue"
 else
-	fail "S17c mv target reconciliation failed (rc1=$S17C_RC1 rc2=$S17C_RC2 alive=$S17C_P2_LOCK_ALIVE rel=$S17C_P1_REL): $(cat "$TMPDIR_TEST/s17c1.err" "$TMPDIR_TEST/s17c2.err" 2>/dev/null || true)"
+	fail "S17c mv target reconciliation failed (rc1=$S17C_RC1 rc2=$S17C_RC2 alive=$S17C_P2_LOCK_ALIVE p1_stage=$S17C_P1_STAGE det=$S17C_DETACHED_LOCK): $(cat "$TMPDIR_TEST/s17c1.err" "$TMPDIR_TEST/s17c2.err" 2>/dev/null || true)"
 fi
 
 # S18: acquire_lock pid write failure atomically detaches non-empty lock and cleanup retry removes .gg-rel.*
@@ -2901,6 +2923,223 @@ if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s19" GG_DOWNLOAD_URL="htt
 	pass "S19 pre-existing .grievousgreps-install.lock.releasing.* canaries survive untouched whilst install succeeds"
 else
 	fail "S19 pre-existing .releasing.* canary damaged or install failed: $(cat "$TMPDIR_TEST/s19.err" 2>/dev/null || true)"
+fi
+
+# S23a: simulated mktemp failure on 1st lock fails cleanly without creating lock or .gg-rel.*
+S23A_ROOT="$TMPDIR_TEST/s23a-root"
+S23A_BIN="$S23A_ROOT/bin"
+S23A_APP="$S23A_ROOT/app"
+mkdir -p "$S23A_BIN" "$S23A_APP"
+printf 'S23A_OLD_TRAIL\n' >"$S23A_BIN/trail"
+printf 'S23A_OLD_GRAFT\n' >"$S23A_BIN/graft"
+printf 'S23A_OLD_BUNDLE\n' >"$S23A_APP/marker"
+chmod 755 "$S23A_BIN/trail" "$S23A_BIN/graft"
+S23A_HIT="$TMPDIR_TEST/s23a-mktemp.hit"
+S23A_SHIM="$SHIM_BASE/s23a-shim"
+make_curl_shim "$S23A_SHIM" "tag"
+cat >"$S23A_SHIM/mktemp" <<EOF
+#!/bin/sh
+case "\$*" in
+*.gg-rel.XXXXXX*)
+	: >"$S23A_HIT"
+	exit 1
+	;;
+esac
+exec "$REAL_MKTEMP" "\$@"
+EOF
+chmod 755 "$S23A_SHIM/mktemp"
+
+if PATH="$S23A_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s23a" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S23A_BIN" GG_APP_DIR="$S23A_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s23a.err"; then
+	fail "S23a simulated mktemp failure on 1st lock should exit non-zero"
+elif [ -f "$S23A_HIT" ] && grep -q 'could not reserve lock staging directory' "$TMPDIR_TEST/s23a.err" &&
+	[ -z "$(find "$S23A_ROOT" \( -name '*.grievousgreps-install.lock*' -o -name '.gg-rel.*' \))" ] &&
+	[ "$(cat "$S23A_BIN/trail")" = "S23A_OLD_TRAIL" ] && [ "$(cat "$S23A_APP/marker")" = "S23A_OLD_BUNDLE" ]; then
+	pass "S23a mktemp failure on 1st lock fails cleanly without creating lock or .gg-rel.*"
+else
+	fail "S23a mktemp failure leaked lock/stage or mutated install: $(cat "$TMPDIR_TEST/s23a.err" 2>/dev/null || true)"
+fi
+
+# S23b: simulated mktemp failure on LOCK_APP cleanly releases LOCK_BIN via pre-reserved stage without calling mktemp
+S23B_ROOT="$TMPDIR_TEST/s23b-root"
+S23B_BIN="$S23B_ROOT/bin"
+S23B_APP="$S23B_ROOT/app"
+mkdir -p "$S23B_BIN" "$S23B_APP"
+printf 'S23B_OLD_TRAIL\n' >"$S23B_BIN/trail"
+printf 'S23B_OLD_GRAFT\n' >"$S23B_BIN/graft"
+printf 'S23B_OLD_BUNDLE\n' >"$S23B_APP/marker"
+chmod 755 "$S23B_BIN/trail" "$S23B_BIN/graft"
+S23B_MK1="$TMPDIR_TEST/s23b-mk1.hit"
+S23B_MK2="$TMPDIR_TEST/s23b-mk2.hit"
+S23B_BIN_LOCKED="$TMPDIR_TEST/s23b-bin.locked"
+S23B_APP_LOCKED="$TMPDIR_TEST/s23b-app.locked"
+S23B_SHIM="$SHIM_BASE/s23b-shim"
+make_curl_shim "$S23B_SHIM" "tag"
+cat >"$S23B_SHIM/mktemp" <<EOF
+#!/bin/sh
+case "\$*" in
+*.gg-rel.XXXXXX*)
+	if [ ! -f "$S23B_MK1" ]; then
+		: >"$S23B_MK1"
+		exec "$REAL_MKTEMP" "\$@"
+	fi
+	: >"$S23B_MK2"
+	exit 1
+	;;
+esac
+exec "$REAL_MKTEMP" "\$@"
+EOF
+cat >"$S23B_SHIM/mkdir" <<EOF
+#!/bin/sh
+last=""
+for a in "\$@"; do
+	last="\$a"
+done
+case "\$last" in
+*/s23b-root/bin/.grievousgreps-install.lock) : >"$S23B_BIN_LOCKED" ;;
+*/s23b-root/.app.grievousgreps-install.lock) : >"$S23B_APP_LOCKED" ;;
+esac
+exec "$REAL_MKDIR" "\$@"
+EOF
+chmod 755 "$S23B_SHIM/mktemp" "$S23B_SHIM/mkdir"
+
+if PATH="$S23B_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s23b" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S23B_BIN" GG_APP_DIR="$S23B_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s23b.err"; then
+	fail "S23b simulated mktemp failure on LOCK_APP should exit non-zero"
+elif [ -f "$S23B_MK1" ] && [ -f "$S23B_MK2" ] && [ -f "$S23B_BIN_LOCKED" ] && [ ! -e "$S23B_APP_LOCKED" ] &&
+	grep -q 'could not reserve lock staging directory' "$TMPDIR_TEST/s23b.err" &&
+	[ -z "$(find "$S23B_ROOT" \( -name '*.grievousgreps-install.lock*' -o -name '.gg-rel.*' \))" ] &&
+	[ "$(cat "$S23B_BIN/trail")" = "S23B_OLD_TRAIL" ] && [ "$(cat "$S23B_APP/marker")" = "S23B_OLD_BUNDLE" ] &&
+	PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s23b-next" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S23B_BIN" GG_APP_DIR="$S23B_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s23b-next.err" &&
+	[ "$("$S23B_BIN/trail" --version)" = "trail 0.28.0+gg.bundle" ]; then
+	pass "S23b mktemp failure on LOCK_APP releases acquired LOCK_BIN using pre-reserved stage without calling mktemp"
+else
+	fail "S23b mktemp failure on LOCK_APP leaked lock or blocked next install: $(cat "$TMPDIR_TEST/s23b.err" "$TMPDIR_TEST/s23b-next.err" 2>/dev/null || true)"
+fi
+
+S23B2_ROOT="$TMPDIR_TEST/s23b2-root"
+S23B2_BIN="$S23B2_ROOT/bin"
+mkdir -p "$S23B2_BIN"
+S23B2_MK1="$TMPDIR_TEST/s23b2-mk1.hit"
+S23B2_MK2="$TMPDIR_TEST/s23b2-mk2.hit"
+S23B2_MKDIR_HIT="$TMPDIR_TEST/s23b2-mkdir.hit"
+S23B2_SHIM="$SHIM_BASE/s23b2-shim"
+make_curl_shim "$S23B2_SHIM" "tag"
+cat >"$S23B2_SHIM/mktemp" <<EOF
+#!/bin/sh
+case "\$*" in
+*.gg-rel.XXXXXX*)
+	if [ ! -f "$S23B2_MK1" ]; then
+		: >"$S23B2_MK1"
+		exec "$REAL_MKTEMP" "\$@"
+	fi
+	: >"$S23B2_MK2"
+	exit 1
+	;;
+esac
+exec "$REAL_MKTEMP" "\$@"
+EOF
+cat >"$S23B2_SHIM/mkdir" <<EOF
+#!/bin/sh
+"$REAL_MKDIR" "\$@"
+rc=\$?
+last=""
+for a in "\$@"; do
+	last="\$a"
+done
+case "\$last" in
+*.grievousgreps-install.lock)
+	if [ "\$rc" -eq 0 ] && [ ! -f "$S23B2_MKDIR_HIT" ]; then
+		: >"$S23B2_MKDIR_HIT"
+		"$REAL_MKDIR" "\$last/pid"
+	fi
+	;;
+esac
+exit "\$rc"
+EOF
+chmod 755 "$S23B2_SHIM/mktemp" "$S23B2_SHIM/mkdir"
+
+if PATH="$S23B2_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s23b2" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+	GG_INSTALL_DIR="$S23B2_BIN" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s23b2.err"; then
+	fail "S23b2 PID-write failure should exit non-zero"
+elif [ -f "$S23B2_MK1" ] && [ ! -e "$S23B2_MK2" ] && [ -f "$S23B2_MKDIR_HIT" ] &&
+	grep -q 'could not record lock ownership' "$TMPDIR_TEST/s23b2.err" &&
+	[ -z "$(find "$S23B2_ROOT" \( -name '*.grievousgreps-install.lock*' -o -name '.gg-rel.*' \))" ] &&
+	PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s23b2-next" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+	GG_INSTALL_DIR="$S23B2_BIN" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s23b2-next.err" &&
+	[ "$("$S23B2_BIN/trail" --version)" = "trail 0.28.0+gg.release" ]; then
+	pass "S23b2 PID-write failure releases lock via pre-reserved stage with zero extra mktemp calls"
+else
+	fail "S23b2 PID-write failure called mktemp or leaked lock: $(cat "$TMPDIR_TEST/s23b2.err" "$TMPDIR_TEST/s23b2-next.err" 2>/dev/null || true)"
+fi
+
+# S23c: timeout and SIGTERM while waiting on foreign lock remove waiter's pre-reserved .gg-rel.* without disturbing foreign lock
+S23C_BIN="$TMPDIR_TEST/s23c-bin"
+mkdir -p "$S23C_BIN/.grievousgreps-install.lock"
+printf '999999\n' >"$S23C_BIN/.grievousgreps-install.lock/pid"
+printf 'S23C_FOREIGN\n' >"$S23C_BIN/.grievousgreps-install.lock/canary"
+S23C_TO_STAGE="$TMPDIR_TEST/s23c-to-stage.hit"
+S23C_TO_SHIM="$SHIM_BASE/s23c-to-shim"
+S23C_SIG_SHIM="$SHIM_BASE/s23c-sig-shim"
+S23C_SIG_WAIT="$TMPDIR_TEST/s23c-sig.wait"
+make_curl_shim "$S23C_TO_SHIM" "tag"
+make_curl_shim "$S23C_SIG_SHIM" "tag"
+cat >"$S23C_TO_SHIM/mktemp" <<EOF
+#!/bin/sh
+case "\$*" in
+*.gg-rel.XXXXXX*) : >"$S23C_TO_STAGE" ;;
+esac
+exec "$REAL_MKTEMP" "\$@"
+EOF
+cat >"$S23C_TO_SHIM/sleep" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "0.1" ]; then
+	exit 1
+fi
+exit 0
+EOF
+cat >"$S23C_SIG_SHIM/sleep" <<EOF
+#!/bin/sh
+: >"$S23C_SIG_WAIT"
+exec "$REAL_SLEEP" 1
+EOF
+chmod 755 "$S23C_TO_SHIM/mktemp" "$S23C_TO_SHIM/sleep" "$S23C_SIG_SHIM/sleep"
+
+S23C_TO_OK=0
+if ! PATH="$S23C_TO_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s23c-to" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+	GG_INSTALL_DIR="$S23C_BIN" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s23c-to.err" &&
+	[ -f "$S23C_TO_STAGE" ] && grep -q 'timed out waiting for active install lock' "$TMPDIR_TEST/s23c-to.err" &&
+	[ -z "$(find "$S23C_BIN" -maxdepth 1 -name '.gg-rel.*')" ] &&
+	[ -d "$S23C_BIN/.grievousgreps-install.lock" ] &&
+	[ "$(cat "$S23C_BIN/.grievousgreps-install.lock/pid")" = "999999" ] &&
+	[ "$(cat "$S23C_BIN/.grievousgreps-install.lock/canary")" = "S23C_FOREIGN" ]; then
+	S23C_TO_OK=1
+fi
+
+PATH="$S23C_SIG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s23c-sig" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+	GG_INSTALL_DIR="$S23C_BIN" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s23c-sig.err" &
+S23C_SIG_PID=$!
+si=0
+while [ ! -f "$S23C_SIG_WAIT" ] && [ "$si" -lt 100 ]; do
+	sleep 0.1
+	si=$((si + 1))
+done
+S23C_WHILE_STAGE=""
+if [ -f "$S23C_SIG_WAIT" ]; then
+	S23C_WHILE_STAGE=$(find "$S23C_BIN" -maxdepth 1 -name '.gg-rel.*')
+fi
+kill -TERM "$S23C_SIG_PID" 2>/dev/null || true
+S23C_SIG_RC=0
+wait "$S23C_SIG_PID" || S23C_SIG_RC=$?
+if [ "$S23C_TO_OK" -eq 1 ] && [ -n "$S23C_WHILE_STAGE" ] && [ "$S23C_SIG_RC" -ne 0 ] &&
+	[ -z "$(find "$S23C_BIN" -maxdepth 1 -name '.gg-rel.*')" ] &&
+	[ -d "$S23C_BIN/.grievousgreps-install.lock" ] &&
+	[ "$(cat "$S23C_BIN/.grievousgreps-install.lock/pid")" = "999999" ] &&
+	[ "$(cat "$S23C_BIN/.grievousgreps-install.lock/canary")" = "S23C_FOREIGN" ]; then
+	pass "S23c timeout and SIGTERM whilst waiting on foreign lock remove waiter .gg-rel.* without disturbing foreign lock"
+else
+	fail "S23c foreign lock waiter leaked stage or disturbed foreign lock (to=$S23C_TO_OK while=$S23C_WHILE_STAGE rc=$S23C_SIG_RC): $(cat "$TMPDIR_TEST/s23c-to.err" "$TMPDIR_TEST/s23c-sig.err" 2>/dev/null || true)"
 fi
 
 # S13: refuse directory, directory symlink and FIFO destinations without blocking or mutating external dirs; preserve broken symlinks

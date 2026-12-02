@@ -55,6 +55,11 @@ main() {
 	STAGE_BIN_DIR=""
 	LOCK_BIN=""
 	LOCK_APP=""
+	LOCK_BIN_STAGE=""
+	LOCK_APP_STAGE=""
+	LOCK_SLOT=""
+	LOCK_STAGE=""
+	PARENT_DIR=""
 	LOCK_TIMEOUT=30
 	SIGNAL_DEFER=0
 	PENDING_SIGNAL=""
@@ -368,12 +373,12 @@ EOF
 			if folded=$("$perl_cmd" -e '
 				use strict;
 				use Encode qw(decode encode FB_CROAK);
-				use Unicode::Normalize qw(NFD);
+				use Unicode::Normalize qw(NFD reorder);
 				my ($s, $fold_case, $hfs_tn1150) = @ARGV;
 				my $norm = $hfs_tn1150 ? sub {
-					join "", map {
+					reorder(join "", map {
 						/[^\x{2000}-\x{2FFF}\x{F900}-\x{FAFF}\x{2F800}-\x{2FAFF}]+/ ? NFD($_) : $_
-					} split /([\x{2000}-\x{2FFF}\x{F900}-\x{FAFF}\x{2F800}-\x{2FAFF}]+)/, $_[0];
+					} split /([\x{2000}-\x{2FFF}\x{F900}-\x{FAFF}\x{2F800}-\x{2FAFF}]+)/, $_[0]);
 				} : sub { NFD($_[0]) };
 				my $out = eval {
 					my $u = decode("UTF-8", $s, FB_CROAK);
@@ -744,10 +749,52 @@ EOF
 		fi
 	}
 
+	parent_dir_of() {
+		p_in="$1"
+		while [ "$p_in" != "/" ] && [ "${p_in%/}" != "$p_in" ]; do
+			p_in="${p_in%/}"
+		done
+		case "$p_in" in
+		/) PARENT_DIR="/" ;;
+		*/*)
+			p_in="${p_in%/*}"
+			while [ "$p_in" != "/" ] && [ "${p_in%/}" != "$p_in" ]; do
+				p_in="${p_in%/}"
+			done
+			[ -n "$p_in" ] || p_in="/"
+			PARENT_DIR="$p_in"
+			;;
+		*) PARENT_DIR="." ;;
+		esac
+	}
+
 	set_lock_slot() {
 		case "$1" in
 		bin) LOCK_BIN="$2" ;;
 		app) LOCK_APP="$2" ;;
+		esac
+	}
+
+	get_lock_slot() {
+		case "$1" in
+		bin) LOCK_SLOT="${LOCK_BIN:-}" ;;
+		app) LOCK_SLOT="${LOCK_APP:-}" ;;
+		*) LOCK_SLOT="" ;;
+		esac
+	}
+
+	set_lock_stage() {
+		case "$1" in
+		bin) LOCK_BIN_STAGE="$2" ;;
+		app) LOCK_APP_STAGE="$2" ;;
+		esac
+	}
+
+	get_lock_stage() {
+		case "$1" in
+		bin) LOCK_STAGE="${LOCK_BIN_STAGE:-}" ;;
+		app) LOCK_STAGE="${LOCK_APP_STAGE:-}" ;;
+		*) LOCK_STAGE="" ;;
 		esac
 	}
 
@@ -759,25 +806,28 @@ EOF
 			d_stage="${d_lock%/*}"
 			;;
 		*)
-			d_parent=$(dirname -- "$d_lock")
-			if [ "$d_parent" = "/" ]; then
-				d_stage_tmpl="/.gg-rel.XXXXXX"
-			else
-				d_stage_tmpl="${d_parent}/.gg-rel.XXXXXX"
-			fi
-			d_stage=$(run_shielded mktemp -d "$d_stage_tmpl") || return 1
+			get_lock_stage "$d_slot"
+			d_stage="$LOCK_STAGE"
 			if [ -z "$d_stage" ] || [ -L "$d_stage" ] || [ ! -d "$d_stage" ]; then
-				return 1
+				parent_dir_of "$d_lock"
+				d_stage_tmpl="${PARENT_DIR%/}/.gg-rel.XXXXXX"
+				d_stage=$(run_shielded mktemp -d "$d_stage_tmpl") || return 1
+				if [ -z "$d_stage" ] || [ -L "$d_stage" ] || [ ! -d "$d_stage" ]; then
+					return 1
+				fi
+				set_lock_stage "$d_slot" "$d_stage"
 			fi
 			d_detached="$d_stage/lock"
 			run_shielded mv -f -- "$d_lock" "$d_detached" || true
 			if [ -d "$d_detached" ] && [ ! -L "$d_detached" ]; then
 				set_lock_slot "$d_slot" "$d_detached"
 			elif [ ! -e "$d_detached" ] && [ ! -L "$d_detached" ]; then
-				run_shielded rmdir -- "$d_stage" 2>/dev/null || true
 				return 1
 			else
 				run_shielded rm -rf -- "$d_stage" 2>/dev/null || true
+				if [ ! -e "$d_stage" ] && [ ! -L "$d_stage" ]; then
+					set_lock_stage "$d_slot" ""
+				fi
 				return 1
 			fi
 			;;
@@ -785,6 +835,7 @@ EOF
 		run_shielded rm -rf -- "$d_stage" || true
 		if [ ! -e "$d_stage" ] && [ ! -L "$d_stage" ]; then
 			set_lock_slot "$d_slot" ""
+			set_lock_stage "$d_slot" ""
 			return 0
 		fi
 		return 1
@@ -799,6 +850,7 @@ EOF
 			d_stage="${lock_dir%/*}"
 			if [ ! -e "$d_stage" ] && [ ! -L "$d_stage" ]; then
 				set_lock_slot "$slot" ""
+				set_lock_stage "$slot" ""
 				return 0
 			fi
 			if detach_and_remove_lock "$slot" "$lock_dir"; then
@@ -824,11 +876,8 @@ EOF
 		if detach_and_remove_lock "$slot" "$lock_dir"; then
 			return 0
 		fi
-		case "$slot" in
-		bin) cur_lock="${LOCK_BIN:-}" ;;
-		app) cur_lock="${LOCK_APP:-}" ;;
-		*) cur_lock="" ;;
-		esac
+		get_lock_slot "$slot"
+		cur_lock="$LOCK_SLOT"
 		if [ "$cur_lock" != "$lock_dir" ]; then
 			return 1
 		fi
@@ -847,12 +896,26 @@ EOF
 
 	release_locks() {
 		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
-		if [ -n "${LOCK_APP:-}" ]; then
-			release_one_lock app "$LOCK_APP" || true
-		fi
-		if [ -n "${LOCK_BIN:-}" ]; then
-			release_one_lock bin "$LOCK_BIN" || true
-		fi
+		for r_slot in app bin; do
+			get_lock_slot "$r_slot"
+			if [ -n "$LOCK_SLOT" ]; then
+				release_one_lock "$r_slot" "$LOCK_SLOT" || true
+			fi
+			get_lock_slot "$r_slot"
+			get_lock_stage "$r_slot"
+			r_stage="$LOCK_STAGE"
+			if [ -n "$r_stage" ] && { [ -z "$LOCK_SLOT" ] || [ "${IN_CLEANUP:-0}" -eq 1 ]; }; then
+				if [ ! -L "$r_stage" ] && [ -e "$r_stage" ]; then
+					run_shielded rmdir -- "$r_stage" 2>/dev/null || run_shielded rm -rf -- "$r_stage" || true
+				fi
+				if [ ! -e "$r_stage" ] && [ ! -L "$r_stage" ]; then
+					case "$LOCK_SLOT" in
+					"$r_stage"/lock) set_lock_slot "$r_slot" "" ;;
+					esac
+					set_lock_stage "$r_slot" ""
+				fi
+			fi
+		done
 		SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
 		if [ "${IN_CLEANUP:-0}" -eq 0 ]; then
 			flush_pending_signal
@@ -939,9 +1002,22 @@ EOF
 		slot="$1"
 		lock_dir="$2"
 		ensure_tmp
-		parent_dir=$(dirname -- "$lock_dir")
+		parent_dir_of "$lock_dir"
+		parent_dir="$PARENT_DIR"
 		mkdir -p -- "$parent_dir" || fail "could not create directory $parent_dir; nothing was installed."
 		[ -w "$parent_dir" ] || fail "cannot write lock in $parent_dir; nothing was installed."
+		stage_tmpl="${parent_dir%/}/.gg-rel.XXXXXX"
+		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
+		stage_dir=""
+		if ! stage_dir=$(run_shielded mktemp -d "$stage_tmpl" 2>/dev/null) ||
+			[ -z "$stage_dir" ] || [ -L "$stage_dir" ] || [ ! -d "$stage_dir" ]; then
+			SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+			flush_pending_signal
+			fail "could not reserve lock staging directory in $parent_dir; nothing was installed."
+		fi
+		set_lock_stage "$slot" "$stage_dir"
+		SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+		flush_pending_signal
 		ticks=0
 		max_ticks=$((LOCK_TIMEOUT * 10))
 		while :; do
@@ -1091,11 +1167,12 @@ EOF
 
 	install_bundle_and_wrappers() {
 		src_bundle="$1"
-		app_parent=$(dirname -- "$APP_DIR")
+		parent_dir_of "$APP_DIR"
+		app_parent="$PARENT_DIR"
 		mkdir -p -- "$app_parent" "$INSTALL_DIR" || fail "could not create install directories; nothing was installed."
 		acquire_lock bin "$INSTALL_DIR/.grievousgreps-install.lock"
 		app_base=$(basename -- "$APP_DIR")
-		app_lock="$app_parent/.${app_base}.grievousgreps-install.lock"
+		app_lock="${app_parent%/}/.${app_base}.grievousgreps-install.lock"
 		if [ "$app_lock" != "$LOCK_BIN" ]; then
 			acquire_lock app "$app_lock"
 		fi
