@@ -36,8 +36,13 @@ REAL_SH=$(command -v sh)
 TMPDIR_TEST=$(mktemp -d)
 SERVER_PID=""
 TLS_PID=""
+IN_TEST_CLEANUP=0
 # shellcheck disable=SC2329
 cleanup_test() {
+	[ "$IN_TEST_CLEANUP" -eq 0 ] || return 0
+	IN_TEST_CLEANUP=1
+	trap '' HUP INT TERM
+	trap - EXIT
 	for pid in "$SERVER_PID" "$TLS_PID"; do
 		if [ -n "$pid" ]; then
 			kill "$pid" 2>/dev/null || true
@@ -48,13 +53,15 @@ cleanup_test() {
 }
 # shellcheck disable=SC2329
 on_test_signal() {
-	trap '' HUP INT TERM
-	trap - EXIT
 	cleanup_test
 	exit 1
 }
 trap cleanup_test EXIT
 trap on_test_signal HUP INT TERM
+
+run_new_session() {
+	python3 -c 'import subprocess, sys; p = subprocess.run(sys.argv[1:], start_new_session=True); sys.exit(p.returncode)' "$@"
+}
 
 FAIL=0
 pass() { printf '  PASS: %s\n' "$1"; }
@@ -200,6 +207,66 @@ if PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/ov-eq" GG_APP_DIR="$TMPD
 	fail "overlapping GG_INSTALL_DIR and GG_APP_DIR was accepted or touched disk/network"
 else
 	pass "equal, nested and symlink-overlapping GG_INSTALL_DIR / GG_APP_DIR rejected before locking or staging"
+fi
+
+# S6: symlink a/link/../bundle resolves physically via cd -P and Darwin case-insensitive paths reject overlaps
+S6_ROOT="$TMPDIR_TEST/s6"
+mkdir -p "$S6_ROOT/a" "$S6_ROOT/b/sub"
+ln -s "$S6_ROOT/b/sub" "$S6_ROOT/a/link"
+if PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$S6_ROOT/b/bundle" GG_APP_DIR="$S6_ROOT/a/link/../bundle" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 ||
+	PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$S6_ROOT/b" GG_APP_DIR="$S6_ROOT/a/link/../bundle" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 ||
+	[ -e "$OV_CANARY_HIT" ] || [ -e "$S6_ROOT/b/bundle" ] || [ -e "$S6_ROOT/a/bundle" ]; then
+	fail "S6 symlink a/link/../bundle overlap was accepted or touched disk/network"
+else
+	pass "S6 symlink a/link/../bundle resolves physically via cd -P and rejects overlap"
+fi
+
+S6_DARWIN_SHIM="$TMPDIR_TEST/s6-darwin-shim"
+mkdir -p "$S6_DARWIN_SHIM"
+cat >"$S6_DARWIN_SHIM/uname" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "-s" ]; then
+	echo "Darwin"
+	exit 0
+fi
+exec "$REAL_UNAME" "\$@"
+EOF
+chmod 755 "$S6_DARWIN_SHIM/uname"
+if PATH="$S6_DARWIN_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6Case/Bin" GG_APP_DIR="$TMPDIR_TEST/s6case/bin" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 ||
+	PATH="$S6_DARWIN_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CaseNest" GG_APP_DIR="$TMPDIR_TEST/s6casenest/sub/app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 ||
+	PATH="$S6_DARWIN_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S6_ROOT/b/Bundle" GG_APP_DIR="$S6_ROOT/a/link/../bundle" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 ||
+	[ -e "$OV_CANARY_HIT" ] || [ -e "$TMPDIR_TEST/S6Case" ] || [ -e "$TMPDIR_TEST/s6case" ] || [ -e "$TMPDIR_TEST/S6CaseNest" ] || [ -e "$TMPDIR_TEST/s6casenest" ]; then
+	fail "S6 Darwin case-insensitive nonexistent path overlap was accepted or touched disk"
+else
+	pass "S6 Darwin mode rejects case-equivalent nonexistent and symlinked directory overlaps"
+fi
+
+# S12: trailing/embedded newline and CR rejection prevents path redirection
+S12_APP_CLEAN="$TMPDIR_TEST/s12-app"
+S12_APP_NL="${S12_APP_CLEAN}${NL}"
+S12_BIN_CLEAN="$TMPDIR_TEST/s12-bin"
+S12_BIN_NL="${S12_BIN_CLEAN}${NL}"
+S12_SYM_NL="$TMPDIR_TEST/s12-sym-nl"
+CR=$(printf '\r')
+mkdir -p "$S12_APP_CLEAN" "$S12_APP_NL" "$S12_BIN_CLEAN"
+printf 'S12_CLEAN\n' >"$S12_APP_CLEAN/marker"
+printf 'S12_NL_DIR\n' >"$S12_APP_NL/marker"
+printf 'S12_CLEAN_BIN\n' >"$S12_BIN_CLEAN/trail"
+ln -s "$S12_APP_NL" "$S12_SYM_NL"
+if PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/s12-out" GG_APP_DIR="$S12_APP_NL" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s12-app.err" ||
+	PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$S12_BIN_NL" GG_APP_DIR="$TMPDIR_TEST/s12-other-app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s12-bin.err" ||
+	PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/s12-out" GG_APP_DIR="$S12_SYM_NL" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s12-sym.err" ||
+	PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/s12-out" GG_APP_DIR="$TMPDIR_TEST/s12-emb${NL}app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s12-emb.err" ||
+	PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/s12-out" GG_APP_DIR="$TMPDIR_TEST/s12-cr${CR}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s12-cr.err" ||
+	[ -e "$OV_CANARY_HIT" ] || [ -e "$TMPDIR_TEST/s12-out" ] || [ -e "$TMPDIR_TEST/s12-other-app" ] ||
+	[ "$(cat "$S12_APP_CLEAN/marker")" != "S12_CLEAN" ] || [ "$(cat "$S12_APP_NL/marker")" != "S12_NL_DIR" ] ||
+	[ "$(cat "$S12_BIN_CLEAN/trail")" != "S12_CLEAN_BIN" ]; then
+	fail "S12 newline/CR directory test allowed installation or modified sibling directory"
+elif grep -q 'newline or carriage-return' "$TMPDIR_TEST/s12-app.err" &&
+	grep -q 'newline or carriage-return' "$TMPDIR_TEST/s12-sym.err"; then
+	pass "S12 newline/CR paths and symlinks to newline targets rejected without touching sibling dirs"
+else
+	fail "S12 unexpected diagnostics: $(cat "$TMPDIR_TEST/s12-app.err" "$TMPDIR_TEST/s12-sym.err")"
 fi
 
 if GG_INSTALL_METHOD=bogus "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>&1; then
@@ -805,6 +872,19 @@ else
 	fail "relative GG_INSTALL_DIR/GG_APP_DIR test failed: $(cat "$TMPDIR_TEST/rel.err")"
 fi
 
+# S6 positive: a/link/../app installs physically into b/app (not a/app)
+S6_POS="$TMPDIR_TEST/s6-pos"
+mkdir -p "$S6_POS/a" "$S6_POS/b/sub"
+ln -s "$S6_POS/b/sub" "$S6_POS/a/link"
+if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s6pos" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S6_POS/a/bin" GG_APP_DIR="$S6_POS/a/link/../app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s6-pos.err" &&
+	[ -f "$S6_POS/b/app/dist/bin/trail.js" ] && [ ! -e "$S6_POS/a/app" ] &&
+	[ "$("$S6_POS/a/bin/trail" --version)" = "trail 0.28.0+gg.bundle" ]; then
+	pass "S6 symlink a/link/../app installs physically into b/app via cd -P"
+else
+	fail "S6 positive symlink physical install failed: $(cat "$TMPDIR_TEST/s6-pos.err")"
+fi
+
 echo "==> Refusal & security tests (must install nothing)"
 
 if [ -n "$TLS_PORT" ]; then
@@ -1053,6 +1133,85 @@ else
 	fail "SIGTERM right after moving bundle backup lost or leaked state: $(cat "$TMPDIR_TEST/app-term.err")"
 fi
 
+# S10: mv completes APP_DIR -> OLD_APP rename, delivers SIGTERM and exits non-zero
+S10_BIN="$TMPDIR_TEST/s10-bin"
+S10_APP="$TMPDIR_TEST/s10-app"
+mkdir -p "$S10_BIN" "$S10_APP"
+printf 'S10_OLD_BUNDLE\n' >"$S10_APP/marker"
+printf 'S10_OLD_TRAIL\n' >"$S10_BIN/trail"
+printf 'S10_OLD_GRAFT\n' >"$S10_BIN/graft"
+chmod 755 "$S10_BIN/trail" "$S10_BIN/graft"
+S10_HIT="$TMPDIR_TEST/s10.hit"
+MV_S10_SHIM="$SHIM_BASE/mv-s10"
+make_curl_shim "$MV_S10_SHIM" "tag"
+cat >"$MV_S10_SHIM/mv" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "-f" ] && [ "\${2:-}" = "--" ]; then
+	case "\${4:-}" in
+	*s10-app.old.*)
+		if [ ! -f "$S10_HIT" ]; then
+			"$REAL_MV" "\$@"
+			: >"$S10_HIT"
+			kill -TERM "\$PPID"
+			sleep 1
+			exit 1
+		fi
+		;;
+	esac
+fi
+exec "$REAL_MV" "\$@"
+EOF
+chmod 755 "$MV_S10_SHIM/mv"
+
+if PATH="$MV_S10_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s10" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S10_BIN" GG_APP_DIR="$S10_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s10.err"; then
+	fail "S10 completed backup rename + SIGTERM + non-zero exit should exit non-zero"
+elif [ -f "$S10_HIT" ] && [ "$(cat "$S10_APP/marker")" = "S10_OLD_BUNDLE" ] && [ ! -e "$S10_APP/dist" ] &&
+	[ "$(cat "$S10_BIN/trail")" = "S10_OLD_TRAIL" ] && [ "$(cat "$S10_BIN/graft")" = "S10_OLD_GRAFT" ] &&
+	[ ! -e "$S10_BIN/.grievousgreps-install.lock" ] && [ ! -e "$TMPDIR_TEST/.s10-app.grievousgreps-install.lock" ] &&
+	[ -z "$(find "$TMPDIR_TEST" -maxdepth 1 \( -name 's10-app.new.*' -o -name 's10-app.old.*' \))" ]; then
+	pass "S10 completed APP_DIR->OLD_APP rename + SIGTERM + non-zero exit restores original bundle cleanly"
+else
+	fail "S10 completed backup rename lost bundle or leaked state: $(cat "$TMPDIR_TEST/s10.err")"
+fi
+
+# S10b: fresh install mv completes STAGING_APP -> APP_DIR, delivers SIGTERM and exits non-zero
+S10B_BIN="$TMPDIR_TEST/s10b-bin"
+S10B_APP="$TMPDIR_TEST/s10b-app"
+mkdir -p "$S10B_BIN"
+S10B_HIT="$TMPDIR_TEST/s10b.hit"
+MV_S10B_SHIM="$SHIM_BASE/mv-s10b"
+make_curl_shim "$MV_S10B_SHIM" "tag"
+cat >"$MV_S10B_SHIM/mv" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "-f" ] && [ "\${2:-}" = "--" ]; then
+	case "\${3:-}" in
+	*s10b-app.new.*)
+		if [ ! -f "$S10B_HIT" ]; then
+			"$REAL_MV" "\$@"
+			: >"$S10B_HIT"
+			kill -TERM "\$PPID"
+			sleep 1
+			exit 1
+		fi
+		;;
+	esac
+fi
+exec "$REAL_MV" "\$@"
+EOF
+chmod 755 "$MV_S10B_SHIM/mv"
+
+if PATH="$MV_S10B_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s10b" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S10B_BIN" GG_APP_DIR="$S10B_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s10b.err"; then
+	fail "S10b fresh bundle move + SIGTERM + non-zero exit should exit non-zero"
+elif [ -f "$S10B_HIT" ] && [ ! -e "$S10B_APP" ] && [ ! -e "$S10B_BIN/trail" ] &&
+	[ ! -e "$S10B_BIN/.grievousgreps-install.lock" ] && [ ! -e "$TMPDIR_TEST/.s10b-app.grievousgreps-install.lock" ] &&
+	[ -z "$(find "$TMPDIR_TEST" -maxdepth 1 \( -name 's10b-app.new.*' -o -name 's10b-app.old.*' \))" ]; then
+	pass "S10b fresh bundle move + SIGTERM + non-zero exit cleans fresh bundle and locks"
+else
+	fail "S10b fresh bundle move + SIGTERM leaked state: $(cat "$TMPDIR_TEST/s10b.err")"
+fi
+
 # S3a: SIGTERM immediately after restore_app backup rename during rollback_install
 S3_BIN="$TMPDIR_TEST/s3-bin"
 S3_APP="$TMPDIR_TEST/s3-app"
@@ -1215,6 +1374,85 @@ else
 	fail "SIGTERM inside app mkdir lock window leaked locks: $(cat "$TMPDIR_TEST/s4b.err" "$TMPDIR_TEST/s4b-next.err" 2>/dev/null || true)"
 fi
 
+# S4c: foreground process-group SIGTERM during mkdir lock creation preserves child completion and cleans locks
+S4C_BIN="$TMPDIR_TEST/s4c-bin"
+S4C_APP="$TMPDIR_TEST/s4c-app"
+mkdir -p "$S4C_BIN" "$S4C_APP"
+printf 'S4C_OLD_BUNDLE\n' >"$S4C_APP/marker"
+printf 'S4C_OLD_TRAIL\n' >"$S4C_BIN/trail"
+printf 'S4C_OLD_GRAFT\n' >"$S4C_BIN/graft"
+chmod 755 "$S4C_BIN/trail" "$S4C_BIN/graft"
+S4C_HIT="$TMPDIR_TEST/s4c.hit"
+S4C_SURVIVED="$TMPDIR_TEST/s4c.survived"
+MKDIR_S4C_SHIM="$SHIM_BASE/mkdir-s4c"
+make_curl_shim "$MKDIR_S4C_SHIM" "tag"
+cat >"$MKDIR_S4C_SHIM/mkdir" <<EOF
+#!/bin/sh
+"$REAL_MKDIR" "\$@"
+rc=\$?
+case "\$*" in
+*.grievousgreps-install.lock*)
+	if [ "\$rc" -eq 0 ] && [ ! -f "$S4C_HIT" ]; then
+		: >"$S4C_HIT"
+		kill -TERM 0
+		sleep 0.2
+		: >"$S4C_SURVIVED"
+	fi
+	;;
+esac
+exit "\$rc"
+EOF
+chmod 755 "$MKDIR_S4C_SHIM/mkdir"
+
+if PATH="$MKDIR_S4C_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s4c" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S4C_BIN" GG_APP_DIR="$S4C_APP" run_new_session "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s4c.err"; then
+	fail "S4c process-group SIGTERM during mkdir lock acquisition should exit non-zero"
+elif [ -f "$S4C_HIT" ] && [ -f "$S4C_SURVIVED" ] &&
+	[ ! -e "$S4C_BIN/.grievousgreps-install.lock" ] && [ ! -e "$TMPDIR_TEST/.s4c-app.grievousgreps-install.lock" ] &&
+	[ "$(cat "$S4C_APP/marker")" = "S4C_OLD_BUNDLE" ] &&
+	PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s4c-next" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S4C_BIN" GG_APP_DIR="$S4C_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s4c-next.err" &&
+	[ "$("$S4C_BIN/trail" --version)" = "trail 0.28.0+gg.bundle" ]; then
+	pass "S4c process-group SIGTERM during mkdir lock creation protects child, cleans locks and next install succeeds"
+else
+	fail "S4c process-group SIGTERM during mkdir leaked locks or blocked next install: $(cat "$TMPDIR_TEST/s4c.err" "$TMPDIR_TEST/s4c-next.err" 2>/dev/null || true)"
+fi
+
+# S4d: foreground process-group SIGINT before rm lock removal protects child and removes locks
+S4D_BIN="$TMPDIR_TEST/s4d-bin"
+S4D_APP="$TMPDIR_TEST/s4d-app"
+mkdir -p "$S4D_BIN" "$S4D_APP"
+S4D_HIT="$TMPDIR_TEST/s4d.hit"
+RM_S4D_SHIM="$SHIM_BASE/rm-s4d"
+make_curl_shim "$RM_S4D_SHIM" "tag"
+cat >"$RM_S4D_SHIM/rm" <<EOF
+#!/bin/sh
+case "\$*" in
+*.grievousgreps-install.lock*)
+	if [ ! -f "$S4D_HIT" ]; then
+		: >"$S4D_HIT"
+		kill -INT 0
+		sleep 0.2
+	fi
+	;;
+esac
+exec "$REAL_RM" "\$@"
+EOF
+chmod 755 "$RM_S4D_SHIM/rm"
+
+if PATH="$RM_S4D_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s4d" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S4D_BIN" GG_APP_DIR="$S4D_APP" run_new_session "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s4d.err"; then
+	fail "S4d process-group SIGINT during release_locks rm should exit non-zero"
+elif [ -f "$S4D_HIT" ] && [ ! -e "$S4D_BIN/.grievousgreps-install.lock" ] &&
+	[ ! -e "$TMPDIR_TEST/.s4d-app.grievousgreps-install.lock" ] &&
+	PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s4d-next" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S4D_BIN" GG_APP_DIR="$S4D_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s4d-next.err" &&
+	[ "$("$S4D_BIN/trail" --version)" = "trail 0.28.0+gg.bundle" ]; then
+	pass "S4d process-group SIGINT before rm lock removal completes removal and next install succeeds"
+else
+	fail "S4d process-group SIGINT during rm leaked locks: $(cat "$TMPDIR_TEST/s4d.err" "$TMPDIR_TEST/s4d-next.err" 2>/dev/null || true)"
+fi
+
 # S5: Identical-content mode-0700 binary and symlink identity preserved on rollback
 S5_BIN="$TMPDIR_TEST/s5-bin"
 mkdir -p "$S5_BIN"
@@ -1258,7 +1496,7 @@ else
 	fi
 fi
 
-# Evidence Gap 3: foreground SIGHUP and SIGINT rollback tests
+# Evidence Gap 3: foreground SIGHUP and SIGINT rollback tests (mv succeeds with 0; signal alone triggers rollback)
 for fg_sig in HUP INT; do
 	FG_BIN="$TMPDIR_TEST/fg-${fg_sig}-bin"
 	FG_APP="$TMPDIR_TEST/fg-${fg_sig}-app"
@@ -1274,10 +1512,14 @@ for fg_sig in HUP INT; do
 #!/bin/sh
 case "\$*" in
 *.graft.new*)
-	: >"$FG_HIT"
-	kill -${fg_sig} "\$PPID"
-	sleep 1
-	exit 1
+	if [ ! -f "$FG_HIT" ]; then
+		"$REAL_MV" "\$@"
+		rc=\$?
+		: >"$FG_HIT"
+		kill -${fg_sig} "\$PPID"
+		sleep 1
+		exit "\$rc"
+	fi
 	;;
 esac
 exec "$REAL_MV" "\$@"
@@ -1293,11 +1535,136 @@ EOF
 		[ ! -e "$FG_BIN/.grievousgreps-install.lock" ] &&
 		[ ! -e "$TMPDIR_TEST/.fg-${fg_sig}-app.grievousgreps-install.lock" ] &&
 		[ -z "$(find "$TMPDIR_TEST" -maxdepth 1 \( -name "fg-${fg_sig}-app.new.*" -o -name "fg-${fg_sig}-app.old.*" \))" ]; then
-		pass "foreground SIG${fg_sig} during replacement restores previous bundle, wrappers and releases locks"
+		pass "foreground SIG${fg_sig} after zero-exit mv triggers rollback and restores previous state"
 	else
 		fail "foreground SIG${fg_sig} rollback incomplete: $(cat "$TMPDIR_TEST/fg-${fg_sig}.err")"
 	fi
 done
+
+# Foreground process-group SIGINT / SIGTERM rollback tests
+for pg_sig in INT TERM; do
+	PG_BIN="$TMPDIR_TEST/pg-${pg_sig}-bin"
+	PG_APP="$TMPDIR_TEST/pg-${pg_sig}-app"
+	mkdir -p "$PG_BIN" "$PG_APP"
+	printf 'PG_OLD_BUNDLE\n' >"$PG_APP/marker"
+	printf 'PG_OLD_TRAIL\n' >"$PG_BIN/trail"
+	printf 'PG_OLD_GRAFT\n' >"$PG_BIN/graft"
+	chmod 755 "$PG_BIN/trail" "$PG_BIN/graft"
+	PG_HIT="$TMPDIR_TEST/pg-${pg_sig}.hit"
+	MV_PG_SHIM="$SHIM_BASE/mv-pg-${pg_sig}"
+	make_curl_shim "$MV_PG_SHIM" "tag"
+	cat >"$MV_PG_SHIM/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.graft.new*)
+	if [ ! -f "$PG_HIT" ]; then
+		"$REAL_MV" "\$@"
+		rc=\$?
+		: >"$PG_HIT"
+		kill -${pg_sig} 0
+		sleep 1
+		exit "\$rc"
+	fi
+	;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+	chmod 755 "$MV_PG_SHIM/mv"
+
+	if PATH="$MV_PG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-pg-${pg_sig}" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+		GG_INSTALL_DIR="$PG_BIN" GG_APP_DIR="$PG_APP" run_new_session "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/pg-${pg_sig}.err"; then
+		fail "process-group SIG${pg_sig} during replacement should exit non-zero"
+	elif [ -f "$PG_HIT" ] && [ "$(cat "$PG_APP/marker")" = "PG_OLD_BUNDLE" ] &&
+		[ "$(cat "$PG_BIN/trail")" = "PG_OLD_TRAIL" ] && [ "$(cat "$PG_BIN/graft")" = "PG_OLD_GRAFT" ] &&
+		[ ! -e "$PG_BIN/.trail.new" ] && [ ! -e "$PG_BIN/.trail.old" ] &&
+		[ ! -e "$PG_BIN/.grievousgreps-install.lock" ] &&
+		[ ! -e "$TMPDIR_TEST/.pg-${pg_sig}-app.grievousgreps-install.lock" ] &&
+		[ -z "$(find "$TMPDIR_TEST" -maxdepth 1 \( -name "pg-${pg_sig}-app.new.*" -o -name "pg-${pg_sig}-app.old.*" \))" ]; then
+		pass "process-group SIG${pg_sig} after zero-exit mv restores previous bundle, wrappers and locks"
+	else
+		fail "process-group SIG${pg_sig} rollback incomplete: $(cat "$TMPDIR_TEST/pg-${pg_sig}.err")"
+	fi
+done
+
+# S11: continuous executable availability at pre-swap and mid-swap barriers + untouched binary preservation
+S11_BIN="$TMPDIR_TEST/s11-bin"
+mkdir -p "$S11_BIN"
+cat >"$S11_BIN/trail" <<'EOF'
+#!/bin/sh
+echo 'S11_OLD_TRAIL'
+EOF
+cat >"$S11_BIN/graft" <<'EOF'
+#!/bin/sh
+echo 'S11_OLD_GRAFT'
+EOF
+chmod 755 "$S11_BIN/trail" "$S11_BIN/graft"
+S11_BARRIER_LOG="$TMPDIR_TEST/s11.barriers"
+MV_S11_SHIM="$SHIM_BASE/mv-s11"
+make_curl_shim "$MV_S11_SHIM" "tag"
+cat >"$MV_S11_SHIM/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.trail.new*)
+	if [ -e "$S11_BIN/trail" ] && [ -x "$S11_BIN/trail" ] &&
+		[ -e "$S11_BIN/graft" ] && [ -x "$S11_BIN/graft" ] &&
+		[ "\$("$S11_BIN/trail")" = "S11_OLD_TRAIL" ] &&
+		[ "\$("$S11_BIN/graft")" = "S11_OLD_GRAFT" ]; then
+		printf 'pre=ok\n' >>"$S11_BARRIER_LOG"
+	else
+		printf 'pre=fail\n' >>"$S11_BARRIER_LOG"
+	fi
+	;;
+*.graft.new*)
+	if [ -e "$S11_BIN/trail" ] && [ -x "$S11_BIN/trail" ] &&
+		[ -e "$S11_BIN/graft" ] && [ -x "$S11_BIN/graft" ] &&
+		[ "\$("$S11_BIN/graft")" = "S11_OLD_GRAFT" ]; then
+		printf 'mid=ok\n' >>"$S11_BARRIER_LOG"
+	else
+		printf 'mid=fail\n' >>"$S11_BARRIER_LOG"
+	fi
+	;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+chmod 755 "$MV_S11_SHIM/mv"
+
+if PATH="$MV_S11_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s11" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+	GG_INSTALL_DIR="$S11_BIN" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s11.err" &&
+	[ "$(tr '\n' ',' <"$S11_BARRIER_LOG")" = "pre=ok,mid=ok," ] &&
+	[ "$("$S11_BIN/trail" --version)" = "trail 0.28.0+gg.release" ] &&
+	[ "$("$S11_BIN/graft" --version)" = "graft 0.28.0+gg.release" ]; then
+	pass "S11 trail and graft remain continuously present and executable across pre-swap and mid-swap barriers"
+else
+	fail "S11 pre-swap availability barrier failed (log=$(cat "$S11_BARRIER_LOG" 2>/dev/null || true)): $(cat "$TMPDIR_TEST/s11.err")"
+fi
+
+S11B_BIN="$TMPDIR_TEST/s11b-bin"
+mkdir -p "$S11B_BIN"
+printf 'S11B_OLD_TRAIL\n' >"$S11B_BIN/trail"
+printf 'S11B_OLD_GRAFT\n' >"$S11B_BIN/graft"
+chmod 755 "$S11B_BIN/trail" "$S11B_BIN/graft"
+S11B_GRAFT_INO=$(python3 -c 'import os, sys; print(os.lstat(sys.argv[1]).st_ino)' "$S11B_BIN/graft")
+MV_S11B_SHIM="$SHIM_BASE/mv-s11b"
+make_curl_shim "$MV_S11B_SHIM" "tag"
+cat >"$MV_S11B_SHIM/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.trail.new*) exit 1 ;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+chmod 755 "$MV_S11B_SHIM/mv"
+
+if PATH="$MV_S11B_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s11b" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+	GG_INSTALL_DIR="$S11B_BIN" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s11b.err"; then
+	fail "S11b failed trail swap should exit non-zero"
+elif [ "$(cat "$S11B_BIN/trail")" = "S11B_OLD_TRAIL" ] && [ "$(cat "$S11B_BIN/graft")" = "S11B_OLD_GRAFT" ] &&
+	[ "$(python3 -c 'import os, sys; print(os.lstat(sys.argv[1]).st_ino)' "$S11B_BIN/graft")" = "$S11B_GRAFT_INO" ] &&
+	[ ! -e "$S11B_BIN/.trail.old" ] && [ ! -e "$S11B_BIN/.graft.old" ] && [ ! -e "$S11B_BIN/.trail.new" ]; then
+	pass "S11b rollback preserves untouched graft inode when trail swap fails"
+else
+	fail "S11b untouched binary inode changed or backups leaked: $(cat "$TMPDIR_TEST/s11b.err")"
+fi
 
 CONC_BIN="$TMPDIR_TEST/conc-bin"
 mkdir -p "$CONC_BIN"

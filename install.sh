@@ -148,16 +148,45 @@ EOF
 
 	[ -n "$INSTALL_DIR" ] || fail "--dir cannot be empty."
 	[ -n "$APP_DIR" ] || fail "bundle directory cannot be empty."
-	while [ "$INSTALL_DIR" != "/" ] && [ "${INSTALL_DIR%/}" != "$INSTALL_DIR" ]; do
-		INSTALL_DIR="${INSTALL_DIR%/}"
-	done
-	while [ "$APP_DIR" != "/" ] && [ "${APP_DIR%/}" != "$APP_DIR" ]; do
-		APP_DIR="${APP_DIR%/}"
-	done
-	[ "$APP_DIR" != "/" ] || fail "bundle directory cannot be /."
 
-	case "$INSTALL_DIR" in -*) INSTALL_DIR="./$INSTALL_DIR" ;; esac
-	case "$APP_DIR" in -*) APP_DIR="./$APP_DIR" ;; esac
+	NL=$(printf '\n_')
+	NL="${NL%_}"
+	CR=$(printf '\r')
+
+	reject_control_path() {
+		path_label="$1"
+		path_val="$2"
+		case "$path_val" in
+		*"$NL"* | *"$CR"*)
+			fail "$path_label cannot contain newline or carriage-return characters."
+			;;
+		esac
+	}
+
+	ascii_tolower() {
+		str="$1"
+		LOWER_VAL=""
+		case "$str" in
+		*[A-Z]*) ;;
+		*)
+			LOWER_VAL="$str"
+			return 0
+			;;
+		esac
+		while [ -n "$str" ]; do
+			rest="${str#?}"
+			ch="${str%"$rest"}"
+			case "$ch" in
+			A) ch=a ;; B) ch=b ;; C) ch=c ;; D) ch=d ;; E) ch=e ;; F) ch=f ;;
+			G) ch=g ;; H) ch=h ;; I) ch=i ;; J) ch=j ;; K) ch=k ;; L) ch=l ;;
+			M) ch=m ;; N) ch=n ;; O) ch=o ;; P) ch=p ;; Q) ch=q ;; R) ch=r ;;
+			S) ch=s ;; T) ch=t ;; U) ch=u ;; V) ch=v ;; W) ch=w ;; X) ch=x ;;
+			Y) ch=y ;; Z) ch=z ;;
+			esac
+			LOWER_VAL="$LOWER_VAL$ch"
+			str="$rest"
+		done
+	}
 
 	resolve_physical_path() {
 		p="$1"
@@ -170,7 +199,9 @@ EOF
 		case "$p" in
 		/*) ;;
 		*)
-			cur=$(pwd -P) || return 1
+			cur=$(pwd -P && printf x) || return 1
+			cur="${cur%x}"
+			cur="${cur%"$NL"}"
 			if [ "$cur" = "/" ]; then
 				p="/$p"
 			else
@@ -179,8 +210,10 @@ EOF
 			;;
 		esac
 		if [ -d "$p" ]; then
-			if resolved=$(unset CDPATH; cd -- "$p" 2>/dev/null && pwd -P); then
-				printf '%s\n' "$resolved"
+			if resolved=$(unset CDPATH; cd -P -- "$p" 2>/dev/null && pwd -P && printf x); then
+				resolved="${resolved%x}"
+				resolved="${resolved%"$NL"}"
+				printf '%sx' "$resolved"
 				return 0
 			fi
 		fi
@@ -188,16 +221,18 @@ EOF
 		suffix=""
 		while [ "$probe" != "/" ] && [ -n "$probe" ]; do
 			if [ -d "$probe" ]; then
-				if resolved=$(unset CDPATH; cd -- "$probe" 2>/dev/null && pwd -P); then
+				if resolved=$(unset CDPATH; cd -P -- "$probe" 2>/dev/null && pwd -P && printf x); then
+					resolved="${resolved%x}"
+					resolved="${resolved%"$NL"}"
 					case "$suffix" in
 					*/.. | */../*) return 1 ;;
 					esac
 					if [ "$resolved" = "/" ]; then
-						printf '/%s\n' "${suffix#/}"
+						printf '/%sx' "${suffix#/}"
 					elif [ -n "$suffix" ]; then
-						printf '%s%s\n' "$resolved" "$suffix"
+						printf '%s%sx' "$resolved" "$suffix"
 					else
-						printf '%s\n' "$resolved"
+						printf '%sx' "$resolved"
 					fi
 					return 0
 				fi
@@ -218,30 +253,46 @@ EOF
 		*/.. | */../*) return 1 ;;
 		esac
 		if [ -n "$suffix" ]; then
-			printf '%s\n' "$suffix"
+			printf '%sx' "$suffix"
 		else
-			printf '/\n'
+			printf '/x'
 		fi
 	}
 
 	check_non_overlapping_dirs() {
-		if [ "$INSTALL_DIR" = "$APP_DIR" ]; then
+		cmp_install="$INSTALL_DIR"
+		cmp_app="$APP_DIR"
+		case "$(uname -s 2>/dev/null || true)" in
+		Darwin)
+			ascii_tolower "$INSTALL_DIR"
+			cmp_install="$LOWER_VAL"
+			ascii_tolower "$APP_DIR"
+			cmp_app="$LOWER_VAL"
+			;;
+		esac
+		if [ "$cmp_install" = "$cmp_app" ]; then
 			fail "GG_INSTALL_DIR and GG_APP_DIR cannot be the same directory ($INSTALL_DIR)."
 		fi
-		case "$APP_DIR/" in
-		"$INSTALL_DIR/"*)
+		case "$cmp_app/" in
+		"$cmp_install/"*)
 			fail "GG_APP_DIR ($APP_DIR) cannot be inside GG_INSTALL_DIR ($INSTALL_DIR)."
 			;;
 		esac
-		case "$INSTALL_DIR/" in
-		"$APP_DIR/"*)
+		case "$cmp_install/" in
+		"$cmp_app/"*)
 			fail "GG_INSTALL_DIR ($INSTALL_DIR) cannot be inside GG_APP_DIR ($APP_DIR)."
 			;;
 		esac
 	}
 
+	reject_control_path "GG_INSTALL_DIR" "$INSTALL_DIR"
+	reject_control_path "GG_APP_DIR" "$APP_DIR"
 	INSTALL_DIR=$(resolve_physical_path "$INSTALL_DIR") || fail "could not resolve install directory: $INSTALL_DIR"
+	INSTALL_DIR="${INSTALL_DIR%x}"
 	APP_DIR=$(resolve_physical_path "$APP_DIR") || fail "could not resolve bundle directory: $APP_DIR"
+	APP_DIR="${APP_DIR%x}"
+	reject_control_path "GG_INSTALL_DIR" "$INSTALL_DIR"
+	reject_control_path "GG_APP_DIR" "$APP_DIR"
 	[ "$APP_DIR" != "/" ] || fail "bundle directory cannot be /."
 	[ "$INSTALL_DIR" != "/" ] || fail "install directory cannot be /."
 	check_non_overlapping_dirs
@@ -374,20 +425,27 @@ EOF
 		exit 0
 	}
 
+	run_shielded() {
+		(
+			trap '' HUP INT TERM
+			exec "$@"
+		)
+	}
+
 	restore_bins() {
 		for bin in $BIN_LIST; do
-			if [ -e "$INSTALL_DIR/.$bin.old" ] || [ -L "$INSTALL_DIR/.$bin.old" ]; then
-				if ! mv -f -- "$INSTALL_DIR/.$bin.old" "$INSTALL_DIR/$bin"; then
-					KEEP_OLD=1
-					printf 'grievousgreps install: old %s kept at %s\n' "$bin" "$INSTALL_DIR/.$bin.old" >&2
+			case " ${BINS_REPLACED:-} " in
+			*" $bin "*)
+				if [ -e "$INSTALL_DIR/.$bin.old" ] || [ -L "$INSTALL_DIR/.$bin.old" ]; then
+					if ! run_shielded mv -f -- "$INSTALL_DIR/.$bin.old" "$INSTALL_DIR/$bin"; then
+						KEEP_OLD=1
+						printf 'grievousgreps install: old %s kept at %s\n' "$bin" "$INSTALL_DIR/.$bin.old" >&2
+					fi
+				else
+					run_shielded rm -f -- "$INSTALL_DIR/$bin" || true
 				fi
-			else
-				case " ${BINS_REPLACED:-} " in
-				*" $bin "*)
-					rm -f -- "$INSTALL_DIR/$bin" || true
-					;;
-				esac
-			fi
+				;;
+			esac
 		done
 		BINS_REPLACED=""
 	}
@@ -396,13 +454,19 @@ EOF
 		[ -n "${APP_RENAMED:-}${APP_INSTALLED:-}" ] || return 0
 		if [ -n "${OLD_APP:-}" ] && [ -d "$OLD_APP" ]; then
 			if [ -d "$APP_DIR" ]; then
-				rm -rf -- "$APP_DIR" || {
+				run_shielded rm -rf -- "$APP_DIR" || {
 					KEEP_OLD_APP=1
 					printf 'grievousgreps install: old bundle kept at %s\n' "$OLD_APP" >&2
 					return 1
 				}
 			fi
-			if mv -f -- "$OLD_APP" "$APP_DIR"; then
+			if run_shielded mv -f -- "$OLD_APP" "$APP_DIR"; then
+				APP_INSTALLED=""
+				APP_RENAMED=""
+				OLD_APP=""
+				return 0
+			fi
+			if [ -d "$APP_DIR" ] && [ ! -e "$OLD_APP" ] && [ ! -L "$OLD_APP" ]; then
 				APP_INSTALLED=""
 				APP_RENAMED=""
 				OLD_APP=""
@@ -412,10 +476,26 @@ EOF
 			printf 'grievousgreps install: old bundle kept at %s\n' "$OLD_APP" >&2
 			return 1
 		elif [ -n "${APP_INSTALLED:-}" ] && [ -d "$APP_DIR" ]; then
-			rm -rf -- "$APP_DIR" || true
+			run_shielded rm -rf -- "$APP_DIR" || true
 		fi
 		APP_INSTALLED=""
 		APP_RENAMED=""
+	}
+
+	reconcile_rollback_state() {
+		[ -z "${COMMITTED:-}" ] && [ -z "${KEEP_OLD_APP:-}" ] || return 0
+		if [ -n "${OLD_APP:-}" ] && [ -d "$OLD_APP" ]; then
+			if [ ! -e "$APP_DIR" ] && [ ! -L "$APP_DIR" ]; then
+				APP_RENAMED=1
+				RENAMING=1
+			elif [ -n "${STAGING_APP:-}" ] && [ ! -e "$STAGING_APP" ] && [ ! -L "$STAGING_APP" ] && [ -d "$APP_DIR" ]; then
+				APP_RENAMED=1
+				APP_INSTALLED=1
+				RENAMING=1
+			fi
+		elif [ -n "${APP_INSTALLED:-}" ] && [ -d "$APP_DIR" ]; then
+			RENAMING=1
+		fi
 	}
 
 	flush_pending_signal() {
@@ -448,15 +528,21 @@ EOF
 		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
 		if [ -n "${LOCK_APP:-}" ]; then
 			if [ -d "$LOCK_APP" ]; then
-				rm -rf -- "$LOCK_APP" || true
+				if run_shielded rm -rf -- "$LOCK_APP"; then
+					LOCK_APP=""
+				fi
+			else
+				LOCK_APP=""
 			fi
-			LOCK_APP=""
 		fi
 		if [ -n "${LOCK_BIN:-}" ]; then
 			if [ -d "$LOCK_BIN" ]; then
-				rm -rf -- "$LOCK_BIN" || true
+				if run_shielded rm -rf -- "$LOCK_BIN"; then
+					LOCK_BIN=""
+				fi
+			else
+				LOCK_BIN=""
 			fi
-			LOCK_BIN=""
 		fi
 		SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
 		if [ "${IN_CLEANUP:-0}" -eq 0 ]; then
@@ -468,7 +554,7 @@ EOF
 		if [ -n "${STAGING_APP:-}" ] && { [ -e "$STAGING_APP" ] || [ -L "$STAGING_APP" ]; }; then
 			rm -rf -- "$STAGING_APP" || true
 		fi
-		if [ -n "${OLD_APP:-}" ] && { [ -e "$OLD_APP" ] || [ -L "$OLD_APP" ]; } && [ -z "${APP_RENAMED:-}" ] && [ -z "${KEEP_OLD_APP:-}" ]; then
+		if [ -n "${OLD_APP:-}" ] && { [ -e "$OLD_APP" ] || [ -L "$OLD_APP" ]; } && [ -z "${APP_RENAMED:-}" ] && [ -z "${KEEP_OLD_APP:-}" ] && { [ -n "${COMMITTED:-}" ] || [ -e "$APP_DIR" ] || [ -L "$APP_DIR" ]; }; then
 			rm -rf -- "$OLD_APP" || true
 			OLD_APP=""
 		fi
@@ -501,6 +587,7 @@ EOF
 		IN_CLEANUP=1
 		trap '' HUP INT TERM
 		trap - EXIT
+		reconcile_rollback_state
 		if [ -n "${RENAMING:-}" ]; then
 			rollback_install
 		fi
@@ -549,7 +636,7 @@ EOF
 		max_ticks=$((LOCK_TIMEOUT * 10))
 		while :; do
 			SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
-			if mkdir -- "$lock_dir" 2>/dev/null; then
+			if run_shielded mkdir -- "$lock_dir" 2>/dev/null; then
 				case "$slot" in
 				bin) LOCK_BIN="$lock_dir" ;;
 				app) LOCK_APP="$lock_dir" ;;
@@ -631,16 +718,21 @@ EOF
 	swap_bins() {
 		for bin in $BIN_LIST; do
 			if [ -e "$INSTALL_DIR/$bin" ] || [ -L "$INSTALL_DIR/$bin" ]; then
-				mv -f -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" || {
+				rm -f -- "$INSTALL_DIR/.$bin.old"
+				if ! run_shielded cp -P -p -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old"; then
 					rollback_install
 					fail "could not keep backup of $INSTALL_DIR/$bin; nothing was installed."
-				}
+				fi
 			fi
 		done
 		for bin in $BIN_LIST; do
 			SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
+			prev_replaced="$BINS_REPLACED"
 			BINS_REPLACED="$BINS_REPLACED $bin"
-			if ! mv -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/$bin"; then
+			if ! run_shielded mv -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/$bin"; then
+				if [ -e "$INSTALL_DIR/.$bin.new" ] || [ -L "$INSTALL_DIR/.$bin.new" ]; then
+					BINS_REPLACED="$prev_replaced"
+				fi
 				SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
 				flush_pending_signal
 				rollback_install
@@ -691,7 +783,13 @@ EOF
 		if [ -d "$APP_DIR" ]; then
 			SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
 			APP_RENAMED=1
-			if ! mv -f -- "$APP_DIR" "$OLD_APP"; then
+			if ! run_shielded mv -f -- "$APP_DIR" "$OLD_APP"; then
+				if [ ! -e "$APP_DIR" ] && [ ! -L "$APP_DIR" ] && [ -d "$OLD_APP" ]; then
+					SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+					flush_pending_signal
+					rollback_install
+					fail "could not replace existing bundle at $APP_DIR; previous install restored."
+				fi
 				APP_RENAMED=""
 				RENAMING=""
 				SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
@@ -703,8 +801,10 @@ EOF
 		fi
 		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
 		APP_INSTALLED=1
-		if ! mv -f -- "$STAGING_APP" "$APP_DIR"; then
-			APP_INSTALLED=""
+		if ! run_shielded mv -f -- "$STAGING_APP" "$APP_DIR"; then
+			if [ ! -e "$APP_DIR" ] && [ ! -L "$APP_DIR" ]; then
+				APP_INSTALLED=""
+			fi
 			SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
 			flush_pending_signal
 			rollback_install
