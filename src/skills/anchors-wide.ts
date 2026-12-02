@@ -122,11 +122,11 @@ function headBranch(top: string): string | null {
  * Anything else is not sure: an older branch, a fork, a branch behind (review).
  */
 function ciSpeaks(top: string, ref: string | null): boolean {
+  const branch = headBranch(top);
+  if (!branch || (ref !== null && ref !== branch && ref !== `refs/heads/${branch}`)) return false;
   const git = gitOf(top);
   if (!git || git.reftable || git.sparse || git.remotes.size !== 1) return false;
   const remote = [...git.remotes.keys()][0]!;
-  const branch = headBranch(top);
-  if (!branch || (ref !== null && ref !== branch && ref !== `refs/heads/${branch}`)) return false;
   const def = /^ref:\s*refs\/remotes\/[^/]+\/(\S+)\s*$/.exec(readSmall(join(git.common, 'refs', 'remotes', remote, 'HEAD'), 4096) ?? '');
   if (!def || def[1] !== branch) return false;
   const here = refOid(git, `refs/heads/${branch}`);

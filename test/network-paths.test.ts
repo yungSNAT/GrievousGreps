@@ -78,6 +78,12 @@ test("safe-fs refuses UNC, mixed-slash, device and network-URL targets", (t) => 
   assert.equal(isSameShareTarget("//0.0.0.0/share/repo", "//0.0.0.0/share/repo/.."), false);
   assert.equal(isSameShareTarget("//0.0.0.0/share/repo", "//0.0.0.0/share/.."), false);
   assert.equal(isSameShareTarget("smb://0.0.0.0/share/repo", "smb://0.0.0.0/share/repo/ok.txt"), false);
+  assert.equal(isSameShareTarget("\\\\?\\C:\\repo", "\\\\?\\C:\\repo\\ok.txt"), false);
+  assert.equal(isSameShareTarget("\\\\.\\pipe\\x", "\\\\.\\pipe\\x\\y"), false);
+  assert.equal(isSameShareTarget("///server/share", "///server/share/ok.txt"), false);
+  assert.equal(isSameShareTarget("//server//share", "//server//share/ok.txt"), false);
+  assert.equal(isSameShareTarget("//server/.", "//server/./ok.txt"), false);
+  assert.equal(isSameShareTarget("//server/..", "//server/../ok.txt"), false);
   assert.equal(containedRelativeParts("", "a.ts"), null);
   assert.equal(containedRelativeParts(repo, "a\0b.ts"), null);
   assert.equal(containedRelativeParts("//0.0.0.0/share/repo", "/etc/passwd"), null);
@@ -493,27 +499,111 @@ test("deploy under() and git metadata helpers handle relative gitdirs, malformed
 
   const dirRepo = join(root, "dir-repo");
   mkdirSync(join(dirRepo, ".git", "refs", "heads"), { recursive: true });
+  mkdirSync(join(dirRepo, ".git", "refs", "remotes", "origin"), { recursive: true });
+  mkdirSync(join(dirRepo, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(dirRepo, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/example/dir\n');
+  writeFileSync(join(dirRepo, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(dirRepo, ".git", "refs", "remotes", "origin", "HEAD"), "ref: refs/remotes/origin/main\n");
+  writeFileSync(join(dirRepo, ".git", "refs", "remotes", "origin", "main"), `${"a".repeat(40)}\n`);
   writeFileSync(join(dirRepo, ".git", "refs", "heads", "main"), `${"a".repeat(40)}\n`);
+  writeFileSync(join(dirRepo, ".github", "workflows", "ci.yml"), "name: CI\n");
   assert.notEqual(refsStamp(dirRepo), "");
 
   const relWt = join(root, "rel-wt");
   mkdirSync(join(relWt, "actual-git", "refs", "heads"), { recursive: true });
+  mkdirSync(join(relWt, "actual-git", "refs", "remotes", "origin"), { recursive: true });
+  mkdirSync(join(relWt, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(relWt, "actual-git", "config"), '[remote "origin"]\n\turl = https://github.com/example/rel\n');
+  writeFileSync(join(relWt, "actual-git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(relWt, "actual-git", "refs", "remotes", "origin", "HEAD"), "ref: refs/remotes/origin/main\n");
+  writeFileSync(join(relWt, "actual-git", "refs", "remotes", "origin", "main"), `${"b".repeat(40)}\n`);
   writeFileSync(join(relWt, "actual-git", "refs", "heads", "main"), `${"b".repeat(40)}\n`);
+  writeFileSync(join(relWt, ".github", "workflows", "ci.yml"), "name: CI\n");
   writeFileSync(join(relWt, ".git"), "gitdir: ./actual-git\n");
   assert.notEqual(refsStamp(relWt), "");
 
   const badWt = join(root, "bad-wt");
-  mkdirSync(badWt, { recursive: true });
+  mkdirSync(join(badWt, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(badWt, ".github", "workflows", "ci.yml"), "name: CI\n");
   writeFileSync(join(badWt, ".git"), "not-a-gitdir-line\n");
   assert.equal(remoteKey(badWt), null);
-  const wideSkill: ParsedSkill = { name: "wide-test", description: "test", anchors: ["missing.ts"] } as ParsedSkill;
+  const wideSkill: ParsedSkill = {
+    name: "wide-test",
+    description: "test",
+    meta: { trail: "s-000002", scope: "personal", asks: "", version: "1" },
+    steps: [{ n: 1, cmd: "gh workflow run deploy.yml", gated: null, bg: false, wait: false }],
+    check: null,
+    checkShows: null,
+    ifFails: [],
+    dontUse: "",
+    params: [],
+    hash: "sha256:x",
+  };
+  assert.deepEqual(wideGone(wideSkill, dirRepo, {}, { scan: false }).map((a) => a.name), ["deploy.yml"]);
+  assert.deepEqual(wideGone(wideSkill, relWt, {}, { scan: false }).map((a) => a.name), ["deploy.yml"]);
   assert.deepEqual(wideGone(wideSkill, badWt, {}, { scan: false }), []);
 
+  const uncWt = join(root, "unc-wt");
+  mkdirSync(join(uncWt, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(uncWt, ".github", "workflows", "ci.yml"), "name: CI\n");
+  writeFileSync(join(uncWt, ".git"), "gitdir: \\\\0.0.0.0\\share\\evil\n");
+  assert.deepEqual(wideGone(wideSkill, uncWt, {}, { scan: false }), []);
+
   const symRepo = join(root, "sym-repo");
-  mkdirSync(symRepo, { recursive: true });
+  mkdirSync(join(symRepo, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(symRepo, ".github", "workflows", "ci.yml"), "name: CI\n");
   if (plantSymlink(t, join(dirRepo, ".git"), join(symRepo, ".git"), "dir")) {
     assert.equal(refsStamp(symRepo), "");
     assert.equal(remoteKey(symRepo), null);
     assert.deepEqual(wideGone(wideSkill, symRepo, {}, { scan: false }), []);
   }
+});
+
+test("isSameShareTarget handles UNC edge cases and long .. sequences in linear time", () => {
+  assert.equal(isSameShareTarget("\\\\?\\unc\\HOST\\SHARE", "//host/share"), true);
+  assert.equal(isSameShareTarget("\\\\?\\unc\\HOST\\SHARE", "//host/share/sub"), true);
+  assert.equal(isSameShareTarget("\\\\?\\UnC/Host\\Share/a\\./b/../c//", "//host/share/a/c/d"), true);
+  assert.equal(isSameShareTarget("//host/share/a", "//host/share"), false);
+  assert.equal(isSameShareTarget("/\\host/share", "\\/host/share/ok.txt"), true);
+  assert.equal(isSameShareTarget("//.hidden/share", "//.hidden/share/ok.txt"), true);
+  assert.equal(isSameShareTarget("//?host/share", "//?host/share/ok.txt"), true);
+
+  for (const bad of [
+    "",
+    "//",
+    "/server/share",
+    "//./pipe",
+    "\\\\.\\pipe\\evil",
+    "\\\\?\\C:\\x",
+    "\\\\?\\UNC",
+    "\\\\?\\UNC\\",
+    "\\\\?\\UNC\\host",
+    "\\\\?\\UNC\\host\\",
+    "\\\\?\\UNC\\\\share",
+    "\\\\?\\UNC\\host\\\\share",
+    "\\\\?\\UNCa\\share",
+    "\\\\server\\\\share",
+    "///server/share",
+    "///.",
+    "///.hidden/share",
+    "//server",
+    "//server/",
+  ]) {
+    assert.equal(isSameShareTarget(bad, bad), false, `self: ${JSON.stringify(bad)}`);
+    assert.equal(isSameShareTarget("//server/share", bad), false, `target: ${JSON.stringify(bad)}`);
+  }
+
+  const start = performance.now();
+  assert.equal(isSameShareTarget("//0.0.0.0/share", `//0.0.0.0/share/${"../".repeat(5_000)}a\nx`), false);
+  assert.equal(
+    isSameShareTarget("//0.0.0.0/share", `\\\\?\\UNC\\0.0.0.0\\share\\${"..\\".repeat(5_000)}a\nx`),
+    false,
+  );
+  assert.equal(isSameShareTarget("//0.0.0.0/share", `//0.0.0.0/share/${"a/../".repeat(5_000)}ok`), true);
+  assert.equal(
+    isSameShareTarget("//0.0.0.0/share", `\\\\?\\UNC\\0.0.0.0\\share\\${"a\\..\\".repeat(5_000)}ok`),
+    true,
+  );
+  assert.equal(isSameShareTarget("//0.0.0.0/share", `//0.0.0.0/share/${"..".repeat(5_000)}/\nx`), true);
+  assert.ok(performance.now() - start < 1_000);
 });

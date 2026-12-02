@@ -90,13 +90,13 @@ export function isNetworkPath(p: string): boolean {
 }
 
 function parseUncShare(p: string): { share: string; rest: string[] } | null {
-  const trimmed = p.trim();
-  const m =
-    /^[\\/]{2}\?[\\/]UNC[\\/]([^\\/]+)[\\/]([^\\/]+)(.*)$/i.exec(trimmed) ??
-    /^[\\/]{2}(?![.?][\\/])([^\\/]+)[\\/]([^\\/]+)(.*)$/.exec(trimmed);
-  if (!m) return null;
+  const norm = p.trim().replaceAll("\\", "/");
+  if (!norm.startsWith("//")) return null;
+  const body = norm.slice(0, 8).toLowerCase() === "//?/unc/" ? norm.slice(8) : norm.slice(2);
+  const [server, share, ...tail] = body.split("/");
+  if (!server || !share || server === "." || server === "?" || share === "." || share === "..") return null;
   const rest: string[] = [];
-  for (const seg of m[3].split(/[\\/]+/)) {
+  for (const seg of tail) {
     if (!seg || seg === ".") continue;
     if (seg === "..") {
       if (rest.length === 0) return null;
@@ -105,7 +105,7 @@ function parseUncShare(p: string): { share: string; rest: string[] } | null {
       rest.push(seg);
     }
   }
-  return { share: `${m[1].toLowerCase()}/${m[2].toLowerCase()}`, rest };
+  return { share: `${server.toLowerCase()}/${share.toLowerCase()}`, rest };
 }
 
 /** Whether `target` stays lexically inside UNC share `base` without leaving its root. */
