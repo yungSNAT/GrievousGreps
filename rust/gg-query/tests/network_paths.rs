@@ -303,3 +303,32 @@ fn via_localhost_share(p: &Path) -> Option<std::path::PathBuf> {
     let cand = std::path::PathBuf::from(format!("\\\\localhost\\{drive}${}", &raw[2..]));
     cand.exists().then_some(cand)
 }
+
+#[cfg(unix)]
+#[test]
+fn crate_source_allows_unmocked_double_slash_share_prefix_on_posix() {
+    let tmp = tempfile::Builder::new()
+        .prefix("gg-unc-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let share_name = tmp.path().file_name().unwrap().to_string_lossy();
+    let unc_repo = std::path::PathBuf::from(format!("//tmp/{share_name}/repo"));
+    let empty_cargo = tmp.path().join("empty_cargo");
+    fs::create_dir_all(tmp.path().join("repo")).unwrap();
+    fs::create_dir_all(&empty_cargo).unwrap();
+    fs::write(
+        tmp.path().join("repo").join("Cargo.lock"),
+        "[[package]]\nname = \"regdep\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+    )
+    .unwrap();
+
+    let rep = resolve_crate_source(&CrateSourceArgs {
+        crate_name: "regdep",
+        repo: &unc_repo,
+        version: None,
+        cargo_home: Some(&empty_cargo),
+        lockfile: Some(&unc_repo.join("Cargo.lock")),
+    })
+    .unwrap();
+    assert_eq!(rep.matches[0].status, ResolutionStatus::NotCached);
+}

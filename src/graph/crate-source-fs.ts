@@ -94,7 +94,7 @@ export function containedRealpath(candidate: string, boundary: string): string |
       if (!lst || lst.isSymbolicLink()) return null;
       if (i < parts.length - 1 && !lst.isDirectory()) return null;
     }
-    const canonCand = realpathSync(cur);
+    const canonCand = isNetworkPath(canonBound) ? safeRealpathAllowSameShare(cur) : realpathSync(cur);
     if (canonCand === canonBound) return canonCand;
     const prefix = canonBound.endsWith(sep) ? canonBound : `${canonBound}${sep}`;
     return canonCand.startsWith(prefix) ? canonCand : null;

@@ -10,7 +10,7 @@ pub(super) use super::lockfile_net::is_network_path;
 pub(super) use super::lockfile_net::is_same_share_candidate;
 #[cfg(not(test))]
 use super::lockfile_net::is_same_share_candidate;
-use super::lockfile_net::{NetKind, classify_path, parse_unc_parts};
+use super::lockfile_net::{NetKind, classify_path, verify_canon_preserving_share};
 use super::manifest::{ReadFileError, read_bounded_regular_file};
 use super::toml_strings::{parse_basic_string, parse_literal_string, parse_simple_toml_key};
 
@@ -130,20 +130,15 @@ fn resolve_lexical_pair(candidate: &Path, boundary: &Path) -> Option<(PathBuf, P
 fn canonicalize_boundary_with<R, C>(
     abs_bound: &Path,
     resolve_dir: R,
-    canon_fn: C,
+    mut canon_fn: C,
 ) -> Option<PathBuf>
 where
     R: FnOnce(&Path) -> std::io::Result<PathBuf>,
-    C: FnOnce(&Path) -> std::io::Result<PathBuf>,
+    C: FnMut(&Path) -> std::io::Result<PathBuf>,
 {
     let safe_bound = resolve_dir(abs_bound).ok()?;
     let canon = canon_fn(&safe_bound).ok()?;
-    if let Some((expected, _)) = parse_unc_parts(abs_bound) {
-        let (actual, _) = parse_unc_parts(&canon)?;
-        (actual == expected).then_some(canon)
-    } else {
-        (!is_network_path(&canon)).then_some(canon)
-    }
+    verify_canon_preserving_share(abs_bound, canon, canon_fn).ok()
 }
 
 fn canonicalize_boundary(abs_bound: &Path) -> Option<PathBuf> {
@@ -174,7 +169,9 @@ pub(super) fn contained_canonical(candidate: &Path, boundary: &Path) -> Option<P
             return None;
         }
     }
-    let canon_cand = fs::canonicalize(&cur).ok()?;
+    let raw_cand = fs::canonicalize(&cur).ok()?;
+    let canon_cand =
+        verify_canon_preserving_share(&canon_bound, raw_cand, |p| fs::canonicalize(p)).ok()?;
     canon_cand.starts_with(&canon_bound).then_some(canon_cand)
 }
 

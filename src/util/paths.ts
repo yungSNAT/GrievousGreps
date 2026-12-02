@@ -128,24 +128,36 @@ export function isSameShareTarget(base: string, target: string): boolean {
 
 const DEFAULT_JOIN_API: Pick<typeof posix, "join" | "sep"> = { join, sep };
 
+function splitUncPrefix(base: string, pathSep: string): { root: string; rest: string[] } | null {
+  const unc = parseUncShare(base);
+  if (!unc) return null;
+  const [srv, sh] = normalizeUncPrefix(base.trim()).slice(2).split(/[\\/]/);
+  return { root: `${pathSep}${pathSep}${srv}${pathSep}${sh}`, rest: unc.rest };
+}
+
 /** Join `parts` onto `base` without letting POSIX `path.join` collapse leading `//server/share`. */
 export function joinPreservingRootWith(
   base: string,
   parts: string[],
   pathApi: Pick<typeof posix, "join" | "sep">,
 ): string {
-  const unc = parseUncShare(base);
+  const unc = splitUncPrefix(base, pathApi.sep);
   if (!unc) return pathApi.join(base, ...parts);
-  const [srv, sh] = normalizeUncPrefix(base.trim()).slice(2).split(/[\\/]/);
-  const root = `${pathApi.sep}${pathApi.sep}${srv}${pathApi.sep}${sh}`;
   const tail = unc.rest.length > 0 ? pathApi.sep + unc.rest.join(pathApi.sep) : pathApi.sep;
   const sub = pathApi.join(tail, ...parts).slice(1);
-  return sub ? `${root}${pathApi.sep}${sub}` : root;
+  return sub ? `${unc.root}${pathApi.sep}${sub}` : unc.root;
 }
 
 /** Join `parts` onto `base`, preserving leading `//server/share` on POSIX as well as Windows. */
 export function joinPreservingRoot(base: string, ...parts: string[]): string {
   return joinPreservingRootWith(base, parts, DEFAULT_JOIN_API);
+}
+
+/** Resolve `base` without collapsing leading `//server/share` on POSIX. */
+export function resolvePreservingRoot(base: string): string {
+  const unc = splitUncPrefix(base, sep);
+  if (!unc) return resolve(normalizeUncPrefix(base));
+  return unc.rest.length > 0 ? `${unc.root}${sep}${unc.rest.join(sep)}` : unc.root;
 }
 
 /**

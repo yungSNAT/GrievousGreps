@@ -105,3 +105,49 @@ pub(super) fn is_same_share_candidate(candidate: &Path, boundary: &Path) -> bool
             .zip(&cand.1)
             .all(|(b, c)| b.eq_ignore_ascii_case(c))
 }
+
+pub(crate) fn verify_canon_preserving_share<F>(
+    expected_input: &Path,
+    canon: PathBuf,
+    mut canon_fn: F,
+) -> std::io::Result<PathBuf>
+where
+    F: FnMut(&Path) -> std::io::Result<PathBuf>,
+{
+    let Some((expected_key, share_root, _)) = parse_unc_share(expected_input) else {
+        return if is_network_path(&canon) {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "resolved to network path",
+            ))
+        } else {
+            Ok(canon)
+        };
+    };
+    if is_network_path(&canon) {
+        let same = parse_unc_parts(&canon).is_some_and(|(actual, _)| actual == expected_key);
+        return same.then_some(canon).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "resolved outside UNC share",
+            )
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let share_canon = canon_fn(&share_root)?;
+        if let Ok(tail) = canon.strip_prefix(&share_canon) {
+            let mut out = share_root;
+            if !tail.as_os_str().is_empty() {
+                out.push(tail);
+            }
+            return Ok(out);
+        }
+    }
+    #[cfg(windows)]
+    let _ = (&mut canon_fn, share_root);
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "resolved outside UNC share",
+    ))
+}

@@ -294,3 +294,87 @@ fn rel_components_rejects_drive_prefix_segments_and_keeps_posix_backslash() {
         );
     }
 }
+
+#[test]
+fn validate_normal_seg_rejects_empty_drive_and_non_normal() {
+    use std::ffi::OsStr;
+
+    assert!(super::validate_normal_seg(OsStr::new("")).is_err());
+    assert!(super::validate_normal_seg(OsStr::new("D:escape")).is_err());
+    assert!(super::validate_normal_seg(OsStr::new("..")).is_err());
+    assert!(super::validate_normal_seg(OsStr::new("a/b")).is_err());
+    assert!(super::validate_normal_seg(OsStr::new("ok")).is_ok());
+}
+
+#[test]
+fn resolve_abs_dir_rejects_drive_prefix_segments_before_probing() {
+    use std::cell::Cell;
+
+    struct CountingFs {
+        probes: Cell<usize>,
+    }
+    impl WalkFs for CountingFs {
+        fn is_symlink(&self, p: &Path) -> io::Result<bool> {
+            self.probes.set(self.probes.get() + 1);
+            let s = p.to_string_lossy().replace('\\', "/");
+            Ok(s.ends_with("/link"))
+        }
+
+        fn read_link(&self, _p: &Path) -> io::Result<PathBuf> {
+            Ok(PathBuf::from("D:escape"))
+        }
+    }
+
+    let fs_count = CountingFs {
+        probes: Cell::new(0),
+    };
+    assert!(
+        super::resolve_abs_dir_with(Path::new("//host/share/D:escape"), true, &fs_count).is_err()
+    );
+    assert_eq!(fs_count.probes.get(), 0);
+
+    assert!(
+        super::resolve_abs_dir_with(Path::new("//host/share/sub/D:escape"), true, &fs_count)
+            .is_err()
+    );
+    assert_eq!(fs_count.probes.get(), 1);
+    assert!(super::resolve_abs_dir_with(Path::new("//host/share/link"), true, &fs_count).is_err());
+
+    let local_root = if cfg!(windows) { "C:\\ws" } else { "/ws" };
+    assert!(
+        super::resolve_abs_dir_with(
+            &PathBuf::from(format!("{local_root}/D:escape")),
+            false,
+            &fs_count,
+        )
+        .is_err()
+    );
+    assert!(
+        super::resolve_abs_dir_with(&Path::new(local_root).join("link"), false, &fs_count).is_err()
+    );
+}
+
+#[test]
+fn resolve_abs_dir_handles_unc_parent_escape_and_symlink_loop() {
+    struct LoopAndParentFs;
+    impl WalkFs for LoopAndParentFs {
+        fn is_symlink(&self, p: &Path) -> io::Result<bool> {
+            let s = p.to_string_lossy();
+            Ok(s.ends_with("loop") || s.ends_with("up"))
+        }
+
+        fn read_link(&self, p: &Path) -> io::Result<PathBuf> {
+            if p.to_string_lossy().ends_with("loop") {
+                Ok(PathBuf::from("loop"))
+            } else {
+                Ok(PathBuf::from("../.."))
+            }
+        }
+    }
+
+    let loop_err = super::resolve_abs_dir_with(Path::new("/ws/./loop"), false, &LoopAndParentFs);
+    assert!(loop_err.is_err());
+    let up_err =
+        super::resolve_abs_dir_with(Path::new("//host/share/sub/up"), true, &LoopAndParentFs);
+    assert!(up_err.is_err());
+}

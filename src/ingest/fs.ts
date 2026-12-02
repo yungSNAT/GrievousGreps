@@ -5,7 +5,7 @@ import { findProgram, spawnSync } from "../util/program.js";
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isNetworkPath } from "../util/paths.js";
-import { readCommonGitDir, readGitDirPointer, safeLstat, walkSafeRealpath } from "../util/safe-fs.js";
+import { readCommonGitDir, readGitDirPointer, readSmall, safeLstat, statOptional, walkSafeRealpath } from "../util/safe-fs.js";
 
 /** Directories that are dependency/build output, never source. */
 export const SKIP_DIRS = new Set([
@@ -163,24 +163,58 @@ export function walkDir(
   return remapWalkPaths(requested, root, files);
 }
 
-const GIT_META_PATHS = ["commondir", "config", "HEAD", "index", "objects", "objects/info", "objects/info/alternates", "info", "info/exclude"];
+const GIT_META_PATHS = [
+  "commondir",
+  "config",
+  "config.worktree",
+  "HEAD",
+  "index",
+  "objects",
+  "objects/info",
+  "objects/info/alternates",
+  "info",
+  "info/exclude",
+];
+
+const GIT_CONFIG_NAMES = new Set(["config", "config.worktree"]);
+
+function hasIncludeDirective(raw: string): boolean {
+  for (const line of raw.split(/\r?\n/)) {
+    const t = line.trim().toLowerCase();
+    if (!t.startsWith("[include")) continue;
+    const rest = t.startsWith("[includeif") ? t.slice(10) : t.slice(8);
+    if (/^[\s"\]]/.test(rest)) return true;
+  }
+  return false;
+}
 
 function isSafeGitMetaDir(gitDir: string): boolean {
   const safeGitDir = readCommonGitDir(gitDir);
   if (!safeGitDir) return false;
   for (const dir of new Set([gitDir, safeGitDir])) {
-    if (GIT_META_PATHS.some((rel) => safeLstat(join(dir, rel))?.isSymbolicLink())) return false;
+    for (const rel of GIT_META_PATHS) {
+      const entry = join(dir, rel);
+      const st = statOptional(entry);
+      if (st === null || st?.isSymbolicLink()) return false;
+      if (st && GIT_CONFIG_NAMES.has(rel)) {
+        if (!st.isFile()) return false;
+        const raw = readSmall(entry);
+        if (raw === null || hasIncludeDirective(raw)) return false;
+      }
+    }
   }
   return true;
 }
 
 /** Verify the nearest ancestor `.git` governing `root` is not a symlink or unsafe pointer. */
 export function hasSafeGitMetadata(root: string): boolean {
+  if (!root || isNetworkPath(root)) return false;
   let cur = resolve(root);
+  if (isNetworkPath(cur)) return false;
   while (true) {
-    if (isNetworkPath(cur)) return false;
     const dot = join(cur, ".git");
-    const st = safeLstat(dot);
+    const st = statOptional(dot);
+    if (st === null) return false;
     if (st) {
       if (st.isDirectory()) return isSafeGitMetaDir(dot);
       if (!st.isFile()) return false;

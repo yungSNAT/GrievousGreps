@@ -22,15 +22,20 @@
 import { type BigIntStats, type Stats, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
-import { containedRelativeParts, isNetworkPath, isSameShareTarget, joinPreservingRoot, normalizeUncPrefix, parseUncShare, sameShareParts } from "./paths.js";
+import { containedRelativeParts, isNetworkPath, isSameShareTarget, joinPreservingRoot, normalizeUncPrefix, parseUncShare, resolvePreservingRoot, sameShareParts, stripTrailingSlashes } from "./paths.js";
 
-/** Non-following stat returning `undefined` on missing entries, `ENOTDIR` or permission errors. */
-export function safeLstat(path: string): Stats | undefined {
+/** Non-following stat returning `undefined` on ENOENT, `Stats` if present, or `null` on I/O/permission errors. */
+export function statOptional(path: string): Stats | undefined | null {
   try {
     return lstatSync(path, { throwIfNoEntry: false });
   } catch {
-    return undefined;
+    return null;
   }
+}
+
+/** Non-following stat returning `undefined` on missing entries, `ENOTDIR` or permission errors. */
+export function safeLstat(path: string): Stats | undefined {
+  return statOptional(path) ?? undefined;
 }
 
 export const MAX_SYMLINK_HOPS = 16;
@@ -133,6 +138,26 @@ function stepSymlink(
   return { cur: target.root ?? cur, queue: [...target.parts, ...queue], hops: hops + 1 };
 }
 
+export function verifyShareRealpath(
+  real: string,
+  shareRoot: string,
+  abs: string,
+  canonShareFn: (p: string) => string = realpathSync,
+  pathSep = sep,
+): string {
+  if (isNetworkPath(real)) {
+    if (!sameShareParts(shareRoot, real)) throw new Error(`refusing network symbolic link: ${abs}`);
+    return real;
+  }
+  if (pathSep === "/") {
+    const canonShare = stripTrailingSlashes(canonShareFn(shareRoot));
+    if (canonShare && (real === canonShare || real.startsWith(`${canonShare}/`))) {
+      return `${stripTrailingSlashes(shareRoot)}${real.slice(canonShare.length)}`;
+    }
+  }
+  throw new Error(`refusing network symbolic link: ${abs}`);
+}
+
 function finishRealpath(
   cur: string,
   abs: string,
@@ -142,9 +167,8 @@ function finishRealpath(
 ): string {
   if (onlyIfLeafSymlink && !sawSymlink) return abs;
   const real = realpathSync(cur);
-  if (shareRoot ? !sameShareParts(shareRoot, real) : isNetworkPath(real)) {
-    throw new Error(`refusing network symbolic link: ${abs}`);
-  }
+  if (shareRoot) return verifyShareRealpath(real, shareRoot, abs);
+  if (isNetworkPath(real)) throw new Error(`refusing network symbolic link: ${abs}`);
   return real;
 }
 
@@ -287,12 +311,14 @@ export function readGitDirPointer(dotGitPath: string, baseDir: string, allowMiss
   return target ? resolvePointerTarget(baseDir, target, allowMissing) : null;
 }
 
-/** Resolve `<gitDir>/commondir`, falling back to `gitDir` when absent and returning null on symlinks or network targets. */
+/** Resolve `<gitDir>/commondir`, falling back to `gitDir` when absent and returning null on symlinks, errors or network targets. */
 export function readCommonGitDir(gitDir: string, requireFile = false): string | null {
   const safeGitDir = resolvePointerTarget(gitDir, ".");
   if (!safeGitDir) return null;
   const path = join(safeGitDir, "commondir");
-  if (!lstatSync(path, { throwIfNoEntry: false })) return requireFile ? null : safeGitDir;
+  const st = statOptional(path);
+  if (st === null) return null;
+  if (!st) return requireFile ? null : safeGitDir;
   const raw = readSmall(path, 4096);
   if (raw === null) return null;
   const rel = raw.trim();
@@ -304,7 +330,13 @@ function resolveParentTarget(base: string, target: string): string {
   if (isNetworkPath(target) && !isSameShareTarget(base, target)) {
     throw new Error(`refusing a network path: ${target}`);
   }
-  const abs = resolve(normalizeUncPrefix(base), normalizeUncPrefix(target));
+  const abs = !isNetworkPath(base)
+    ? resolve(normalizeUncPrefix(base), normalizeUncPrefix(target))
+    : isNetworkPath(target)
+      ? resolvePreservingRoot(target)
+      : isAbsolute(target)
+        ? resolve(normalizeUncPrefix(target))
+        : joinPreservingRoot(resolvePreservingRoot(base), target);
   resolveInside(base, dirname(abs));
   return abs;
 }
@@ -322,16 +354,16 @@ function resolveParentTarget(base: string, target: string): string {
  * upgrade, if that ever changes, is fd-relative I/O (open each directory, then its child).
  */
 export function resolveInside(base: string, target: string): string {
-  const root = resolve(normalizeUncPrefix(base));
+  const root = resolvePreservingRoot(base);
   const parts = containedRelativeParts(base, target);
   if (!parts) {
     const reason = isNetworkPath(target) ? "a network path" : `a path outside ${root}`;
     throw new Error(`refusing ${reason}: ${target}`);
   }
-  const abs = parts.length === 0 ? root : join(root, ...parts);
+  const abs = parts.length === 0 ? root : joinPreservingRoot(root, ...parts);
   let cur = root;
   for (const [i, part] of parts.entries()) {
-    cur = join(cur, part);
+    cur = joinPreservingRoot(cur, part);
     let st;
     try {
       st = lstatSync(cur);

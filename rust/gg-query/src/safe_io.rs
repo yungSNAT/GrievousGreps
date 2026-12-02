@@ -62,24 +62,35 @@ struct WalkState {
     share: Option<(String, PathBuf)>,
 }
 
+fn invalid_input(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, msg)
+}
+
+fn validate_normal_seg(seg: &OsStr) -> io::Result<()> {
+    let b = seg.as_encoded_bytes();
+    let mut comps = Path::new(seg).components();
+    let single_normal = matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(_)), None)
+    );
+    if !single_normal
+        || b.contains(&0)
+        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+    {
+        return Err(invalid_input("refusing unsafe path component"));
+    }
+    Ok(())
+}
+
 fn follow_network_symlink(target: &Path, st: &mut WalkState) -> io::Result<()> {
     let Some((expected_key, share_root)) = &st.share else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "refusing network symbolic link",
-        ));
+        return Err(invalid_input("refusing network symbolic link"));
     };
     let Some((target_key, _, rest)) = crate::crate_source::parse_unc_share(target) else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "refusing network symbolic link",
-        ));
+        return Err(invalid_input("refusing network symbolic link"));
     };
     if &target_key != expected_key {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "refusing network symbolic link",
-        ));
+        return Err(invalid_input("refusing network symbolic link"));
     }
     st.cur = share_root.clone();
     st.depth = 0;
@@ -97,24 +108,17 @@ fn follow_symlink_step(next: &Path, st: &mut WalkState, walk_fs: &dyn WalkFs) ->
     }
     st.hops += 1;
     if st.hops > MAX_SYMLINK_HOPS {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "symbolic link loop",
-        ));
+        return Err(invalid_input("symbolic link loop"));
     }
     let target = walk_fs.read_link(next)?;
     if crate::crate_source::is_network_path(&target) {
         return follow_network_symlink(&target, st);
     }
-    if st.share.is_some()
-        && target
-            .components()
-            .any(|c| matches!(c, Component::Prefix(_) | Component::RootDir))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "refusing network symbolic link",
-        ));
+    let has_root_or_prefix = target
+        .components()
+        .any(|c| matches!(c, Component::Prefix(_) | Component::RootDir));
+    if st.share.is_some() && has_root_or_prefix {
+        return Err(invalid_input("refusing network symbolic link"));
     }
     if st.share.is_none() && target.is_absolute() {
         let (root, steps) = split_abs_steps(&target);
@@ -129,6 +133,11 @@ fn follow_symlink_step(next: &Path, st: &mut WalkState, walk_fs: &dyn WalkFs) ->
         prepend_steps(&mut st.queue, steps);
         return Ok(());
     }
+    if st.share.is_none() && has_root_or_prefix {
+        return Err(invalid_input(
+            "refusing unsafe drive-relative symbolic link",
+        ));
+    }
     let (_, steps) = split_abs_steps(&target);
     prepend_steps(&mut st.queue, steps);
     Ok(())
@@ -136,10 +145,7 @@ fn follow_symlink_step(next: &Path, st: &mut WalkState, walk_fs: &dyn WalkFs) ->
 
 fn reject_network_path(path: &Path) -> io::Result<()> {
     if crate::crate_source::is_network_path(path) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "refusing network path",
-        ));
+        return Err(invalid_input("refusing network path"));
     }
     Ok(())
 }
@@ -157,16 +163,10 @@ fn init_abs_walk(abs: &Path, allow_same_share: bool) -> io::Result<WalkState> {
         });
     }
     if !allow_same_share {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "refusing network path",
-        ));
+        return Err(invalid_input("refusing network path"));
     }
     let Some((key, share_root, rest)) = crate::crate_source::parse_unc_share(abs) else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "refusing network path",
-        ));
+        return Err(invalid_input("refusing network path"));
     };
     let queue = rest
         .into_iter()
@@ -193,16 +193,14 @@ fn resolve_abs_dir_with(
             WalkStep::Parent => {
                 if st.share.is_some() {
                     let Some(prev) = st.depth.checked_sub(1) else {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "refusing network symbolic link",
-                        ));
+                        return Err(invalid_input("refusing network symbolic link"));
                     };
                     st.depth = prev;
                 }
                 st.cur.pop();
             }
             WalkStep::Normal(seg) => {
+                validate_normal_seg(&seg)?;
                 let next = st.cur.join(&seg);
                 if walk_fs.is_symlink(&next)? {
                     follow_symlink_step(&next, &mut st, walk_fs)?;

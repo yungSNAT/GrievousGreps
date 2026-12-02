@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use git::resolve_git;
 use lockfile::{LockPackage, discover_lockfiles, parse_cargo_lock};
-pub(crate) use lockfile_net::{is_network_path, parse_unc_parts, parse_unc_share};
+pub(crate) use lockfile_net::{is_network_path, parse_unc_share, verify_canon_preserving_share};
 use verify::{ResolveOutcome, resolve_path_crate, resolve_registry};
 
 const MAX_RESULTS: usize = 16;
@@ -272,31 +272,18 @@ fn build_match_entry(
 fn resolve_repo_canon_with<R, C>(
     repo: &Path,
     resolve_dir: R,
-    canon_fn: C,
+    mut canon_fn: C,
 ) -> Result<PathBuf, String>
 where
     R: FnOnce(&Path) -> std::io::Result<(PathBuf, bool)>,
-    C: FnOnce(&Path) -> std::io::Result<PathBuf>,
+    C: FnMut(&Path) -> std::io::Result<PathBuf>,
 {
     let (safe_repo, _) =
         resolve_dir(repo).map_err(|e| format!("cannot resolve repo {}: {e}", repo.display()))?;
-    let repo_canon =
+    let canon =
         canon_fn(&safe_repo).map_err(|e| format!("cannot resolve repo {}: {e}", repo.display()))?;
-    if let Some((expected, _)) = parse_unc_parts(repo) {
-        let same = parse_unc_parts(&repo_canon).is_some_and(|(actual, _)| actual == expected);
-        if !same {
-            return Err(format!(
-                "cannot resolve repo {}: resolved outside UNC share",
-                repo.display()
-            ));
-        }
-    } else if is_network_path(&repo_canon) {
-        return Err(format!(
-            "cannot resolve repo {}: resolved to network path",
-            repo.display()
-        ));
-    }
-    Ok(repo_canon)
+    verify_canon_preserving_share(repo, canon, canon_fn)
+        .map_err(|e| format!("cannot resolve repo {}: {e}", repo.display()))
 }
 
 fn resolve_repo_canon(repo: &Path) -> Result<PathBuf, String> {
@@ -467,6 +454,14 @@ mod tests {
         )
         .unwrap_err();
         assert!(local_to_unc.contains("resolved to network path"));
+
+        let unc_to_local = resolve_repo_canon_with(
+            Path::new("//host/share/repo"),
+            |p| Ok((p.to_path_buf(), false)),
+            |_| Ok(PathBuf::from("/other/repo")),
+        )
+        .unwrap_err();
+        assert!(unc_to_local.contains("resolved outside UNC share"));
 
         let pre_err = resolve_repo_canon_with(
             Path::new("//host/share/cross-link"),

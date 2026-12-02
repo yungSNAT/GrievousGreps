@@ -258,3 +258,35 @@ fn canonicalize_boundary_allows_same_share_and_skips_canon_on_cross_share() {
         assert_eq!(lex.1, vec![std::ffi::OsString::from("\\foo.md")]);
     }
 }
+
+#[test]
+fn verify_canon_preserving_share_restores_posix_slash_and_rejects_local_escape() {
+    use super::verify_canon_preserving_share;
+    use std::path::PathBuf;
+
+    let escaped = verify_canon_preserving_share(
+        Path::new("//host/share/repo"),
+        PathBuf::from("/other/repo"),
+        |_| Ok(PathBuf::from("/host/share")),
+    );
+    assert!(escaped.is_err());
+
+    #[cfg(not(windows))]
+    {
+        let restored = verify_canon_preserving_share(
+            Path::new("//host/share/repo"),
+            PathBuf::from("/host/share/repo"),
+            |_| Ok(PathBuf::from("/host/share")),
+        )
+        .unwrap();
+        assert_eq!(restored, PathBuf::from("//host/share/repo"));
+
+        let share_only = verify_canon_preserving_share(
+            Path::new("//host/share"),
+            PathBuf::from("/host/share"),
+            |_| Ok(PathBuf::from("/host/share")),
+        )
+        .unwrap();
+        assert_eq!(share_only, PathBuf::from("//host/share"));
+    }
+}

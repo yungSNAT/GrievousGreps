@@ -5,16 +5,24 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import fs, { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { join, posix, resolve, sep, win32 } from "node:path";
+import { basename, join, posix, resolve, sep, win32 } from "node:path";
 import { tmpRepo, viaShare } from "./helpers.js";
 import { plantSymlink, withFsProbes } from "./network-paths-fixtures.js";
 import { resolveCrateSource } from "../src/graph/crate-source.js";
 import { containedRealpath } from "../src/graph/crate-source-fs.js";
 import { hasRealAncestors, hasSafeGitMetadata, walkDir } from "../src/ingest/fs.js";
-import { joinPreservingRoot, joinPreservingRootWith } from "../src/util/paths.js";
-import { linkLeavingRoot, safeRealpath, safeRealpathAllowSameShare } from "../src/util/safe-fs.js";
+import { joinPreservingRoot, joinPreservingRootWith, resolvePreservingRoot } from "../src/util/paths.js";
+import {
+  linkLeavingRoot,
+  readFileInside,
+  resolveInside,
+  safeRealpath,
+  safeRealpathAllowSameShare,
+  verifyShareRealpath,
+  writeFileInside,
+} from "../src/util/safe-fs.js";
 
 function gitOk(cwd: string, args: string[]): void {
   assert.equal(spawnSync("git", args, { cwd, encoding: "utf8" }).status, 0);
@@ -47,7 +55,15 @@ function fakeRealpath(repoDir: string, p: fs.PathLike, orig: typeof fs.realpathS
 }
 
 function withUncShareMock(repoDir: string, links: Record<string, string>, fn: (realCalls: string[]) => void): void {
-  const real = { lstat: fs.lstatSync, stat: fs.statSync, readlink: fs.readlinkSync, real: fs.realpathSync, opendir: fs.opendirSync, open: fs.openSync };
+  const real = {
+    lstat: fs.lstatSync,
+    stat: fs.statSync,
+    readlink: fs.readlinkSync,
+    real: fs.realpathSync,
+    opendir: fs.opendirSync,
+    open: fs.openSync,
+    readFile: fs.readFileSync,
+  };
   const calls: string[] = [];
   const mocks = [
     mock.method(fs, "lstatSync", (p: fs.PathLike, opts?: fs.StatSyncOptions) => {
@@ -63,6 +79,10 @@ function withUncShareMock(repoDir: string, links: Record<string, string>, fn: (r
       normKey(p).toLowerCase().startsWith(REPO_KEY) ? real.opendir(mapShareRepo(repoDir, normKey(p))) : real.opendir(p)),
     mock.method(fs, "openSync", (p: fs.PathLike, flags: fs.OpenMode) =>
       normKey(p).toLowerCase().startsWith(REPO_KEY) ? real.open(mapShareRepo(repoDir, normKey(p)), flags) : real.open(p, flags)),
+    mock.method(fs, "readFileSync", ((p: fs.PathOrFileDescriptor, opts?: fs.WriteFileOptions) =>
+      typeof p === "string" && normKey(p).toLowerCase().startsWith(REPO_KEY)
+        ? real.readFile(mapShareRepo(repoDir, normKey(p)), opts as never)
+        : real.readFile(p, opts as never)) as typeof fs.readFileSync),
     mock.method(fs, "realpathSync", (p: fs.PathLike) => fakeRealpath(repoDir, p, real.real, calls)),
   ];
   syncBuiltinESMExports();
@@ -242,5 +262,75 @@ test("walkDir shallow and recursive reject tracked-file intermediate symlinks an
       assert.equal(walkDir(badRepo).some((p) => p.endsWith("ok.ts")), true);
       assert.equal(allProbed.some((p) => p.includes("0.0.0.0")), false);
     });
+  }
+});
+
+test("resolvePreservingRoot and verifyShareRealpath preserve UNC shares across separators", () => {
+  assert.equal(normKey(resolvePreservingRoot("//host/share/sub/../repo")), "//host/share/repo");
+  assert.equal(normKey(resolvePreservingRoot("\\\\?\\UNC\\host\\share\\a\\..\\b")), "//host/share/b");
+  assert.equal(normKey(resolvePreservingRoot("//host/share")), "//host/share");
+  assert.equal(resolvePreservingRoot("plain"), resolve("plain"));
+  assert.equal(resolvePreservingRoot("//."), resolve("//."));
+
+  const share = "//host/share";
+  assert.equal(normKey(verifyShareRealpath("//HOST/Share/repo", share, "//host/share/repo")), "//HOST/Share/repo");
+  assert.throws(() => verifyShareRealpath("//evil/share/a", share, "//host/share/a"), /refusing network symbolic link/);
+  assert.equal(
+    normKey(verifyShareRealpath("/host/share/repo", share, "//host/share/repo", () => "/host/share", "/")),
+    "//host/share/repo",
+  );
+  assert.equal(
+    normKey(verifyShareRealpath("/host/share/repo", share, "//host/share/repo", () => "/host/share/", "/")),
+    "//host/share/repo",
+  );
+  assert.equal(
+    normKey(verifyShareRealpath("/host/share", share, "//host/share", () => "/host/share", "/")),
+    "//host/share",
+  );
+  assert.throws(
+    () => verifyShareRealpath("/host/share2/repo", share, "//host/share/repo", () => "/host/share", "/"),
+    /refusing network symbolic link/,
+  );
+  assert.throws(
+    () => verifyShareRealpath("/etc/passwd", share, "//host/share/a", () => "/", "/"),
+    /refusing network symbolic link/,
+  );
+  assert.throws(
+    () => verifyShareRealpath("C:\\other\\repo", share, "//host/share/repo", () => "C:\\host\\share", "\\"),
+    /refusing network symbolic link/,
+  );
+});
+
+test("resolveInside and POSIX unmocked //tmp shares enforce same-share containment", (t) => {
+  const root = tmpRepo("net-inside-share");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, "sub.txt"), "hello\n");
+  withUncShareMock(repo, {}, () => {
+    const uncRepo = `${sep}${sep}host${sep}share${sep}repo`;
+    assert.equal(normKey(resolveInside(uncRepo, "sub.txt")), "//host/share/repo/sub.txt");
+    assert.equal(readFileInside(uncRepo, "sub.txt"), "hello\n");
+    assert.equal(readFileInside(uncRepo, "//host/share/repo/sub.txt"), "hello\n");
+    assert.throws(() => readFileInside(uncRepo, resolve(root, "outside.txt")), /refusing/);
+  });
+
+  if (sep === "/") {
+    const posixTmp = mkdtempSync("/tmp/gg-b1-");
+    t.after(() => rmSync(posixTmp, { recursive: true, force: true }));
+    const realRepo = join(posixTmp, "repo");
+    const emptyCargo = join(posixTmp, "empty_cargo");
+    mkdirSync(realRepo, { recursive: true });
+    mkdirSync(emptyCargo, { recursive: true });
+    writeFileSync(join(realRepo, "Cargo.lock"), "[[package]]\nname = \"regdep\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n");
+    gitOk(realRepo, ["init", "-q"]);
+    const uncRepo = `//tmp/${basename(posixTmp)}/repo`;
+    assert.equal(safeRealpathAllowSameShare(uncRepo), uncRepo);
+    assert.equal(containedRealpath(`${uncRepo}/Cargo.lock`, uncRepo), `${uncRepo}/Cargo.lock`);
+    assert.equal(writeFileInside(uncRepo, "sub/a.txt", "ok\n"), `${uncRepo}/sub/a.txt`);
+    assert.equal(readFileInside(uncRepo, "sub/a.txt"), "ok\n");
+    assert.equal(hasSafeGitMetadata(uncRepo), false);
+    const res = resolveCrateSource({ crateName: "regdep", repo: uncRepo, cargoHome: emptyCargo });
+    assert.equal(res.matches[0]?.status, "not_cached");
   }
 });
