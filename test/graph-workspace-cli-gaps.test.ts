@@ -12,6 +12,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import type { AskResult } from "../src/ask/ask.js";
+import type { AskBudget } from "../src/ask/budget.js";
 import { Graft } from "../src/engine.js";
 import { buildGraph } from "../src/graph/build.js";
 import { nativeFallbackNotice } from "../src/graph/native.js";
@@ -19,6 +21,7 @@ import { migrationNote } from "../src/graph/workspace.js";
 import { runWorkspaceBuild, runWorkspaceGrep } from "../src/graph/workspace-cli.js";
 import { readGraph, wiringPath } from "../src/graph/write.js";
 import { readBuildConfig, writeBuildConfig } from "../src/util/state.js";
+import { homeEnv, runCli } from "./helpers.js";
 
 const scratchDirs: string[] = [];
 
@@ -213,6 +216,64 @@ describe("workspace CLI gaps", { concurrency: false }, () => {
       assert.equal(err.filter((line) => line === notice).length, 1);
     });
   }
+
+  test("ask renders the same workspace pointers with capped source and a token budget", async (t) => {
+    const root = scratch();
+    const repo = addChild(root, "repoA");
+    const second = addChild(root, "repoB");
+    writeFileSync(join(second, "ledger.ts"), "export function auditLedgerSummary() { return 1; }\n");
+    for (const project of ["frontend", "backend"]) {
+      mkdirSync(join(repo, project));
+      writeFileSync(join(repo, project, "package.json"), "{}\n");
+      // Each project needs five symbols for the graph to retain its own scope.
+      const helpers = Array.from({ length: 5 }, (_, i) => `export const helper${i} = ${i};`);
+      writeFileSync(join(repo, project, "helpers.ts"), helpers.join("\n") + "\n");
+    }
+    const longSource = [
+      "export function ledgerSummary(): string {",
+      '  const title = "opening marker";',
+      ...Array.from({ length: 80 }, (_, i) => `  // Detail ${i + 1}`),
+      '  return title + "closing marker";',
+      "}",
+    ];
+    writeFileSync(join(repo, "frontend", "ledger.ts"), longSource.join("\n") + "\n");
+    writeFileSync(join(repo, "backend", "ledger.ts"),
+      'export function compactLedgerSummary(): string { return "summary"; }\n');
+
+    captureConsole(t);
+    await runWorkspaceBuild(root, { deep: false, childConfig: {} });
+    const args = ["ask", "ledger summary", root, "--no-refresh", "--limit", "12"];
+    const env = { ...homeEnv(scratch()), CI: "1", DO_NOT_TRACK: "1", NO_COLOR: "1", FORCE_COLOR: undefined };
+    let ranked: string[] | undefined;
+    for (const budgeted of [false, true]) {
+      const options = budgeted ? ["--max-tokens", "10000"] : ["--source", "--full"];
+      const json = runCli([...args, ...options, "--json"], { env });
+      assert.equal(json.status, 0, json.describe());
+      assert.equal(json.stderr, "");
+      const result: AskResult & { budget?: AskBudget } = JSON.parse(json.stdout);
+      const pointer = `repoA/frontend/ledger.ts:L1-L${longSource.length}`;
+      const hit = result.hits.find((item) => item.pointer === pointer);
+      assert.ok(hit?.code, "the workspace-qualified pointer must include its source");
+      if (!budgeted) assert.match(hit.code, /opening marker/);
+      assert.doesNotMatch(hit.code, /closing marker/);
+      assert.ok(hit.code.includes(`+${longSource.length - 80} more lines; open frontend/ledger.ts:L1-L${longSource.length}`));
+      assert.equal(result.budget?.max_tokens, budgeted ? 10000 : undefined);
+      for (const scope of ["repoA/frontend", "repoA/backend", "repoB"]) {
+        assert.ok(result.hits.some((item) => item.scope === scope), `expected a hit in ${scope}`);
+      }
+      const pointers = result.hits.map((item) => item.pointer);
+      if (ranked) assert.deepEqual(pointers, ranked);
+      ranked = pointers;
+
+      const text = runCli([...args, ...options], { env });
+      assert.equal(text.status, 0, text.describe());
+      assert.equal(text.stderr, "");
+      const printed = text.stdout.split(/\r?\n/).map((line) => line.trim());
+      assert.deepEqual(printed.filter((line) => pointers.includes(line)), pointers);
+      assert.ok(text.stdout.includes(hit.code));
+      assert.equal(/budget: about \d+ of 10000 tokens/.test(text.stdout), budgeted);
+    }
+  });
 
   test("grep keeps JSON parseable and reports an unbuilt child even when there are no hits", async (t) => {
     const root = scratch();
