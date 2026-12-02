@@ -997,12 +997,22 @@ test("workspace skeleton & MCP graft_file_api: routes by child path prefix and r
     }
     if (childLinked) {
       assert.throws(() => federateSkeleton(p, undefined, "repoB/src/b.ts"), /symlink/i);
-      // readWorkspace drops an index naming a linked child, so the MCP tool answers from the parent's own
-      // (absent) graph: an error that reads nothing behind the link.
+      // The MCP tool refuses the workspace by name, rather than answering from the parent's own (absent)
+      // graph, and reads nothing behind the link.
       const mcpChildLink = await callTool(p, "graft_file_api", { file: "repoB/src/b.ts" });
       assert.equal(mcpChildLink.isError, true);
-      assert.match(mcpChildLink.text, /no wiring graph/);
+      assert.match(mcpChildLink.text, /refusing to follow a symlink: repoB/);
+      assert.ok(!mcpChildLink.text.includes(p), "the refusal names the child, not the workspace's location");
+      assert.doesNotMatch(mcpChildLink.text, /no wiring graph/);
       assert.doesNotMatch(mcpChildLink.text, /betaHandler/);
+      // The CLI refuses it the same way, never falling back to the folder's own graph.
+      for (const args of [["skeleton", "repoB/src/b.ts", p, "--no-refresh"], ["skeleton", "repoB/src/b.ts", p], ["check", p]]) {
+        const cliChildLink = runCli(args);
+        assert.equal(cliChildLink.status, 1, cliChildLink.describe());
+        assert.match(cliChildLink.stderr, /refusing to follow a symlink: repoB/);
+        assert.ok(!cliChildLink.stderr.includes(p), "the refusal names the child, not the workspace's location");
+        assert.doesNotMatch(cliChildLink.stdout + cliChildLink.stderr, /no wiring graph|betaHandler/);
+      }
     }
   } finally {
     rmSync(p, { recursive: true, force: true });

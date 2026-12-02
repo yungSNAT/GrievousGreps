@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, utimesSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, symlinkSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { underGraft, main, lastFileScopeHint, promptAskTimeout } from '../src/claude/hooks.js';
@@ -235,6 +235,37 @@ test('runSync clears dirty after a workspace sync writes workspace.json', () => 
     assert.equal(s.dirty, false, 'a workspace parent has no wiring.json; workspace.json is its index');
     assert.equal(s.syncing, false);
     assert.ok(s.syncedAt);
+    assert.equal(acquireLock(d), true, 'lock released');
+  } finally {
+    delete process.env.GRAFT_TEST_CLI;
+  }
+});
+
+test('runSync refuses a workspace whose index lists a linked child and builds nothing', (t) => {
+  const d = mkdtempSync(join(tmpdir(), 'graft-sync-linked-'));
+  const outside = mkdtempSync(join(tmpdir(), 'graft-sync-outside-'));
+  t.after(() => { rmSync(d, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); });
+  mkdirSync(join(d, 'api', '.git'), { recursive: true });
+  mkdirSync(join(outside, '.git'));
+  try {
+    symlinkSync(outside, join(d, 'web'), 'junction');
+  } catch {
+    t.skip('symlink creation restricted in this environment');
+    return;
+  }
+  writeWorkspace(d, { version: 1, children: ['api', 'web'] }, resolveContextDir(d));
+  const ran = join(outside, 'build-ran');
+  const stub = join(outside, 'build-stub.cjs');
+  writeFileSync(stub, `require('fs').writeFileSync(${JSON.stringify(ran)}, '');\n`);
+  writeStats(d, { ...emptyStats(), dirty: true, syncing: true });
+  acquireLock(d);
+  process.env.GRAFT_TEST_CLI = stub;
+  try {
+    runSync(d);
+    assert.equal(existsSync(ran), false, 'no build of the parent as a plain repository, nor of any child');
+    const s = readStats(d)!;
+    assert.equal(s.dirty, true, 'the refusal leaves the sync due');
+    assert.equal(s.syncing, false);
     assert.equal(acquireLock(d), true, 'lock released');
   } finally {
     delete process.env.GRAFT_TEST_CLI;

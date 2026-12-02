@@ -1,7 +1,7 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -10,6 +10,7 @@ import {
   walkDir,
   type WalkOptions,
 } from "../src/ingest/fs.js";
+import { findProgram } from "../src/util/program.js";
 
 function write(root: string, path: string, contents = "export const value = 1;\n"): void {
   const full = join(root, path);
@@ -146,5 +147,35 @@ describe("walkDir filtering", () => {
     // Git still lists the deleted index entry; neither walk should return it.
     assertWalk(root, [small, exact]);
     assertWalk(root, [small, exact], undefined, { followNestedRepos: true });
+  });
+
+  test("a nested clone's Git is looked up as the top root's walk looks it up", { skip: process.platform === "win32" }, () => {
+    const root = fixture("nested-git-lookup");
+    git(root, "init", "-q");
+    write(root, "top.ts");
+    const child = join(root, "child");
+    mkdirSync(child);
+    git(child, "init", "-q");
+    write(child, "inner.ts");
+    git(child, "add", "-A");
+    git(child, "-c", "user.name=Graft Tests", "-c", "user.email=graft-tests@example.invalid", "commit", "-qm", "child");
+    // A folder on PATH inside the top tree but outside the child: no walk may start its git.
+    const marker = join(root, "fake-git-ran");
+    write(root, join("tools", "git"), `#!/bin/sh\ntouch '${marker}'\nexit 1\n`);
+    chmodSync(join(root, "tools", "git"), 0o755);
+    const realGit = findProgram("git");
+    assert.ok(realGit);
+    const path = process.env.PATH;
+    process.env.PATH = `${join(root, "tools")}:${dirname(realGit)}`;
+    try {
+      const files = walkDir(root, undefined, { followNestedRepos: true });
+      assert.ok(files.includes(join(child, "inner.ts")));
+      // With no other git on PATH the walk falls back to the filesystem.
+      process.env.PATH = join(root, "tools");
+      assert.ok(walkDir(root, undefined, { followNestedRepos: true }).includes(join(child, "inner.ts")));
+    } finally {
+      process.env.PATH = path;
+    }
+    assert.equal(existsSync(marker), false, "the child's walk started the git in the top tree");
   });
 });

@@ -157,8 +157,8 @@ test("Rust: `crate::` and a workspace member's own name both reach it", async (t
   assert.deepEqual(calls(graph, "crates/app/src/main.rs#main"), ["crates/grep-printer/src/util.rs#f"]);
 });
 
-// Each crate defines `go`, so only its crate name tells the 3 calls apart.
-test("Rust: a crate's name is read as TOML: `[project]`, a dotted or quoted key and a trailing comment", async (t) => {
+// Each crate defines `go`, so only its crate name tells the 4 calls apart.
+test("Rust: a crate's name is read as TOML: `[project]`, a dotted or quoted key, a trailing comment and an integer past 2^53-1", async (t) => {
   const graph = await build(t, {
     "Cargo.toml": `[workspace]\nmembers = ["crates/*"]\n`,
     "crates/old/Cargo.toml": `[project]\nname = "old-style"\n`,
@@ -167,10 +167,12 @@ test("Rust: a crate's name is read as TOML: `[project]`, a dotted or quoted key 
     "crates/dotted/src/lib.rs": "pub fn go() {}\n",
     "crates/quoted/Cargo.toml": `[package]\n"name" = "quoted-name" # the published name\n`,
     "crates/quoted/src/lib.rs": "pub fn go() {}\n",
+    "crates/big/Cargo.toml": `[package]\nname = "big-int"\n\n[package.metadata.fuzz]\nseed = 9007199254740993\n`,
+    "crates/big/src/lib.rs": "pub fn go() {}\n",
     "crates/app/Cargo.toml": `[package]\nname = "app"\n`,
-    "crates/app/src/main.rs": "fn main() { old_style::go(); dotted_name::go(); quoted_name::go(); }\n",
+    "crates/app/src/main.rs": "fn main() { old_style::go(); dotted_name::go(); quoted_name::go(); big_int::go(); }\n",
   });
-  assert.deepEqual(calls(graph, "crates/app/src/main.rs#main"), ["crates/dotted/src/lib.rs#go", "crates/old/src/lib.rs#go", "crates/quoted/src/lib.rs#go"]);
+  assert.deepEqual(calls(graph, "crates/app/src/main.rs#main"), ["crates/big/src/lib.rs#go", "crates/dotted/src/lib.rs#go", "crates/old/src/lib.rs#go", "crates/quoted/src/lib.rs#go"]);
 });
 
 test("Rust: a dependency named by a dotted or quoted key is outside the repo", async (t) => {
@@ -905,7 +907,12 @@ test("Rust: a repeated name no path settles is stated, and a dependency's stays 
 test("Rust: a method's receiver reads from `self`, a binding, a parameter or a field, past a repeated name", async (t) => {
   const graph = await build(t, {
     "src/types.rs": `pub struct One { pub two: Two, pub boxed: Box<Two>, pub list: Vec<u8> }
-impl One { pub fn go(&self) {} pub fn new() -> Self { One { two: Two, boxed: Box::new(Two), list: vec![] } } pub fn own(&self) { self.go(); self.two.go(); self.boxed.go(); self.list.push(1); } }
+impl One {
+    pub fn go(&self) {}
+    pub fn new() -> Self { One { two: Two, boxed: Box::new(Two), list: vec![] } }
+    pub fn own(&self) { self.go(); self.two.go(); self.boxed.go(); self.list.push(1); }
+    pub fn own_ctor() { Self::new().go(); }
+}
 pub struct Two;
 impl Two { pub fn go(&self) {} pub fn push(&self, _: u8) {} }
 `,
@@ -913,9 +920,11 @@ impl Two { pub fn go(&self) {} pub fn push(&self, _: u8) {} }
 pub fn annotated() { let x: Two = make(); x.go(); }
 pub fn built() { let x = One::new(); x.go(); }
 pub fn literal() { let x = Two {}; x.go(); }
+pub fn parenthesized() { (&(Two {})).go(); }
 pub fn param(x: &mut Two) { x.go(); }
 pub fn chained() { One::new().go(); }
 pub fn shadowed(x: One) { let x = make(); x.go(); }
+pub fn destructured(x: One) { let (x, _) = make(); x.go(); }
 pub fn std_value() { let v = Vec::new(); v.push(1); }
 pub fn in_loop(x: One) { for x in items() { x.go(); } }
 `,
@@ -923,12 +932,15 @@ pub fn in_loop(x: One) { for x in items() { x.go(); } }
   const one = "src/types.rs#go";
   const two = "src/types.rs#go~2";
   assert.deepEqual(calls(graph, "src/types.rs#own"), [one, two].sort(), "self, and fields; a Vec's push is not Two's");
+  assert.deepEqual(calls(graph, "src/types.rs#own_ctor"), [one, "src/types.rs#new"]);
   assert.deepEqual(calls(graph, "src/use_it.rs#annotated"), [two]);
   assert.deepEqual(calls(graph, "src/use_it.rs#built"), [one, "src/types.rs#new"]);
   assert.deepEqual(calls(graph, "src/use_it.rs#literal"), [two]);
+  assert.deepEqual(calls(graph, "src/use_it.rs#parenthesized"), [two]);
   assert.deepEqual(calls(graph, "src/use_it.rs#param"), [two]);
   assert.deepEqual(calls(graph, "src/use_it.rs#chained"), [one, "src/types.rs#new"]);
   assert.deepEqual(calls(graph, "src/use_it.rs#shadowed"), [], "a shadow with no type is not the parameter");
+  assert.deepEqual(calls(graph, "src/use_it.rs#destructured"), [], "a destructured binding hides the parameter");
   assert.deepEqual(calls(graph, "src/use_it.rs#std_value"), [], "not the repo's push");
   assert.deepEqual(calls(graph, "src/use_it.rs#in_loop"), [], "a loop variable is not the parameter");
 });
@@ -973,6 +985,8 @@ pub fn loops(x: Foo) { while x.ready() { x.go(); } }
 pub fn matched(x: Foo, b: bool) { match b { true => x.go(), _ => {} } }
 pub fn shadow(x: Foo, o: Option<Bar>) { if let Some(x) = o { x.go(); } }
 pub fn chain(x: Foo, o: Option<Bar>) { while let Some(x) = o { x.go(); } }
+pub fn chained_shadow(x: Foo, o: Option<Bar>, ready: bool) { if ready && let Some(x) = o { x.go(); } }
+pub fn chained_binding(x: Foo, o: Option<Bar>, ready: bool) { while let Some(_other) = o && ready { x.go(); break; } }
 `,
   });
   const go = "src/lib.rs#go";
@@ -981,6 +995,8 @@ pub fn chain(x: Foo, o: Option<Bar>) { while let Some(x) = o { x.go(); } }
   assert.deepEqual(calls(graph, "src/lib.rs#matched"), [go]);
   assert.deepEqual(calls(graph, "src/lib.rs#shadow"), [], "`if let` rebinds it");
   assert.deepEqual(calls(graph, "src/lib.rs#chain"), [], "`while let` rebinds it");
+  assert.deepEqual(calls(graph, "src/lib.rs#chained_shadow"), [], "a later let in the chain can rebind it");
+  assert.deepEqual(calls(graph, "src/lib.rs#chained_binding"), [go], "an unrelated binding retains the outer type");
 });
 
 test("Rust: an Option or Result is its inner type only once it is unwrapped", async (t) => {

@@ -1,7 +1,7 @@
 /**
  * Filesystem walking used by `init`/`check` to enumerate a repo's source files.
  */
-import { spawnSync } from "../util/program.js";
+import { findProgram, spawnSync } from "../util/program.js";
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -190,7 +190,7 @@ function gitVisibleFiles(
   dir: string,
   includes?: ReadonlySet<string>,
   opts: WalkOptions = {},
-  traversal?: { topRoot: string; activeRoots: Set<string> },
+  traversal?: { topRoot: string; activeRoots: Set<string>; git: string | null },
 ): string[] | null {
   const root = resolve(dir);
   // The recursive path costs an extra `-t --stage` classification, so take it
@@ -200,7 +200,10 @@ function gitVisibleFiles(
     return gitVisibleFilesShallow(root, includes);
   }
 
-  const state = traversal ?? { topRoot: root, activeRoots: new Set<string>() };
+  // Git is looked up once, with the top root as the working folder: a child alone would admit a
+  // `git` on PATH elsewhere in the top tree.
+  const state = traversal ?? { topRoot: root, activeRoots: new Set<string>(), git: findProgram("git", { cwd: root }) };
+  if (state.git === null) return null;
   const rootKey = process.platform === "win32" ? root.toLowerCase() : root;
   if (state.activeRoots.has(rootKey)) return [];
   state.activeRoots.add(rootKey);
@@ -208,7 +211,7 @@ function gitVisibleFiles(
   // Following uses `-t --stage` so one process can distinguish gitlinks from
   // tracked and untracked files. `-z` keeps either form safe for unusual paths.
   const result = spawnSync(
-    "git",
+    state.git,
     ["ls-files", "-t", "--stage", "--cached", "--others", "--exclude-standard", "-z", "--"],
     {
       cwd: root,

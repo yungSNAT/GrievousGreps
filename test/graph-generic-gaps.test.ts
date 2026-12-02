@@ -248,6 +248,29 @@ describe("extractGeneric", () => {
     assert.equal(total?.arity, 1);
   });
 
+  test("Elixir resolves grouped self aliases and qualified modules, leaving dynamic receivers untyped", () => {
+    const src = `defmodule Ledger do
+  alias __MODULE__.{Reader, Writer}
+
+  def journal(item, handler) do
+    Reader.read(item)
+    __MODULE__.Writer.write(item)
+    Writer.flush()
+    handler.process(item)
+    :erlang.processes()
+  end
+end`;
+    const result = extractGeneric("lib/ledger.ex", src, "elixir");
+    const calls = edgesOf(result)
+      .filter((edge) => edge.relation === "calls" && edge.source === "lib/ledger.ex#journal" && edge.recvType)
+      .map((edge) => [edge.name, edge.recvType, edge.argCount]);
+    assert.deepEqual(calls, [
+      ["read", "Ledger.Reader", 1],
+      ["write", "Ledger.Writer", 1],
+      ["flush", "Ledger.Writer", 0],
+    ]);
+  });
+
   test("gleam imports and qualified calls are pinned to their module", () => {
     const src = "import app/thing\n\npub fn main() {\n  thing.helper(1)\n}\n";
     const r = extractGeneric("src/app/main.gleam", src, "gleam");

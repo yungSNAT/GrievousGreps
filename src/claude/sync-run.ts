@@ -8,7 +8,7 @@ import { claimLock } from '../util/state.js';
 import { graftCliPath } from './paths.js';
 import { contextDirFor } from '../context/node-file.js';
 import { readGraph, wiringPath } from '../graph/write.js';
-import { readWorkspace, writeWorkspace } from '../graph/workspace.js';
+import { loadWorkspace, writeWorkspace } from '../graph/workspace.js';
 import { discoverWorkspaceChildren } from '../graph/scopes.js';
 
 /** How long the end-of-turn rebuild may take before it is killed. */
@@ -19,7 +19,7 @@ function realBuild(dir: string, timeout = BUILD_TIMEOUT_MS): void {
   // GRAFT_TEST_CLI is the same seam hooks.ts's graftJson uses, so a test can
   // point this at a stub and inspect the exact argv it was invoked with.
   const cliPath = process.env.GRAFT_TEST_CLI ?? graftCliPath();
-  const workspace = readWorkspace(dir, resolveContextDir(dir));
+  const workspace = loadWorkspace(dir, resolveContextDir(dir));
   const children = workspace ? discoverWorkspaceChildren(dir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : [];
   const roots = workspace ? children.map((child) => join(dir, child)) : [dir];
   for (const root of roots) {
@@ -43,7 +43,7 @@ export function runSync(dir: string, build: (d: string) => void = realBuild): vo
   try {
     build(dir);
     const w = readWiring(dir);
-    if (!w && readWorkspace(dir, resolveContextDir(dir))) {
+    if (!w && loadWorkspace(dir, resolveContextDir(dir))) {
       // A workspace parent has no wiring.json of its own; its graph is workspace.json.
       patchStats(dir, { dirty: false, staleCount: 0, syncing: false, syncedAt: new Date().toISOString() });
       return;

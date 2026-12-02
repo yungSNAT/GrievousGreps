@@ -264,6 +264,13 @@ test("the collapsed inventory caps the whole report, while terminal output caps 
   }));
   assert.equal(bullets(oneLargeArea).length, 60);
   assert.doesNotMatch(oneLargeArea, /— hop61 \(calls,/);
+  assert.match(oneLargeArea, /^…4 further symbols not listed\.$/m);
+
+  const exactlyFull = markdownReport(report({
+    areas, modules: [moduleFor("generated", [src("schema")], 57), moduleFor("adapter", [src("schema")], 3)],
+  }));
+  assert.equal(bullets(exactlyFull).length, 60);
+  assert.doesNotMatch(exactlyFull, /further symbol/);
 
   const text = textReport(r);
   assert.ok(text.includes(`  calls ← hop25 (${broad.files[0]}:L1-L3) [depth 1]\n`));
