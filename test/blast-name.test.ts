@@ -12,10 +12,10 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyNames, ChatNamer, clusterHash, sanitize, type Cluster, type Namer } from "../src/blast/name.js";
+import { applyNames, ChatNamer, clusterHash, nameReport, sanitize, type Cluster, type Namer } from "../src/blast/name.js";
 import type { BlastReport, ImpactedModule } from "../src/blast/blast.js";
 import type { ChatModel, ChatRequest, ChatResponse } from "../src/ai/llm/types.js";
 import type { GraphV1 } from "../src/graph/types.js";
@@ -67,6 +67,65 @@ function stubNamer(answers: Record<string, string>): Namer & { calls: Cluster[][
 }
 
 const dir = () => mkdtempSync(join(tmpdir(), "graft-name-"));
+
+test("blast name: a corrupt cache recovers and reports new, mixed and cached names", async (t) => {
+  const root = dir();
+  const contextDir = join(root, "graft");
+  const cacheDir = join(contextDir, ".cache");
+  const originalEnv = process.env;
+  t.after(() => {
+    process.env = originalEnv;
+    rmSync(root, { recursive: true, force: true });
+  });
+  process.env = {
+    GRAFT_API_KEY: "local-fixture",
+    GRAFT_PROVIDER: "openai",
+    GRAFT_BASE_URL: "https://llm.test/v1",
+    GRAFT_MODEL: "naming-fixture",
+  };
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(join(cacheDir, "areas.json"), "{\n");
+
+  const files = { "src/ledger.ts": "ledger-v1", "src/playback.ts": "playback-v1" };
+  const view = graph(files);
+  const hashes = new Map(Object.entries(files));
+  const labels = [
+    { key: clusterHash(["src/ledger.ts"], hashes), name: "Ledger Reconciliation" },
+    { key: clusterHash(["src/playback.ts"], hashes), name: "mixed" },
+  ];
+  const fetchModel = t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+    assert.equal(input instanceof Request ? input.url : String(input), "https://llm.test/v1/chat/completions");
+    return Response.json({ choices: [{
+      finish_reason: "tool_calls",
+      message: { content: null, tool_calls: [{
+        id: "record-names",
+        type: "function",
+        function: { name: "record_names", arguments: JSON.stringify({ names: labels }) },
+      }] },
+    }] });
+  });
+
+  const cold = report([
+    mod("ledger", ["src/ledger.ts"], ["reconcile"]),
+    mod("playback", ["src/playback.ts"], ["play"]),
+  ]);
+  assert.deepEqual(await nameReport(view, cold, contextDir), {
+    stats: { named: 1, cached: 0, declined: 1 }, note: "1 named, 0 cached, 1 left as symbols (mixed)",
+  });
+  assert.deepEqual(cold.modules.map(({ label, labelSource }) => [label, labelSource]), [
+    ["Ledger Reconciliation", "named"], ["play", "symbol"],
+  ]);
+
+  const warm = report([mod("ledger", ["src/ledger.ts"], ["reconcile"])]);
+  assert.deepEqual(await nameReport(view, warm, contextDir), {
+    stats: { named: 0, cached: 1, declined: 0 }, note: "0 named, 1 cached",
+  });
+  assert.equal(warm.modules[0]?.label, "Ledger Reconciliation");
+  assert.deepEqual(await nameReport(view, report([]), contextDir), {
+    stats: { named: 0, cached: 0, declined: 0 }, note: null,
+  });
+  assert.equal(fetchModel.mock.callCount(), 1);
+});
 
 test("blast name: a cluster is keyed by content, so unchanged code is never renamed", () => {
   const files = ["src/a.ts", "src/b.ts"];
