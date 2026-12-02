@@ -355,6 +355,8 @@ test("sameShareParts and containedRelativeParts preserve POSIX case and literal 
   assert.equal(containedRelativeParts("//host/share/Case", "../other/x", "/"), null);
   assert.equal(containedRelativeParts("//host/share/Case", "../../x", "/"), null);
   assert.equal(containedRelativeParts("//host/share/Case", "D:escape", "\\"), null);
+  assert.deepEqual(containedRelativeParts("//host/share/Case", "../case/ok.ts", "\\"), ["ok.ts"]);
+  assert.equal(containedRelativeParts("//host/share/Case", "../other/x", "\\"), null);
   assert.equal(containedRelativeParts("smb://0.0.0.0/share/repo", "ok.txt", "/"), null);
   assert.deepEqual(containedRelativeParts("//host/share/Case", "sub/..", "/"), []);
 });
