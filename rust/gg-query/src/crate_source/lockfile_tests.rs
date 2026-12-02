@@ -174,9 +174,13 @@ fn contained_canonical_handles_unc_boundaries_and_windows_case() {
     let tmp = tempdir().unwrap();
     assert!(contained_canonical(Path::new("smb://0.0.0.0/share/Cargo.lock"), tmp.path()).is_none());
     assert!(contained_canonical(Path::new("/a"), Path::new("/a/b")).is_none());
+    assert!(contained_canonical(Path::new("sub/D:escape"), tmp.path()).is_none());
+    assert!(contained_canonical(Path::new("sub/../D:escape"), tmp.path()).is_none());
     {
         use super::{normalize_lexical, strip_lexical_base};
 
+        assert!(normalize_lexical(Path::new("sub/D:escape")).is_none());
+        assert!(normalize_lexical(Path::new("sub/../D:escape")).is_none());
         let short = normalize_lexical(Path::new("/a")).unwrap();
         let longer = normalize_lexical(Path::new("/a/b")).unwrap();
         assert!(strip_lexical_base(&short, &longer).is_none());
@@ -185,24 +189,32 @@ fn contained_canonical_handles_unc_boundaries_and_windows_case() {
                 .is_none()
         );
     }
-
-    #[cfg(windows)]
+    #[cfg(unix)]
     {
-        use super::{normalize_lexical, strip_lexical_base};
-
-        let sub = tmp.path().join("CaseSub");
-        fs::create_dir_all(&sub).unwrap();
-        let lock = sub.join("Cargo.lock");
-        fs::write(&lock, "").unwrap();
-        let upper_lock = Path::new(&lock.to_string_lossy().to_ascii_uppercase()).to_path_buf();
-        assert!(contained_canonical(&upper_lock, tmp.path()).is_some());
-
-        let unc_bound = normalize_lexical(Path::new("//HOST/Share/Repo")).unwrap();
-        let unc_cand =
-            normalize_lexical(Path::new("\\\\?\\UNC\\host\\SHARE\\repo\\Cargo.lock")).unwrap();
-        assert_eq!(
-            strip_lexical_base(&unc_cand, &unc_bound),
-            Some(vec![std::ffi::OsString::from("Cargo.lock")])
-        );
+        let sym_bound = tmp.path().join("unc-bound");
+        std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\sub", &sym_bound).unwrap();
+        assert!(contained_canonical(&sym_bound.join("Cargo.lock"), &sym_bound).is_none());
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn contained_canonical_handles_windows_case_and_unc_share() {
+    use super::{normalize_lexical, strip_lexical_base};
+
+    let tmp = tempdir().unwrap();
+    let sub = tmp.path().join("CaseSub");
+    fs::create_dir_all(&sub).unwrap();
+    let lock = sub.join("Cargo.lock");
+    fs::write(&lock, "").unwrap();
+    let upper_lock = Path::new(&lock.to_string_lossy().to_ascii_uppercase()).to_path_buf();
+    assert!(contained_canonical(&upper_lock, tmp.path()).is_some());
+
+    let unc_bound = normalize_lexical(Path::new("//HOST/Share/Repo")).unwrap();
+    let unc_cand =
+        normalize_lexical(Path::new("\\\\?\\UNC\\host\\SHARE\\repo\\Cargo.lock")).unwrap();
+    assert_eq!(
+        strip_lexical_base(&unc_cand, &unc_bound),
+        Some(vec![std::ffi::OsString::from("Cargo.lock")])
+    );
 }

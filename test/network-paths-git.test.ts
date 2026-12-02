@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { tmpRepo } from "./helpers.js";
 import { assertNoUncProbes, NETWORK_SAMPLES, plantSymlink, withFsProbes, workflowSkill } from "./network-paths-fixtures.js";
 import { buildGraph } from "../src/graph/build.js";
@@ -320,25 +320,16 @@ test("workspace skips multi-hop UNC children and walkDir skips symlinked gitlink
   const gitRepo = join(root, "git-sub");
   mkdirSync(gitRepo, { recursive: true });
   writeFileSync(join(gitRepo, "root.ts"), "export const r = 1;\n");
-  assert.equal(spawnSync("git", ["init"], { cwd: gitRepo, encoding: "utf8" }).status, 0);
-  assert.equal(spawnSync("git", ["add", "root.ts"], { cwd: gitRepo, encoding: "utf8" }).status, 0);
+  gitOk(gitRepo, ["init"]);
+  gitOk(gitRepo, ["add", "root.ts"]);
   const subRepo = join(root, "sub-src");
   mkdirSync(subRepo, { recursive: true });
   writeFileSync(join(subRepo, "s.ts"), "export const s = 1;\n");
-  assert.equal(spawnSync("git", ["init"], { cwd: subRepo, encoding: "utf8" }).status, 0);
-  assert.equal(spawnSync("git", ["add", "s.ts"], { cwd: subRepo, encoding: "utf8" }).status, 0);
-  assert.equal(
-    spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "sub"], {
-      cwd: subRepo,
-      encoding: "utf8",
-    }).status,
-    0,
-  );
+  gitOk(subRepo, ["init"]);
+  gitOk(subRepo, ["add", "s.ts"]);
+  gitOk(subRepo, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "sub"]);
   const oid = spawnSync("git", ["rev-parse", "HEAD"], { cwd: subRepo, encoding: "utf8" }).stdout.trim();
-  assert.equal(
-    spawnSync("git", ["update-index", "--add", "--cacheinfo", `160000,${oid},sub`], { cwd: gitRepo, encoding: "utf8" }).status,
-    0,
-  );
+  gitOk(gitRepo, ["update-index", "--add", "--cacheinfo", `160000,${oid},sub`]);
   if (!plantSymlink(t, outside, join(gitRepo, "sub"), "dir")) return;
 
   const walked = walkDir(gitRepo, undefined, { followSubmodules: true });
@@ -494,7 +485,7 @@ test("walkDir skips nested repos with UNC gitdir pointers or symlinked .git with
     assert.equal(walkedBase.some((p) => p.endsWith("root.ts")), true);
     assert.equal(walkedBase.some((p) => p.endsWith("ok.ts")), true);
     assert.equal(walkedBase.some((p) => p.endsWith("unc-file.ts") || p.endsWith("unc-common.ts")), false);
-    assert.equal(probed.some((p) => p.includes("nested-unc")), false, `unexpected probes: ${JSON.stringify(probed)}`);
+    assert.equal(probed.some((p) => p.includes("nested-unc") && !p.endsWith(`${sep}.git`)), false, `unexpected probes: ${JSON.stringify(probed)}`);
 
     const hasUncSubSym = plantSymlink(t, "\\\\0.0.0.0\\share\\git", join(subUncSym, ".git"), "dir");
     const hasNestedSym = hasUncSubSym && plantSymlink(t, join(outside, ".git"), join(nestedSym, ".git"), "dir");

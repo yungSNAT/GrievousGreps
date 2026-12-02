@@ -157,7 +157,13 @@ fn normalize_lexical(path: &Path) -> Option<(String, Vec<OsString>)> {
             Component::ParentDir => {
                 segs.pop()?;
             }
-            Component::Normal(s) => segs.push(s.to_os_string()),
+            Component::Normal(s) => {
+                let b = s.as_encoded_bytes();
+                if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+                    return None;
+                }
+                segs.push(s.to_os_string());
+            }
         }
     }
     Some((prefix, segs))
@@ -211,9 +217,18 @@ fn resolve_lexical_pair(candidate: &Path, boundary: &Path) -> Option<(PathBuf, P
     }
 }
 
+fn canonicalize_boundary(abs_bound: &Path) -> Option<PathBuf> {
+    if matches!(classify_path(abs_bound), NetKind::Local) {
+        let (safe_bound, _) = crate::safe_io::resolve_dir_no_network(abs_bound).ok()?;
+        fs::canonicalize(&safe_bound).ok()
+    } else {
+        fs::canonicalize(abs_bound).ok()
+    }
+}
+
 pub(super) fn contained_canonical(candidate: &Path, boundary: &Path) -> Option<PathBuf> {
     let (joined, abs_bound) = resolve_lexical_pair(candidate, boundary)?;
-    let canon_bound = fs::canonicalize(&abs_bound).ok()?;
+    let canon_bound = canonicalize_boundary(&abs_bound)?;
     let cand_norm = normalize_lexical(&joined)?;
     let bound_norm = normalize_lexical(&abs_bound)?;
     let canon_bound_norm = normalize_lexical(&canon_bound)?;

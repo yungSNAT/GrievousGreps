@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { constants, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, relative, sep, win32 } from "node:path";
 import { tmpRepo, viaShare } from "./helpers.js";
-import { NETWORK_SAMPLES, plantSymlink } from "./network-paths-fixtures.js";
+import { assertNoUncProbes, NETWORK_SAMPLES, plantSymlink, withFsProbes } from "./network-paths-fixtures.js";
 import { isNetworkPath, isSameShareTarget, containedRelativeParts } from "../src/util/paths.js";
 import {
   copyFileInside,
@@ -418,5 +418,44 @@ test("resolveInsideReal enforces allowLeafSymlink and realRoot containment on le
   const linkOut = join(sub, "leaf-out.txt");
   if (plantSymlink(t, outside, linkOut, "file")) {
     assert.equal(resolveInsideReal(sub, realpathSync(sub), linkOut, true), null);
+  }
+});
+
+test("containedRealpath and resolveCrateSource reject UNC boundaries and symlinked cache roots without probes", (t) => {
+  const root = tmpRepo("net-cratesource-s5");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  const cargoHome = join(root, "cargo");
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(join(cargoHome, "registry"), { recursive: true });
+  mkdirSync(join(cargoHome, "git"), { recursive: true });
+  writeFileSync(
+    join(repo, "Cargo.lock"),
+    '[[package]]\nname = "rdep"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n[[package]]\nname = "gdep"\nversion = "1.0.0"\nsource = "git+https://github.com/example/gdep#0123456789abcdef0123456789abcdef01234567"\n',
+  );
+
+  withFsProbes((_probed, allProbed) => {
+    assert.equal(containedRealpath("\\\\0.0.0.0\\share\\Cargo.lock", "\\\\0.0.0.1\\share"), null);
+    assert.equal(containedRealpath("smb://0.0.0.0/share/Cargo.lock", "smb://0.0.0.0/share"), null);
+    assert.equal(containedRealpath("Cargo.lock", "//0.0.0.0/share/repo"), null);
+    assert.throws(() => resolveCrateSource({ crateName: "rdep", repo, cargoHome, lockfile: "//0.0.0.0/share/Cargo.lock" }), /escapes repository root/);
+    assertNoUncProbes(allProbed);
+  });
+  if (sep === "/") assert.equal(containedRealpath("//0.0.0.0/share/missing/Cargo.lock", "//0.0.0.0/share/missing"), null);
+  const shared = viaShare(repo);
+  if (shared) assert.equal(containedRealpath(join(shared, "Cargo.lock"), shared), realpathSync(join(shared, "Cargo.lock")));
+
+  if (
+    plantSymlink(t, "\\\\0.0.0.0\\share\\reg", join(cargoHome, "registry", "src"), "dir") &&
+    plantSymlink(t, "\\\\0.0.0.0\\share\\git", join(cargoHome, "git", "checkouts"), "dir") &&
+    plantSymlink(t, "\\\\0.0.0.0\\share\\repo", join(root, "unc-repo"), "dir")
+  ) {
+    withFsProbes((_probed, allProbed) => {
+      assert.equal(containedRealpath(join(cargoHome, "registry", "src", "x"), join(cargoHome, "registry", "src")), null);
+      assert.equal(resolveCrateSource({ crateName: "rdep", repo, cargoHome }).matches[0]?.status, "not_cached");
+      assert.equal(resolveCrateSource({ crateName: "gdep", repo, cargoHome }).matches[0]?.status, "not_cached");
+      assert.throws(() => resolveCrateSource({ crateName: "rdep", repo: join(root, "unc-repo"), cargoHome }), /network symbolic link/i);
+      assertNoUncProbes(allProbed);
+    });
   }
 });

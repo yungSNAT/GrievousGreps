@@ -94,7 +94,7 @@ export function normalizeUncPrefix(p: string): string {
   return /^[\\/]{2}\?[\\/]unc[\\/]/i.test(p) ? `//${p.slice(8).replaceAll("\\", "/")}` : p;
 }
 
-function parseUncShare(p: string): { share: string; rest: string[] } | null {
+export function parseUncShare(p: string): { share: string; rest: string[] } | null {
   const norm = p.trim().replaceAll("\\", "/");
   if (!norm.startsWith("//")) return null;
   const body = norm.slice(0, 8).toLowerCase() === "//?/unc/" ? norm.slice(8) : norm.slice(2);
@@ -113,7 +113,7 @@ function parseUncShare(p: string): { share: string; rest: string[] } | null {
   return { share: `${server.toLowerCase()}/${share.toLowerCase()}`, rest };
 }
 
-function sameShareParts(base: string, target: string): string[] | null {
+export function sameShareParts(base: string, target: string): string[] | null {
   const b = parseUncShare(base);
   const t = parseUncShare(target);
   if (!b || !t || b.share !== t.share || t.rest.length < b.rest.length) return null;

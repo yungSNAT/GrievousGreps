@@ -4,7 +4,7 @@
 import { findProgram, spawnSync } from "../util/program.js";
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { readCommonGitDir, readGitDirPointer, safeRealpath } from "../util/safe-fs.js";
+import { readCommonGitDir, readGitDirPointer, walkSafeRealpath } from "../util/safe-fs.js";
 
 /** Directories that are dependency/build output, never source. */
 export const SKIP_DIRS = new Set([
@@ -120,10 +120,9 @@ export interface WalkOptions {
  * raise after git fails. Internal symlink policy is not decided here.
  */
 export function canonicalWalkRoot(dir: string): string {
-  const real = safeRealpath(dir, true);
-  const abs = resolve(dir);
-  if (real === abs) return abs;
-  return lstatSync(real, { throwIfNoEntry: false })?.isDirectory() ? real : abs;
+  const { path: real, leafOnly } = walkSafeRealpath(dir, true);
+  if (leafOnly && !lstatSync(real, { throwIfNoEntry: false })?.isDirectory()) return resolve(dir);
+  return real;
 }
 
 function escapedCanonical(canonical: string, abs: string): boolean {

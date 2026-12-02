@@ -46,24 +46,45 @@ export function workflowSkill(trail = "s-000001"): ParsedSkill {
   };
 }
 
-export function withFsProbes(body: (probed: string[]) => void): void {
+export function withFsProbes(body: (probed: string[], allProbed: string[]) => void): void {
   const real = {
     existsSync: fs.existsSync,
     statSync: fs.statSync,
     readFileSync: fs.readFileSync,
+    lstatSync: fs.lstatSync,
+    realpathSync: fs.realpathSync,
+    realpathNative: fs.realpathSync.native,
+    openSync: fs.openSync,
   };
   const probed: string[] = [];
+  const allProbed: string[] = [];
+  const rec = (p: unknown, follow = true) => {
+    const s = String(p);
+    allProbed.push(s);
+    if (follow) probed.push(s);
+  };
   const mocks = [
-    mock.method(fs, "existsSync", (p: fs.PathLike) => { probed.push(String(p)); return real.existsSync(p); }),
-    mock.method(fs, "statSync", (p: fs.PathLike, opts?: fs.StatSyncOptions) => { probed.push(String(p)); return real.statSync(p, opts); }),
-    mock.method(fs, "readFileSync", ((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
-      if (typeof p !== "number") probed.push(String(p));
-      return (real.readFileSync as (...a: unknown[]) => unknown)(p, ...rest);
+    mock.method(fs, "existsSync", (p: fs.PathLike) => { rec(p); return real.existsSync(p); }),
+    mock.method(fs, "statSync", (p: fs.PathLike, o?: fs.StatSyncOptions) => { rec(p); return real.statSync(p, o); }),
+    mock.method(fs, "readFileSync", ((p: fs.PathOrFileDescriptor, ...r: unknown[]) => {
+      if (typeof p !== "number") rec(p);
+      return (real.readFileSync as (...a: unknown[]) => unknown)(p, ...r);
     }) as typeof fs.readFileSync),
+    mock.method(fs, "lstatSync", (p: fs.PathLike, o?: fs.StatSyncOptions) => { rec(p, false); return real.lstatSync(p, o); }),
+    mock.method(fs.realpathSync, "native", ((p: fs.PathLike, o?: fs.ObjectEncodingOptions | BufferEncoding | null) => {
+      rec(p); return real.realpathNative(p, o as never);
+    }) as typeof real.realpathNative),
+    mock.method(fs, "realpathSync", ((p: fs.PathLike, o?: fs.ObjectEncodingOptions | BufferEncoding | null) => {
+      rec(p); return real.realpathSync(p, o as never);
+    }) as typeof fs.realpathSync),
+    mock.method(fs, "openSync", ((p: fs.PathLike, ...r: unknown[]) => {
+      rec(p); return (real.openSync as (...a: unknown[]) => number)(p, ...r);
+    }) as typeof fs.openSync),
   ];
   try {
     syncBuiltinESMExports();
-    body(probed);
+    body(probed, allProbed);
+    assertNoUncProbes(allProbed);
   } finally {
     for (const m of mocks) m.mock.restore();
     syncBuiltinESMExports();

@@ -274,7 +274,9 @@ pub fn resolve_crate_source(args: &CrateSourceArgs<'_>) -> Result<CrateSourceRep
     if let Some(v) = args.version {
         validate_version(v)?;
     }
-    let repo_canon = fs::canonicalize(args.repo)
+    let (safe_repo, _) = crate::safe_io::resolve_dir_no_network(args.repo)
+        .map_err(|e| format!("cannot resolve repo {}: {e}", args.repo.display()))?;
+    let repo_canon = fs::canonicalize(&safe_repo)
         .map_err(|e| format!("cannot resolve repo {}: {e}", args.repo.display()))?;
     let cargo_home = resolve_cargo_home(args.cargo_home)?;
     let lockfiles = discover_lockfiles(&repo_canon, args.lockfile)?;

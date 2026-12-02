@@ -151,7 +151,13 @@ pub(crate) fn rel_components(rel: &str) -> Option<Vec<&OsStr>> {
     let mut parts = Vec::new();
     for comp in Path::new(rel).components() {
         match comp {
-            Component::Normal(seg) => parts.push(seg),
+            Component::Normal(seg) => {
+                let b = seg.as_encoded_bytes();
+                if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+                    return None;
+                }
+                parts.push(seg);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
         }
@@ -589,5 +595,16 @@ mod tests {
         let (anchor, canon_root) = anchor_root(&root).expect("anchor");
         assert!(fs::rename(&root, tmp.path().join("ws-moved")).is_err());
         assert!(open_contained_anchored(&canon_root, &anchor, "ok.ts", None).is_some());
+    }
+
+    #[test]
+    fn rel_components_rejects_drive_prefix_segments() {
+        let tmp = tempdir().expect("tmp");
+        assert!(super::rel_components("sub/D:escape").is_none());
+        assert!(super::rel_components("sub/../D:escape").is_none());
+        assert!(super::rel_components("D:escape").is_none());
+        assert!(read_contained_to_string(tmp.path(), "sub/D:escape", None).is_none());
+        assert!(read_contained_to_string(tmp.path(), "sub/../D:escape", None).is_none());
+        assert!(read_contained_to_string(tmp.path(), "D:escape", None).is_none());
     }
 }

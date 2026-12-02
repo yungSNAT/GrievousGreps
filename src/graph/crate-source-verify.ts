@@ -6,6 +6,7 @@
 import { lstatSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isNetworkPath } from "../util/paths.js";
+import { safeRealpath } from "../util/safe-fs.js";
 import {
   BudgetExhaustedError,
   containedRealpath,
@@ -133,7 +134,13 @@ export function resolveRegistry(
   }
 
   const regSrc = join(cargoHome, "registry", "src");
-  const scanned = readDirIncremental(regSrc, MAX_REGISTRY_DIRS);
+  let safeRegSrc: string;
+  try {
+    safeRegSrc = safeRealpath(regSrc);
+  } catch {
+    return { status: "not_cached" };
+  }
+  const scanned = readDirIncremental(safeRegSrc, MAX_REGISTRY_DIRS);
   if (!scanned) return { status: "not_cached" };
   if (scanned.exhausted) {
     return {
@@ -143,7 +150,7 @@ export function resolveRegistry(
   }
   const dirs = scanned.entries
     .filter((e) => e.isDirectory() && !e.isSymbolicLink())
-    .map((e) => ({ dirName: e.name, idxDir: join(regSrc, e.name) }))
+    .map((e) => ({ dirName: e.name, idxDir: join(safeRegSrc, e.name) }))
     .sort((a, b) => (a.dirName < b.dirName ? -1 : a.dirName > b.dirName ? 1 : 0));
 
   const folderName = `${name}-${version}`;
@@ -296,14 +303,20 @@ export function resolveGit(cargoHome: string, source: string, name: string, vers
   const expectedSlug = normExpectedUrl.split("/").filter(Boolean).at(-1);
 
   const gitRoot = join(cargoHome, "git", "checkouts");
-  const scanned = readDirIncremental(gitRoot, MAX_GIT_CHECKOUTS);
+  let safeGitRoot: string;
+  try {
+    safeGitRoot = safeRealpath(gitRoot);
+  } catch {
+    return { status: "not_cached" };
+  }
+  const scanned = readDirIncremental(safeGitRoot, MAX_GIT_CHECKOUTS);
   if (!scanned) return { status: "not_cached" };
   if (scanned.exhausted) {
     return { status: "budget_exhausted", hint: `git checkout directory count under ${gitRoot} exceeds ${MAX_GIT_CHECKOUTS}` };
   }
   const repoDirs = scanned.entries
     .filter((e) => e.isDirectory() && !e.isSymbolicLink())
-    .map((e) => ({ dirName: e.name, repoDir: join(gitRoot, e.name) }))
+    .map((e) => ({ dirName: e.name, repoDir: join(safeGitRoot, e.name) }))
     .sort((a, b) => (a.dirName < b.dirName ? -1 : a.dirName > b.dirName ? 1 : 0));
 
   const verifiedHits: VerifiedDir[] = [];

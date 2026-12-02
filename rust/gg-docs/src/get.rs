@@ -37,20 +37,27 @@ pub(crate) fn is_network_path(path: &Path) -> bool {
     has_net_scheme(b)
 }
 
+fn has_drive_prefix(b: &[u8]) -> bool {
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
 fn clean_rel_parts(rel: &str) -> Option<Vec<&str>> {
-    let has_drive_or_root = rel.starts_with(['/', '\\'])
-        || (rel.as_bytes().get(1) == Some(&b':')
-            && rel.as_bytes().first().is_some_and(u8::is_ascii_alphabetic));
-    if is_network_path(Path::new(rel)) || has_drive_or_root || rel.contains('\0') {
+    if is_network_path(Path::new(rel)) || rel.starts_with(['/', '\\']) || rel.contains('\0') {
         return None;
     }
+    #[cfg(windows)]
+    let segs = rel.split(['/', '\\']);
+    #[cfg(not(windows))]
+    let segs = rel.split('/');
     let mut parts = Vec::new();
-    for seg in rel.split(['/', '\\']) {
+    for seg in segs {
         if seg.is_empty() || seg == "." {
             continue;
         }
         if seg == ".." {
             parts.pop()?;
+        } else if has_drive_prefix(seg.as_bytes()) {
+            return None;
         } else {
             parts.push(seg);
         }
@@ -199,6 +206,8 @@ mod tests {
             "file://0.0.0.0/share/a.md",
             "C:\\Windows\\System32\\a.md",
             "a\0b.md",
+            "sub/../D:escape",
+            "D:escape",
             ".",
             "",
         ] {
@@ -216,5 +225,17 @@ mod tests {
             "file:///tmp/a.md"
         )));
         assert!(!super::is_network_path(std::path::Path::new("docs/a.md")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_literal_backslashes_on_unix() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a\\b.md"), "backslash\n").unwrap();
+        std::fs::write(root.join("a").join("b.md"), "nested\n").unwrap();
+        assert_eq!(slice(&root, "a\\b.md", 1, None).unwrap(), "backslash\n");
+        assert_eq!(slice(&root, "a/b.md", 1, None).unwrap(), "nested\n");
     }
 }

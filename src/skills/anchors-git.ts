@@ -7,7 +7,7 @@ import { lstatSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Anchor } from './anchors.js';
 import { isNetworkPath, stripTrailingSlashes } from '../util/paths.js';
-import { MAX_SMALL_READ, readCommonGitDir, readGitDirPointer, readSmall, resolveInside, safeRealpath } from '../util/safe-fs.js';
+import { MAX_SMALL_READ, readCommonGitDir, readGitDirPointer, readSmall, resolveInside, resolveInsideReal, safeRealpath } from '../util/safe-fs.js';
 
 export const MAX_READ = MAX_SMALL_READ;
 export { readSmall };
@@ -17,7 +17,21 @@ export const exists = (p: string) => { try { lstatSync(p); return true; } catch 
 export interface Git { common: string; remotes: Map<string, string>; packed: string | null | undefined; reftable: boolean; sparse: boolean }
 
 function safeInside(base: string, ...segs: string[]): string | null {
-  try { return resolveInside(base, join(base, ...segs)); } catch { return null; }
+  try {
+    const realBase = safeRealpath(base);
+    return resolveInside(realBase, join(realBase, ...segs));
+  } catch {
+    return null;
+  }
+}
+
+function safeInsideReal(base: string, ...segs: string[]): string | null {
+  try {
+    const realBase = safeRealpath(base);
+    return resolveInsideReal(realBase, realBase, join(realBase, ...segs));
+  } catch {
+    return null;
+  }
 }
 
 function parseRemotes(config: string): Map<string, string> {
@@ -59,8 +73,8 @@ export function gitOf(checkout: string): Git | null {
   if (!common) return null;
   const remotes = parseRemotes(readSmall(join(common, 'config')) ?? '');
   const reftable = exists(join(common, 'reftable'));
-  const sparseHere = safeInside(gitDir, 'info', 'sparse-checkout');
-  const sparseCommon = safeInside(common, 'info', 'sparse-checkout');
+  const sparseHere = safeInsideReal(gitDir, 'info', 'sparse-checkout');
+  const sparseCommon = safeInsideReal(common, 'info', 'sparse-checkout');
   // A sparse checkout leaves files out on purpose (the file can stay after `sparse-checkout disable`: not sure either way).
   const sparse = Boolean((sparseHere && exists(sparseHere)) || (sparseCommon && exists(sparseCommon)));
   return { common, remotes, packed: undefined, reftable, sparse };
@@ -77,7 +91,7 @@ function urlKey(url: string): string | null {
 
 /** The remote's name: itself when the config has it, else the remote whose URL is the same repo; null when none. */
 function remoteName(git: Git, remote: string): string | null {
-  const rem = safeInside(git.common, 'refs', 'remotes', remote);
+  const rem = safeInsideReal(git.common, 'refs', 'remotes', remote);
   if (git.remotes.has(remote) || (rem && exists(rem))) return remote;
   const want = urlKey(remote);
   if (!want) return null;
@@ -93,22 +107,20 @@ const MAX_PACKED = 4 * MAX_READ;
  * skills against one file. Nothing is written (R35).
  */
 let packedMemo: { path: string; size: number; mtimeMs: number; text: string | null } | null = null;
+function readPacked(common: string): string | null {
+  let path: string;
+  try { path = join(safeRealpath(common), 'packed-refs'); } catch { return null; }
+  let st: ReturnType<typeof lstatSync>;
+  try { st = lstatSync(path); } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? '' : null; }
+  if (!st.isFile()) return null;
+  if (packedMemo && packedMemo.path === path && packedMemo.size === st.size && packedMemo.mtimeMs === st.mtimeMs) return packedMemo.text;
+  const raw = readSmall(path, MAX_PACKED);
+  const text = raw === null ? null : `\n${raw}\n`.replace(/\r/g, '');
+  packedMemo = { path, size: st.size, mtimeMs: st.mtimeMs, text };
+  return text;
+}
 function packed(git: Git): string | null {
-  if (git.packed === undefined) {
-    const path = join(git.common, 'packed-refs');
-    let text: string | null = '';
-    try {
-      const st = lstatSync(path);
-      if (!st.isFile()) text = null;
-      else if (packedMemo && packedMemo.path === path && packedMemo.size === st.size && packedMemo.mtimeMs === st.mtimeMs) text = packedMemo.text;
-      else {
-        const raw = readSmall(path, MAX_PACKED);
-        text = raw === null ? null : `\n${raw}\n`.replace(/\r/g, '');
-        packedMemo = { path, size: st.size, mtimeMs: st.mtimeMs, text };
-      }
-    } catch { /* no packed-refs: nothing packed */ }
-    git.packed = text;
-  }
+  if (git.packed === undefined) git.packed = readPacked(git.common);
   return git.packed;
 }
 
@@ -124,7 +136,7 @@ function hasRef(git: Git, ref: string): boolean | null {
 /** A ref's object id (loose, then packed), or null when it isn't there or can't be read (phase 2 c4: the CI check). */
 export function refOid(git: Git, ref: string): string | null {
   if (git.reftable) return null;
-  const path = safeInside(git.common, ...ref.split('/'));
+  const path = safeInsideReal(git.common, ...ref.split('/'));
   const loose = path ? readSmall(path, 4096) : null;
   if (loose !== null) return /^[0-9a-f]{40,64}\s*$/.test(loose) ? loose.trim() : null;
   const text = packed(git);
@@ -134,7 +146,7 @@ export function refOid(git: Git, ref: string): string | null {
 
 /** Does the checkout know any of this remote's branches (a loose ref under refs/remotes/<remote>, or a packed one)? */
 function remoteKnown(git: Git, remote: string): boolean {
-  const rem = safeInside(git.common, 'refs', 'remotes', remote);
+  const rem = safeInsideReal(git.common, 'refs', 'remotes', remote);
   if (rem) {
     try {
       if (readdirSync(rem).some((n) => n !== 'HEAD')) return true;
@@ -156,7 +168,7 @@ export function branchGone(git: Git, a: Anchor): { gone: boolean; remote?: strin
   if (a.via === 'checkout') {
     const local = hasRef(git, `refs/heads/${a.name}`);
     if (local !== false) return local ? { gone: false } : null;
-    const remotesDir = safeInside(git.common, 'refs', 'remotes');
+    const remotesDir = safeInsideReal(git.common, 'refs', 'remotes');
     let remotes: string[] = [...git.remotes.keys()];
     if (remotesDir) try { remotes = [...new Set([...remotes, ...readdirSync(remotesDir)])]; } catch { /* none */ }
     return remotes.some((r) => hasRef(git, `refs/remotes/${r}/${a.name}`) === true) ? { gone: false } : { gone: true };
@@ -190,9 +202,9 @@ export function repoBranches(checkout: string): Set<string> {
       else if (e.isFile()) add(`${prefix}${e.name}`);
     }
   };
-  const heads = safeInside(git.common, 'refs', 'heads');
+  const heads = safeInsideReal(git.common, 'refs', 'heads');
   if (heads) walk(heads, '', 0);
-  const remotes = safeInside(git.common, 'refs', 'remotes');
+  const remotes = safeInsideReal(git.common, 'refs', 'remotes');
   if (remotes) {
     try {
       for (const r of readdirSync(remotes, { withFileTypes: true })) if (r.isDirectory()) walk(join(remotes, r.name), '', 0);

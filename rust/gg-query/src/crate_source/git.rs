@@ -148,7 +148,10 @@ fn repo_slug_from_url(url: &str) -> Option<String> {
 }
 
 fn collect_git_repo_dirs(git_root: &Path) -> Result<Vec<(String, PathBuf)>, ResolveOutcome> {
-    let Ok(entries) = fs::read_dir(git_root) else {
+    let Ok((safe_root, _)) = crate::safe_io::resolve_dir_no_network(git_root) else {
+        return Err(ResolveOutcome::NotCached);
+    };
+    let Ok(entries) = fs::read_dir(&safe_root) else {
         return Err(ResolveOutcome::NotCached);
     };
     let mut scanned = 0_usize;

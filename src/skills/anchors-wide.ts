@@ -23,7 +23,7 @@ import { programWords } from '../trace/shell-words.js';
 import { unquote } from '../trace/shell-scan.js';
 import { actionsFolder } from '../util/actions-folder.js';
 import { isNetworkPath } from '../util/paths.js';
-import { readGitDirPointer } from '../util/safe-fs.js';
+import { readGitDirPointer, resolveInsideReal } from '../util/safe-fs.js';
 
 export type WideKind = 'ci-file' | 'service' | 'subcommand';
 /** where: the compose file (relative to the checkout) for a service, the program for a subcommand, 'GitHub Actions' for a CI file. */
@@ -129,7 +129,8 @@ function ciSpeaks(top: string, ref: string | null): boolean {
   const git = gitOf(top);
   if (!git || git.reftable || git.sparse || git.remotes.size !== 1) return false;
   const remote = [...git.remotes.keys()][0]!;
-  const def = /^ref:\s*refs\/remotes\/[^/]+\/(\S+)\s*$/.exec(readSmall(join(git.common, 'refs', 'remotes', remote, 'HEAD'), 4096) ?? '');
+  const headPath = resolveInsideReal(git.common, git.common, join(git.common, 'refs', 'remotes', remote, 'HEAD'));
+  const def = /^ref:\s*refs\/remotes\/[^/]+\/(\S+)\s*$/.exec((headPath ? readSmall(headPath, 4096) : null) ?? '');
   if (!def || def[1] !== branch) return false;
   const here = refOid(git, `refs/heads/${branch}`);
   return here !== null && here === refOid(git, `refs/remotes/${remote}/${branch}`);

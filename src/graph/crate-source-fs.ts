@@ -18,9 +18,10 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
-import { containedRelativeParts } from "../util/paths.js";
+import { containedRelativeParts, isNetworkPath, parseUncShare, sameShareParts } from "../util/paths.js";
+import { safeRealpath } from "../util/safe-fs.js";
 import { TOML_OPTIONS } from "./cargo-targets.js";
 
 export const MAX_LOCKFILE_BYTES = 16 * 1024 * 1024;
@@ -75,9 +76,15 @@ export function readDirIncremental(
   }
 }
 
+function resolveBoundary(candidate: string, boundary: string): string | null {
+  if (!isNetworkPath(boundary)) return safeRealpath(boundary);
+  return parseUncShare(boundary) && sameShareParts(boundary, candidate) ? realpathSync(boundary) : null;
+}
+
 export function containedRealpath(candidate: string, boundary: string): string | null {
   try {
-    const canonBound = realpathSync(boundary);
+    const canonBound = resolveBoundary(candidate, boundary);
+    if (!canonBound) return null;
     const parts = containedRelativeParts(boundary, candidate) ?? containedRelativeParts(canonBound, candidate);
     if (!parts) return null;
     let cur = canonBound;
@@ -160,8 +167,8 @@ function resolveWorkspaceVersion(crateDir: string, boundary: string): string | n
   let canonBound: string;
   let cur: string;
   try {
-    canonBound = realpathSync(boundary);
-    cur = realpathSync(crateDir);
+    canonBound = isNetworkPath(boundary) ? realpathSync(boundary) : safeRealpath(boundary);
+    cur = isNetworkPath(crateDir) ? realpathSync(crateDir) : safeRealpath(crateDir);
   } catch {
     return null;
   }

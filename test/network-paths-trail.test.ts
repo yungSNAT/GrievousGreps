@@ -4,18 +4,20 @@
  */
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import fs, { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { tmpRepo } from "./helpers.js";
 import { assertNoUncProbes, NETWORK_SAMPLES, plantSymlink, withFsProbes, workflowSkill } from "./network-paths-fixtures.js";
 import { repoWiredForTrail } from "../src/brand.js";
 import { mapDirFor } from "../src/context/map-dir.js";
 import { contextDirFor } from "../src/context/node-file.js";
 import { mainWorktreeRoot, seedGraph } from "../src/graph/seed.js";
-import { branchGone, gitOf } from "../src/skills/anchors-git.js";
+import { canonicalWalkRoot, walkDir } from "../src/ingest/fs.js";
+import { checkoutRoot } from "../src/notes/home.js";
+import { branchGone, gitOf, refOid } from "../src/skills/anchors-git.js";
 import { headBranch, wideGone } from "../src/skills/anchors-wide.js";
-import { existsInside, hasGitEntry } from "../src/util/safe-fs.js";
+import { existsInside, hasGitEntry, resolveInsideReal, safeRealpath } from "../src/util/safe-fs.js";
 
 function setupTrailWorktree(root: string, name: string): { main: string; wt: string } {
   const main = join(root, `${name}-main`);
@@ -205,5 +207,107 @@ test("anchors-git and anchors-wide handle ENOTDIR, missing remotes and UNC headB
     assert.deepEqual(wideGone(workflowSkill("s-unc-cwd"), "rel", {}, { scan: false }), []);
   } finally {
     cwdMock.mock.restore();
+  }
+});
+
+test("canonicalWalkRoot, walkDir and safeRealpath block intermediate-symlink .. escapes to UNC leaves (S1)", (t) => {
+  const root = tmpRepo("net-s1-escape");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  const other = join(root, "other");
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(join(other, "dir"), { recursive: true });
+  mkdirSync(join(other, "victim"), { recursive: true });
+  writeFileSync(join(other, "victim", "ok.ts"), "export const ok = 1;\n");
+  writeFileSync(join(other, "victim-file.ts"), "export const vf = 1;\n");
+
+  const ok =
+    plantSymlink(t, join(other, "dir"), join(repo, "link"), "dir") &&
+    plantSymlink(t, "\\\\0.0.0.0\\share\\evil", join(repo, "victim"), "dir") &&
+    plantSymlink(t, "\\\\0.0.0.0\\share\\evil.ts", join(repo, "victim-file.ts"), "file") &&
+    plantSymlink(t, "\\\\0.0.0.0\\share\\missing", join(repo, "missing"), "dir");
+  if (!ok) return;
+
+  const victimEscape = `${repo}${sep}link${sep}..${sep}victim`;
+  const fileEscape = `${repo}${sep}link${sep}..${sep}victim-file.ts`;
+  const missingEscape = `${repo}${sep}link${sep}..${sep}missing`;
+  withFsProbes((_probed, allProbed) => {
+    assert.equal(canonicalWalkRoot(victimEscape), realpathSync(join(other, "victim")));
+    assert.equal(canonicalWalkRoot(fileEscape), realpathSync(join(other, "victim-file.ts")));
+    assert.equal(walkDir(victimEscape).some((p) => p.endsWith("ok.ts")), true);
+    assert.throws(() => safeRealpath(missingEscape, true), /broken symbolic link|ENOENT/i);
+    assert.equal(
+      allProbed.some((p) => p.startsWith(join(repo, "victim")) || p.startsWith(join(repo, "missing"))),
+      false,
+      `probed victim/missing: ${JSON.stringify(allProbed)}`,
+    );
+  });
+
+  const origRealpath = fs.realpathSync;
+  const realUncMock = mock.method(fs, "realpathSync", (p: fs.PathLike) =>
+    String(p).endsWith("victim") ? "\\\\0.0.0.0\\share\\real" : origRealpath(p),
+  );
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => safeRealpath(victimEscape), /refusing network symbolic link/);
+  } finally {
+    realUncMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("wideGone and anchors-git reject symlinked refs/remotes/<remote> without UNC probes (S4)", (t) => {
+  const root = tmpRepo("net-s4-origin");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  mkdirSync(join(repo, ".git", "refs", "heads"), { recursive: true });
+  mkdirSync(join(repo, ".git", "refs", "remotes"), { recursive: true });
+  mkdirSync(join(repo, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(repo, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/example/r\n');
+  writeFileSync(join(repo, ".git", "refs", "heads", "main"), `${"a".repeat(40)}\n`);
+  writeFileSync(join(repo, ".github", "workflows", "ci.yml"), "name: CI\n");
+  if (!plantSymlink(t, "\\\\0.0.0.0\\share\\remotes", join(repo, ".git", "refs", "remotes", "origin"), "dir")) return;
+
+  withFsProbes((_probed, allProbed) => {
+    assert.deepEqual(wideGone(workflowSkill("s-unc-origin"), repo, {}, { scan: false }), []);
+    const badGit = { common: "\\\\0.0.0.0\\share", remotes: new Map(), packed: undefined, reftable: false, sparse: false };
+    assert.equal(refOid(badGit, "refs/heads/main"), null);
+    assert.equal(branchGone(badGit, { kind: "branch", name: "main", via: "checkout", step: 1, line: "git checkout main" }), null);
+    assertNoUncProbes(allProbed);
+  });
+});
+
+test("resolveInsideReal, hasGitEntry and checkoutRoot handle ENOTDIR and EACCES non-fatally (S6)", (t) => {
+  const root = tmpRepo("net-s6-errors");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const plainFile = join(root, "plain-file");
+  const okFile = join(root, "ok.txt");
+  const commonDir = join(root, "packed-common");
+  mkdirSync(commonDir, { recursive: true });
+  writeFileSync(plainFile, "x\n");
+  writeFileSync(okFile, "ok\n");
+
+  assert.equal(resolveInsideReal(root, realpathSync(root), join(plainFile, "child")), null);
+  assert.equal(hasGitEntry(plainFile), false);
+  assert.equal(checkoutRoot(join(plainFile, "sub")), null);
+
+  const realLstat = fs.lstatSync;
+  const eaccesMock = mock.method(fs, "lstatSync", (p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+    const s = String(p);
+    if (s === okFile || s === join(root, ".git") || s.endsWith("packed-refs")) {
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    }
+    return realLstat(p, opts);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(resolveInsideReal(root, realpathSync(root), okFile), null);
+    assert.equal(hasGitEntry(root), false);
+    assert.equal(checkoutRoot(root), null);
+    assert.equal(refOid({ common: commonDir, remotes: new Map(), packed: undefined, reftable: false, sparse: false }, "refs/heads/main"), null);
+  } finally {
+    eaccesMock.mock.restore();
+    syncBuiltinESMExports();
   }
 });

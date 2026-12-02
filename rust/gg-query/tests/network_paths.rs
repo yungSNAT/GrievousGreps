@@ -179,3 +179,78 @@ fn freshness_probe_skips_unc_path() {
         assert!(probe_query_index(&link, &out_dir, false).is_none());
     }
 }
+
+#[test]
+fn crate_source_skips_symlinked_cargo_home_cache_roots() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let cargo_home = tmp.path().join("cargo");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(cargo_home.join("registry")).unwrap();
+    fs::create_dir_all(cargo_home.join("git")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(
+        repo.join("Cargo.lock"),
+        "[[package]]\nname = \"regdep\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n[[package]]\nname = \"gitdep\"\nversion = \"1.0.0\"\nsource = \"git+https://github.com/example/gitdep#0123456789abcdef0123456789abcdef01234567\"\n",
+    )
+    .unwrap();
+    plant_dir_link(
+        &outside,
+        &cargo_home.join("registry").join("src"),
+        "\\\\0.0.0.0\\share\\reg",
+    );
+    plant_dir_link(
+        &outside,
+        &cargo_home.join("git").join("checkouts"),
+        "\\\\0.0.0.0\\share\\git",
+    );
+
+    for name in ["regdep", "gitdep"] {
+        let rep = resolve_crate_source(&CrateSourceArgs {
+            crate_name: name,
+            repo: &repo,
+            version: None,
+            cargo_home: Some(&cargo_home),
+            lockfile: None,
+        })
+        .unwrap();
+        assert_eq!(rep.matches[0].status, ResolutionStatus::NotCached);
+    }
+}
+
+#[test]
+fn crate_source_rejects_unc_repo_and_missing_cache_dirs() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let empty_cargo = tmp.path().join("empty_cargo");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&empty_cargo).unwrap();
+    fs::write(
+        repo.join("Cargo.lock"),
+        "[[package]]\nname = \"regdep\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n[[package]]\nname = \"gitdep\"\nversion = \"1.0.0\"\nsource = \"git+https://github.com/example/gitdep#0123456789abcdef0123456789abcdef01234567\"\n",
+    )
+    .unwrap();
+
+    for name in ["regdep", "gitdep"] {
+        let rep = resolve_crate_source(&CrateSourceArgs {
+            crate_name: name,
+            repo: &repo,
+            version: None,
+            cargo_home: Some(&empty_cargo),
+            lockfile: None,
+        })
+        .unwrap();
+        assert_eq!(rep.matches[0].status, ResolutionStatus::NotCached);
+    }
+
+    let unc_err = resolve_crate_source(&CrateSourceArgs {
+        crate_name: "regdep",
+        repo: Path::new("\\\\0.0.0.0\\share\\repo"),
+        version: None,
+        cargo_home: Some(&empty_cargo),
+        lockfile: None,
+    })
+    .unwrap_err();
+    assert!(unc_err.contains("cannot resolve repo"), "{unc_err}");
+}
