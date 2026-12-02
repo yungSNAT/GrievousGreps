@@ -361,10 +361,15 @@ EOF
 				use Encode qw(decode encode FB_CROAK);
 				use Unicode::Normalize qw(NFD);
 				my ($s, $fold_case) = @ARGV;
+				my $apple_nfd = sub {
+					join "", map {
+						/[^\x{2000}-\x{2FFF}\x{F900}-\x{FAFF}\x{2F800}-\x{2FA1F}]+/ ? NFD($_) : $_
+					} split /([\x{2000}-\x{2FFF}\x{F900}-\x{FAFF}\x{2F800}-\x{2FA1F}]+)/, $_[0];
+				};
 				my $out = eval {
 					my $u = decode("UTF-8", $s, FB_CROAK);
-					$u = NFD($u);
-					$u = NFD(CORE::fc($u)) if $fold_case;
+					$u = $apple_nfd->($u);
+					$u = $apple_nfd->(CORE::fc($u)) if $fold_case;
 					encode("UTF-8", $u, FB_CROAK);
 				};
 				if ($@) {
@@ -740,30 +745,35 @@ EOF
 		d_slot="$1"
 		d_lock="$2"
 		case "$d_lock" in
-		*.releasing."$$")
-			d_target="$d_lock"
+		*/.gg-rel.*/lock)
+			d_stage="${d_lock%/*}"
 			;;
 		*)
-			d_detached="${d_lock}.releasing.$$"
-			if [ -e "$d_detached" ] || [ -L "$d_detached" ]; then
-				run_shielded rm -rf -- "$d_detached" || return 1
-			fi
-			if run_shielded mv -f -- "$d_lock" "$d_detached"; then
-				set_lock_slot "$d_slot" "$d_detached"
-				d_target="$d_detached"
-			elif [ ! -e "$d_lock" ] && [ ! -L "$d_lock" ] && [ -d "$d_detached" ] && [ ! -L "$d_detached" ]; then
-				set_lock_slot "$d_slot" "$d_detached"
-				d_target="$d_detached"
+			d_parent=$(dirname -- "$d_lock")
+			if [ "$d_parent" = "/" ]; then
+				d_stage_tmpl="/.gg-rel.XXXXXX"
 			else
+				d_stage_tmpl="${d_parent}/.gg-rel.XXXXXX"
+			fi
+			d_stage=$(run_shielded mktemp -d "$d_stage_tmpl") || return 1
+			if [ -z "$d_stage" ] || [ -L "$d_stage" ] || [ ! -d "$d_stage" ]; then
+				return 1
+			fi
+			d_detached="$d_stage/lock"
+			run_shielded mv -f -- "$d_lock" "$d_detached" || true
+			if [ -d "$d_detached" ] && [ ! -L "$d_detached" ]; then
+				set_lock_slot "$d_slot" "$d_detached"
+			elif [ ! -e "$d_detached" ] && [ ! -L "$d_detached" ]; then
+				run_shielded rmdir -- "$d_stage" 2>/dev/null || true
+				return 1
+			else
+				run_shielded rm -rf -- "$d_stage" 2>/dev/null || true
 				return 1
 			fi
 			;;
 		esac
-		if run_shielded rm -rf -- "$d_target"; then
-			set_lock_slot "$d_slot" ""
-			return 0
-		fi
-		if [ ! -e "$d_target" ] && [ ! -L "$d_target" ]; then
+		run_shielded rm -rf -- "$d_stage" || true
+		if [ ! -e "$d_stage" ] && [ ! -L "$d_stage" ]; then
 			set_lock_slot "$d_slot" ""
 			return 0
 		fi
@@ -774,25 +784,33 @@ EOF
 		slot="$1"
 		lock_dir="$2"
 		[ -n "$lock_dir" ] || return 0
+		case "$lock_dir" in
+		*/.gg-rel.*/lock)
+			d_stage="${lock_dir%/*}"
+			if [ ! -e "$d_stage" ] && [ ! -L "$d_stage" ]; then
+				set_lock_slot "$slot" ""
+				return 0
+			fi
+			if detach_and_remove_lock "$slot" "$lock_dir"; then
+				return 0
+			fi
+			return 1
+			;;
+		esac
 		if [ -L "$lock_dir" ] || [ ! -d "$lock_dir" ]; then
 			set_lock_slot "$slot" ""
 			return 0
 		fi
-		case "$lock_dir" in
-		*.releasing."$$") ;;
-		*)
-			if lock_pid=$(run_shielded cat -- "$lock_dir/pid" 2>/dev/null); then
-				if [ -n "$lock_pid" ] && [ "$lock_pid" != "$$" ]; then
-					set_lock_slot "$slot" ""
-					return 0
-				fi
-			fi
-			if [ -L "$lock_dir" ] || [ ! -d "$lock_dir" ]; then
+		if lock_pid=$(run_shielded cat -- "$lock_dir/pid" 2>/dev/null); then
+			if [ -n "$lock_pid" ] && [ "$lock_pid" != "$$" ]; then
 				set_lock_slot "$slot" ""
 				return 0
 			fi
-			;;
-		esac
+		fi
+		if [ -L "$lock_dir" ] || [ ! -d "$lock_dir" ]; then
+			set_lock_slot "$slot" ""
+			return 0
+		fi
 		if detach_and_remove_lock "$slot" "$lock_dir"; then
 			return 0
 		fi
@@ -804,9 +822,6 @@ EOF
 		if [ "$cur_lock" != "$lock_dir" ]; then
 			return 1
 		fi
-		case "$lock_dir" in
-		*.releasing."$$") return 1 ;;
-		esac
 		if [ -L "$lock_dir" ] || [ ! -d "$lock_dir" ]; then
 			set_lock_slot "$slot" ""
 			return 0
