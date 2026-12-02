@@ -165,8 +165,14 @@ fn the_cli_scores_saved_answers_and_reports_unmatched_symbols() {
         .unwrap();
     let diagnostics = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{diagnostics}");
-    assert!(diagnostics.contains("demo quiet: no answer"), "{diagnostics}");
-    assert!(diagnostics.contains("demo extra: not a truth symbol"), "{diagnostics}");
+    assert!(
+        diagnostics.contains("demo quiet: no answer"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("demo extra: not a truth symbol"),
+        "{diagnostics}"
+    );
 
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["symbols"]["run"]["found"], 1);
