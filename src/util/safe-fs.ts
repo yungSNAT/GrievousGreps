@@ -45,7 +45,9 @@ function splitWinRoot(
   pathApi: StepPathApi,
 ): { root: string; parts: string[] } {
   if (/^[A-Za-z]:$/.test(parsedRoot)) {
-    const anchor = splitSteps(pathApi.resolve(parsedRoot), undefined, pathApi);
+    const resolved = pathApi.resolve(parsedRoot);
+    if (resolved === parsedRoot) throw new Error(`refusing unanchored drive path: ${parsedRoot}`);
+    const anchor = splitSteps(resolved, undefined, pathApi);
     return { root: anchor.root!, parts: anchor.parts };
   }
   const bareRoot = parsedRoot === "\\" || (pathApi.sep === "\\" && parsedRoot === "/");

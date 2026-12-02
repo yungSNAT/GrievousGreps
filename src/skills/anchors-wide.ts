@@ -101,7 +101,7 @@ function ciRef(w: string[]): string | null {
 }
 
 /** The branch the checkout is on (its own HEAD, a worktree's included), or null (detached, unreadable). */
-function headBranch(top: string): string | null {
+export function headBranch(top: string): string | null {
   if (!top || isNetworkPath(top)) return null;
   const dot = join(top, '.git');
   let dir = dot;

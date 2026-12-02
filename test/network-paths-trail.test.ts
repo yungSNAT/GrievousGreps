@@ -14,7 +14,7 @@ import { mapDirFor } from "../src/context/map-dir.js";
 import { contextDirFor } from "../src/context/node-file.js";
 import { mainWorktreeRoot, seedGraph } from "../src/graph/seed.js";
 import { branchGone, gitOf } from "../src/skills/anchors-git.js";
-import { wideGone } from "../src/skills/anchors-wide.js";
+import { headBranch, wideGone } from "../src/skills/anchors-wide.js";
 import { existsInside, hasGitEntry } from "../src/util/safe-fs.js";
 
 function setupTrailWorktree(root: string, name: string): { main: string; wt: string } {
@@ -129,8 +129,8 @@ test("seedGraph refuses worktrees whose .trail or .trail/cache is a UNC symlink 
   });
 });
 
-test("mainWorktreeRoot rejects self-referential commondir and git/wide anchors handle ENOTDIR and UNC cwd", (t) => {
-  const root = tmpRepo("net-trail-edges");
+test("mainWorktreeRoot rejects self-referential commondir", (t) => {
+  const root = tmpRepo("net-trail-selfwt");
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const selfWt = join(root, "self-wt");
@@ -156,7 +156,13 @@ test("mainWorktreeRoot rejects self-referential commondir and git/wide anchors h
     lstatMock.mock.restore();
     syncBuiltinESMExports();
   }
+});
 
+test("anchors-git and anchors-wide handle ENOTDIR, missing remotes and UNC headBranch", (t) => {
+  const root = tmpRepo("net-trail-edges");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const realLstat = fs.lstatSync;
   const plainFile = join(root, "plain-file");
   writeFileSync(plainFile, "x\n");
   assert.equal(gitOf(join(plainFile, "sub")), null);
@@ -191,6 +197,9 @@ test("mainWorktreeRoot rejects self-referential commondir and git/wide anchors h
     { gone: true },
   );
 
+  assert.equal(headBranch(""), null);
+  assert.equal(headBranch("\\\\0.0.0.0\\share"), null);
+  assert.deepEqual(wideGone(workflowSkill("s-unc-posix"), "/x/../??/UNC/0.0.0.0/share", {}, { scan: false }), []);
   const cwdMock = mock.method(process, "cwd", () => "\\\\0.0.0.0\\share");
   try {
     assert.deepEqual(wideGone(workflowSkill("s-unc-cwd"), "rel", {}, { scan: false }), []);
