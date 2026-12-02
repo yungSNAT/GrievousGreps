@@ -26,7 +26,7 @@ import {
 } from "../src/util/safe-fs.js";
 import { canonicalWalkRoot, walkDir } from "../src/ingest/fs.js";
 import { extractDeploy, under } from "../src/graph/deploy.js";
-import { containedRealpath } from "../src/graph/crate-source-fs.js";
+import { containedRealpath, resolveWorkspaceVersion } from "../src/graph/crate-source-fs.js";
 import { resolveCrateSource } from "../src/graph/crate-source.js";
 import { indexFreshness } from "../src/context/check.js";
 import { fileReader } from "../src/blast/evidence.js";
@@ -438,12 +438,18 @@ test("containedRealpath and resolveCrateSource reject UNC boundaries and symlink
     assert.equal(containedRealpath("\\\\0.0.0.0\\share\\Cargo.lock", "\\\\0.0.0.1\\share"), null);
     assert.equal(containedRealpath("smb://0.0.0.0/share/Cargo.lock", "smb://0.0.0.0/share"), null);
     assert.equal(containedRealpath("Cargo.lock", "//0.0.0.0/share/repo"), null);
+    assert.equal(resolveWorkspaceVersion(join(repo, "sub"), "\\\\0.0.0.1\\share"), null);
+    assert.equal(resolveWorkspaceVersion(root, repo), null);
+    assert.equal(resolveWorkspaceVersion(join(root, "missing-bound", "sub"), join(root, "missing-bound")), null);
     assert.throws(() => resolveCrateSource({ crateName: "rdep", repo, cargoHome, lockfile: "//0.0.0.0/share/Cargo.lock" }), /escapes repository root/);
     assertNoUncProbes(allProbed);
   });
   if (sep === "/") assert.equal(containedRealpath("//0.0.0.0/share/missing/Cargo.lock", "//0.0.0.0/share/missing"), null);
   const shared = viaShare(repo);
-  if (shared) assert.equal(containedRealpath(join(shared, "Cargo.lock"), shared), realpathSync(join(shared, "Cargo.lock")));
+  if (shared) {
+    assert.equal(containedRealpath(join(shared, "Cargo.lock"), shared), realpathSync(join(shared, "Cargo.lock")));
+    assert.equal(resolveWorkspaceVersion(shared, shared), null);
+  }
 
   if (
     plantSymlink(t, "\\\\0.0.0.0\\share\\reg", join(cargoHome, "registry", "src"), "dir") &&

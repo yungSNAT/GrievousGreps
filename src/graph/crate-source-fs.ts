@@ -163,15 +163,17 @@ function readManifestIdentity(manifestPath: string): { name: string; version?: s
   }
 }
 
-function resolveWorkspaceVersion(crateDir: string, boundary: string): string | null {
-  let canonBound: string;
-  let cur: string;
+export function resolveWorkspaceVersion(crateDir: string, boundary: string): string | null {
+  let canonBound: string | null;
   try {
-    canonBound = isNetworkPath(boundary) ? realpathSync(boundary) : safeRealpath(boundary);
-    cur = isNetworkPath(crateDir) ? realpathSync(crateDir) : safeRealpath(crateDir);
+    canonBound = resolveBoundary(crateDir, boundary);
   } catch {
     return null;
   }
+  if (!canonBound) return null;
+  const start = containedRealpath(crateDir, boundary);
+  if (!start) return null;
+  let cur = start;
   const boundPrefix = canonBound.endsWith(sep) ? canonBound : `${canonBound}${sep}`;
   for (let i = 0; i < 8; i++) {
     if (cur !== canonBound && !cur.startsWith(boundPrefix)) break;
