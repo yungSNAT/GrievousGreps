@@ -22,6 +22,7 @@ if ! command -v python3 >/dev/null 2>&1; then
 	exit 0
 fi
 
+REAL_CAT=$(command -v cat)
 REAL_CURL=$(command -v curl)
 REAL_GIT=$(command -v git)
 REAL_HEAD=$(command -v head)
@@ -33,9 +34,12 @@ REAL_SLEEP=$(command -v sleep)
 REAL_UNAME=$(command -v uname)
 REAL_SH=$(command -v sh)
 
+NL=$(printf '\n_')
+NL=${NL%_}
 TMPDIR_TEST=$(mktemp -d)
 SERVER_PID=""
 TLS_PID=""
+DARWIN_MOUNTS=""
 IN_TEST_CLEANUP=0
 # shellcheck disable=SC2329
 cleanup_test() {
@@ -49,6 +53,15 @@ cleanup_test() {
 			wait "$pid" 2>/dev/null || true
 		fi
 	done
+	if [ -n "$DARWIN_MOUNTS" ] && command -v hdiutil >/dev/null 2>&1; then
+		old_ifs=$IFS
+		IFS="$NL"
+		for mnt in $DARWIN_MOUNTS; do
+			[ -n "$mnt" ] || continue
+			hdiutil detach -force "$mnt" >/dev/null 2>&1 || true
+		done
+		IFS=$old_ifs
+	fi
 	rm -rf "$TMPDIR_TEST"
 }
 # shellcheck disable=SC2329
@@ -178,8 +191,6 @@ for bad_ref in . .. -evil; do
 		fail "GG_SOURCE_REF=$bad_ref accepted"
 	fi
 done
-NL=$(printf '\n_')
-NL=${NL%_}
 if "$REAL_SH" "$INSTALL_SH" --release-only --version "v0.28.0${NL}evil" >/dev/null 2>&1 ||
 	"$REAL_SH" "$INSTALL_SH" --from-source --version "main${NL}evil" >/dev/null 2>&1 ||
 	GG_SOURCE_REF="main${NL}evil" "$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>&1 ||
@@ -311,12 +322,14 @@ exit 1
 EOF
 chmod 755 "$S16_DARWIN_CS_SHIM/diskutil"
 S16_NFC_LOW=$(printf 'Caf\303\251')
+S16_NFC_SAME=$(printf 'caf\303\251')
 if PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/Bin" GG_APP_DIR="$S16_CS_ROOT/bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-cs-ok.err" &&
 	PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S16_NFC_LOW}" GG_APP_DIR="$S16_CS_ROOT/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-cs-uni.err" &&
+	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S16_NFC_SAME}" GG_APP_DIR="$S16_CS_ROOT/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/Bin" GG_APP_DIR="$S16_CS_ROOT/Bin/sub" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$S16_CS_ROOT/Bin" ] && [ ! -e "$S16_CS_ROOT/bin" ] &&
-	[ ! -e "$S16_CS_ROOT/${S16_NFC_LOW}" ] && [ ! -e "$S16_CS_ROOT/${S6_U_NFD}" ]; then
-	pass "S16 Darwin case-sensitive APFS accepts distinct Bin vs bin without writes whilst rejecting exact overlaps"
+	[ ! -e "$S16_CS_ROOT/${S16_NFC_LOW}" ] && [ ! -e "$S16_CS_ROOT/${S16_NFC_SAME}" ] && [ ! -e "$S16_CS_ROOT/${S6_U_NFD}" ]; then
+	pass "S16 Darwin case-sensitive APFS accepts distinct case without writes whilst rejecting NFC/NFD same-case and exact overlaps"
 else
 	fail "S16 Darwin case-sensitive APFS test failed: $(cat "$TMPDIR_TEST/s16-cs-ok.err" "$TMPDIR_TEST/s16-cs-uni.err" 2>/dev/null || true)"
 fi
@@ -335,11 +348,172 @@ fi
 exit 1
 EOF
 chmod 755 "$S16_DARWIN_HFSX_SHIM/diskutil"
-if PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/Bin" GG_APP_DIR="$S16_CS_ROOT/bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>&1 &&
-	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$S16_CS_ROOT/Bin" ] && [ ! -e "$S16_CS_ROOT/bin" ]; then
-	pass "S16 Darwin case-sensitive HFS+ accepts distinct Bin vs bin without writes"
+if PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/Bin" GG_APP_DIR="$S16_CS_ROOT/bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-hfsx-ok.err" &&
+	PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S16_NFC_LOW}" GG_APP_DIR="$S16_CS_ROOT/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-hfsx-uni.err" &&
+	! PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S16_NFC_SAME}" GG_APP_DIR="$S16_CS_ROOT/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$S16_CS_ROOT/Bin" ] && [ ! -e "$S16_CS_ROOT/bin" ] &&
+	[ ! -e "$S16_CS_ROOT/${S16_NFC_LOW}" ] && [ ! -e "$S16_CS_ROOT/${S16_NFC_SAME}" ] && [ ! -e "$S16_CS_ROOT/${S6_U_NFD}" ]; then
+	pass "S16 Darwin case-sensitive HFS+ accepts distinct case without writes whilst rejecting NFC/NFD same-case overlaps"
 else
-	fail "S16 Darwin case-sensitive HFS+ rejected distinct Bin vs bin"
+	fail "S16 Darwin case-sensitive HFS+ test failed: $(cat "$TMPDIR_TEST/s16-hfsx-ok.err" "$TMPDIR_TEST/s16-hfsx-uni.err" 2>/dev/null || true)"
+fi
+
+# Unshimmed Darwin case-sensitive APFS and HFS+ real volume tests (hdiutil)
+DARWIN_APFS_MNT=""
+if [ "$("$REAL_UNAME" -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; then
+	run_darwin_real_vol_test() {
+		vol_tag="$1"
+		vol_fs="$2"
+		vol_img="$TMPDIR_TEST/darwin-${vol_tag}.dmg"
+		vol_mnt="$TMPDIR_TEST/darwin-mnt-${vol_tag}"
+		vol_log="$TMPDIR_TEST/hdiutil-${vol_tag}.log"
+		mkdir -p "$vol_mnt"
+		vol_mnt=$(cd -P -- "$vol_mnt" && pwd -P)
+		if ! hdiutil create -quiet -size 32m -fs "$vol_fs" -volname "gg-${vol_tag}" "$vol_img" >"$vol_log" 2>&1; then
+			fail "real Darwin hdiutil create ($vol_fs) failed: $(cat "$vol_log" 2>/dev/null || true)"
+			return 0
+		fi
+		if ! hdiutil attach -quiet -nobrowse -mountpoint "$vol_mnt" "$vol_img" >>"$vol_log" 2>&1; then
+			fail "real Darwin hdiutil attach ($vol_fs) failed: $(cat "$vol_log" 2>/dev/null || true)"
+			return 0
+		fi
+		DARWIN_MOUNTS="${vol_mnt}${NL}${DARWIN_MOUNTS}"
+		if [ "$vol_tag" = "apfs" ]; then
+			DARWIN_APFS_MNT="$vol_mnt"
+		fi
+		mkdir -p "$vol_mnt/sub" "$TMPDIR_TEST/DarwinHostExisting"
+		if PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/Bin" GG_APP_DIR="$vol_mnt/sub/bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-ok.err" &&
+			PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S16_NFC_LOW}" GG_APP_DIR="$vol_mnt/sub/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-uni.err" &&
+			! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S16_NFC_SAME}" GG_APP_DIR="$vol_mnt/sub/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+			! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/Bin" GG_APP_DIR="$vol_mnt/sub/Bin/nest" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+			PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/DarwinHostMix/Bin" GG_APP_DIR="$vol_mnt/sub/bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-mix1.err" &&
+			PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/DarwinHostExisting" GG_APP_DIR="$vol_mnt/sub/Bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-mix2.err" &&
+			[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$vol_mnt/sub/Bin" ] && [ ! -e "$vol_mnt/sub/bin" ] &&
+			[ ! -e "$vol_mnt/sub/${S16_NFC_LOW}" ] && [ ! -e "$vol_mnt/sub/${S16_NFC_SAME}" ] && [ ! -e "$vol_mnt/sub/${S6_U_NFD}" ] &&
+			[ ! -e "$TMPDIR_TEST/DarwinHostMix" ]; then
+			pass "real Darwin $vol_fs volume passes nested case checks, rejects NFC/NFD same-case, and accepts mixed host/mount paths"
+		else
+			fail "real Darwin $vol_fs volume check failed: $(cat "$TMPDIR_TEST/real-${vol_tag}-ok.err" "$TMPDIR_TEST/real-${vol_tag}-uni.err" "$TMPDIR_TEST/real-${vol_tag}-mix1.err" "$TMPDIR_TEST/real-${vol_tag}-mix2.err" 2>/dev/null || true)"
+		fi
+	}
+	run_darwin_real_vol_test "apfs" "Case-sensitive APFS"
+	run_darwin_real_vol_test "hfsx" "Case-sensitive HFS+"
+	if [ -n "$DARWIN_APFS_MNT" ]; then
+		DARWIN_CI_SUB_IMG="$TMPDIR_TEST/darwin-ci-sub.dmg"
+		DARWIN_CI_SUB_MNT="$DARWIN_APFS_MNT/MountCI"
+		mkdir -p "$DARWIN_CI_SUB_MNT"
+		if hdiutil create -quiet -size 32m -fs "APFS" -volname "gg-ci-sub" "$DARWIN_CI_SUB_IMG" >"$TMPDIR_TEST/hdiutil-cisub.log" 2>&1 &&
+			hdiutil attach -quiet -nobrowse -mountpoint "$DARWIN_CI_SUB_MNT" "$DARWIN_CI_SUB_IMG" >>"$TMPDIR_TEST/hdiutil-cisub.log" 2>&1; then
+			DARWIN_MOUNTS="${DARWIN_CI_SUB_MNT}${NL}${DARWIN_MOUNTS}"
+			if PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$DARWIN_CI_SUB_MNT/Foo" GG_APP_DIR="$DARWIN_APFS_MNT/mountci/Foo" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-mix-ci.err" &&
+				! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$DARWIN_CI_SUB_MNT/Foo" GG_APP_DIR="$DARWIN_CI_SUB_MNT/foo" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+				[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$DARWIN_CI_SUB_MNT/Foo" ] && [ ! -e "$DARWIN_CI_SUB_MNT/foo" ] && [ ! -e "$DARWIN_APFS_MNT/mountci" ]; then
+				pass "real Darwin nested APFS (CI) inside Case-sensitive APFS accepts MountCI/Foo vs mountci/Foo whilst rejecting MountCI/Foo vs MountCI/foo"
+			else
+				fail "real Darwin nested CI-in-CS mount test failed: $(cat "$TMPDIR_TEST/real-mix-ci.err" 2>/dev/null || true)"
+			fi
+		else
+			fail "real Darwin nested CI-in-CS hdiutil setup failed: $(cat "$TMPDIR_TEST/hdiutil-cisub.log" 2>/dev/null || true)"
+		fi
+	fi
+fi
+
+# S16_MIXED: shimmed mixed-sensitivity mount boundary and existing-subdir tests
+S16_MIX_CI_ROOT="$TMPDIR_TEST/s16-mix-ci"
+mkdir -p "$S16_MIX_CI_ROOT/CsMount" "$S16_MIX_CI_ROOT/Sub"
+if [ -n "$DARWIN_APFS_MNT" ]; then
+	S16_MIX_CS_ROOT="$DARWIN_APFS_MNT/s16-mix-cs"
+else
+	S16_MIX_CS_ROOT="$TMPDIR_TEST/s16-mix-cs"
+fi
+mkdir -p "$S16_MIX_CS_ROOT"
+S16_MIX_SHIM="$TMPDIR_TEST/s16-mix-shim"
+mkdir -p "$S16_MIX_SHIM"
+cp "$S6_DARWIN_SHIM/uname" "$S16_MIX_SHIM/uname"
+cat >"$S16_MIX_SHIM/df" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-P" ]; then
+	shift
+	if [ "${1:-}" = "--" ]; then
+		shift
+	fi
+	if [ -d "${1:-}" ] && [ "${1:-}" != "/" ]; then
+		printf 'Filesystem 512-blocks Used Available Capacity Mounted on\n'
+		case "$1" in
+		*/s16-mix-cs/MountCI | */s16-mix-cs/MountCI/*)
+			printf '/dev/disk88s2 1000000 500000 500000 50%% /\n'
+			;;
+		*/s16-mix-cs | */s16-mix-cs/*)
+			printf '/dev/disk88s1 1000000 500000 500000 50%% /\n'
+			;;
+		*/s16-mix-ci/CsMount | */s16-mix-ci/CsMount/*)
+			printf '/dev/disk88s1 1000000 500000 500000 50%% /\n'
+			;;
+		*)
+			printf '/dev/disk88s2 1000000 500000 500000 50%% /\n'
+			;;
+		esac
+		exit 0
+	fi
+fi
+exit 1
+EOF
+chmod 755 "$S16_MIX_SHIM/df"
+cat >"$S16_MIX_SHIM/diskutil" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "info" ]; then
+	case "${2:-}" in
+	/dev/disk88s1)
+		printf '   File System Personality:  Case-sensitive APFS\n'
+		printf '   Name (User Visible):      APFS (Case-sensitive)\n'
+		exit 0
+		;;
+	/dev/disk88s2)
+		printf '   File System Personality:  APFS\n'
+		printf '   Name (User Visible):      APFS\n'
+		exit 0
+		;;
+	esac
+fi
+exit 1
+EOF
+chmod 755 "$S16_MIX_SHIM/diskutil"
+
+if PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/CsMount/Bin" GG_APP_DIR="$S16_MIX_CI_ROOT/CsMount/bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-mix-ci-ok.err" &&
+	PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/CsMount/${S16_NFC_LOW}" GG_APP_DIR="$S16_MIX_CI_ROOT/CsMount/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-mix-ci-uni.err" &&
+	! PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/CsMount/${S16_NFC_SAME}" GG_APP_DIR="$S16_MIX_CI_ROOT/CsMount/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	! PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/Sub" GG_APP_DIR="$S16_MIX_CI_ROOT/sub" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	! PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/Sub" GG_APP_DIR="$S16_MIX_CI_ROOT/sub/app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$S16_MIX_CI_ROOT/CsMount/Bin" ] && [ ! -e "$S16_MIX_CI_ROOT/CsMount/bin" ]; then
+	pass "S16_MIXED CS mount inside CI root accepts Bin vs bin and rejects CI parent Sub vs sub"
+else
+	fail "S16_MIXED CI-root check failed: $(cat "$TMPDIR_TEST/s16-mix-ci-ok.err" "$TMPDIR_TEST/s16-mix-ci-uni.err" 2>/dev/null || true)"
+fi
+
+mkdir -p "$S16_MIX_CS_ROOT/CaseProbe"
+if [ ! -d "$S16_MIX_CS_ROOT/caseprobe" ]; then
+	mkdir -p "$S16_MIX_CS_ROOT/MountCI"
+	if PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CS_ROOT/MountCI/Foo" GG_APP_DIR="$S16_MIX_CS_ROOT/mountci/Foo" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-mix-cs1.err" &&
+		! PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CS_ROOT/MountCI/Foo" GG_APP_DIR="$S16_MIX_CS_ROOT/MountCI/foo" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+		mkdir -p "$S16_MIX_CS_ROOT/mountci" &&
+		PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CS_ROOT/MountCI/Foo" GG_APP_DIR="$S16_MIX_CS_ROOT/mountci/Foo" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-mix-cs2.err" &&
+		PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CS_ROOT/MountCI" GG_APP_DIR="$S16_MIX_CS_ROOT/mountci" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-mix-cs3.err" &&
+		[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$S16_MIX_CS_ROOT/MountCI/Foo" ] && [ ! -e "$S16_MIX_CS_ROOT/MountCI/foo" ] && [ ! -e "$S16_MIX_CS_ROOT/mountci/Foo" ]; then
+		pass "S16_MIXED CI mount inside CS root accepts MountCI/Foo vs mountci/Foo (nonexistent and existing) whilst rejecting MountCI/Foo vs MountCI/foo"
+	else
+		fail "S16_MIXED CS-root check failed: $(cat "$TMPDIR_TEST/s16-mix-cs1.err" "$TMPDIR_TEST/s16-mix-cs2.err" "$TMPDIR_TEST/s16-mix-cs3.err" 2>/dev/null || true)"
+	fi
+fi
+
+if [ -n "$DARWIN_MOUNTS" ] && command -v hdiutil >/dev/null 2>&1; then
+	old_ifs=$IFS
+	IFS="$NL"
+	for mnt in $DARWIN_MOUNTS; do
+		[ -n "$mnt" ] || continue
+		hdiutil detach -force "$mnt" >/dev/null 2>&1 || true
+	done
+	IFS=$old_ifs
+	DARWIN_MOUNTS=""
 fi
 
 # S12: trailing/embedded newline and CR rejection prevents path redirection
@@ -2166,6 +2340,296 @@ else
 	fail "release_locks signal window raced (rc1=$RS_RC1 rc2=$RS_RC2 owner=$RS_LOCK_OWNER p2=$RS_P2): $(cat "$TMPDIR_TEST/rs1.err" "$TMPDIR_TEST/rs2.err")"
 fi
 
+# S17a: shielded lock ownership read survives SIGTERM and failing cat does not treat own lock as foreign
+S17A_BIN="$TMPDIR_TEST/s17a-bin"
+mkdir -p "$S17A_BIN"
+S17A_HIT="$TMPDIR_TEST/s17a.hit"
+S17A_SURVIVED="$TMPDIR_TEST/s17a.survived"
+S17A_SHIM="$SHIM_BASE/s17a-cat"
+make_curl_shim "$S17A_SHIM" "tag"
+cat >"$S17A_SHIM/cat" <<EOF
+#!/bin/sh
+case "\$*" in
+*.grievousgreps-install.lock/pid*)
+	if [ ! -f "$S17A_HIT" ]; then
+		: >"$S17A_HIT"
+		kill -TERM 0
+		sleep 0.2
+		: >"$S17A_SURVIVED"
+	fi
+	;;
+esac
+exec "$REAL_CAT" "\$@"
+EOF
+chmod 755 "$S17A_SHIM/cat"
+
+if PATH="$S17A_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s17a" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+	GG_INSTALL_DIR="$S17A_BIN" "$RUN_NEW_SESSION" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s17a.err"; then
+	fail "S17a process-group SIGTERM during cat ownership read should exit non-zero"
+elif [ -f "$S17A_HIT" ] && [ -f "$S17A_SURVIVED" ] &&
+	[ -z "$(find "$S17A_BIN" -maxdepth 1 -name '*.grievousgreps-install.lock*')" ]; then
+	pass "S17a run_shielded cat survives process-group SIGTERM without orphaning lock"
+else
+	fail "S17a shielded cat ownership read failed or leaked lock: $(cat "$TMPDIR_TEST/s17a.err")"
+fi
+
+S17A2_BIN="$TMPDIR_TEST/s17a2-bin"
+mkdir -p "$S17A2_BIN"
+S17A2_HIT="$TMPDIR_TEST/s17a2.hit"
+S17A2_SHIM="$SHIM_BASE/s17a2-cat"
+make_curl_shim "$S17A2_SHIM" "tag"
+cat >"$S17A2_SHIM/cat" <<EOF
+#!/bin/sh
+case "\$*" in
+*.grievousgreps-install.lock/pid*)
+	if [ ! -f "$S17A2_HIT" ]; then
+		: >"$S17A2_HIT"
+		kill -TERM 0
+		exit 1
+	fi
+	;;
+esac
+exec "$REAL_CAT" "\$@"
+EOF
+chmod 755 "$S17A2_SHIM/cat"
+
+if PATH="$S17A2_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s17a2" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+	GG_INSTALL_DIR="$S17A2_BIN" "$RUN_NEW_SESSION" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s17a2.err"; then
+	fail "S17a2 failing cat + SIGTERM should exit non-zero"
+elif [ -f "$S17A2_HIT" ] &&
+	[ -z "$(find "$S17A2_BIN" -maxdepth 1 -name '*.grievousgreps-install.lock*')" ]; then
+	pass "S17a2 failing cat ownership read detaches and cleans own lock instead of treating it as foreign"
+else
+	fail "S17a2 failing cat orphaned lock: $(cat "$TMPDIR_TEST/s17a2.err")"
+fi
+
+# S17b: atomic detach + partial rm deleting .releasing.$$/pid + SIGTERM cleans detached lock without hurting waiter
+S17B_BIN="$TMPDIR_TEST/s17b-bin"
+mkdir -p "$S17B_BIN"
+printf 'S17B_OLD\n' >"$S17B_BIN/trail"
+printf 'S17B_OLD\n' >"$S17B_BIN/graft"
+chmod 755 "$S17B_BIN/trail" "$S17B_BIN/graft"
+S17B_P1_LOCKED="$TMPDIR_TEST/s17b-p1.locked"
+S17B_PARTIAL="$TMPDIR_TEST/s17b.partial"
+S17B_P2_LOCKED="$TMPDIR_TEST/s17b-p2.locked"
+S17B_CHECKED="$TMPDIR_TEST/s17b.checked"
+S17B_P1_SHIM="$SHIM_BASE/s17b-p1"
+S17B_P2_SHIM="$SHIM_BASE/s17b-p2"
+make_curl_shim "$S17B_P1_SHIM" "tag"
+make_curl_shim "$S17B_P2_SHIM" "tag"
+cat >"$S17B_P1_SHIM/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.trail.new*) : >"$S17B_P1_LOCKED" ;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+cat >"$S17B_P1_SHIM/rm" <<EOF
+#!/bin/sh
+last=""
+for a in "\$@"; do
+	last="\$a"
+done
+case "\$last" in
+*.grievousgreps-install.lock.releasing.*)
+	if [ ! -f "$S17B_PARTIAL" ]; then
+		: >"$S17B_PARTIAL"
+		"$REAL_RM" -f -- "\$last/pid"
+		si=0
+		while [ ! -f "$S17B_P2_LOCKED" ] && [ "\$si" -lt 150 ]; do
+			sleep 0.1
+			si=\$((si + 1))
+		done
+		kill -TERM "\$PPID" 2>/dev/null || true
+		exit 1
+	fi
+	;;
+esac
+exec "$REAL_RM" "\$@"
+EOF
+cat >"$S17B_P2_SHIM/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.trail.new*)
+	if [ ! -f "$S17B_P2_LOCKED" ]; then
+		: >"$S17B_P2_LOCKED"
+		sj=0
+		while [ ! -f "$S17B_CHECKED" ] && [ "\$sj" -lt 150 ]; do
+			sleep 0.1
+			sj=\$((sj + 1))
+		done
+	fi
+	;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+chmod 755 "$S17B_P1_SHIM/mv" "$S17B_P1_SHIM/rm" "$S17B_P2_SHIM/mv"
+
+PATH="$S17B_P1_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s17b1" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" GG_INSTALL_DIR="$S17B_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s17b1.err" &
+S17B_P1=$!
+si=0
+while [ ! -f "$S17B_P1_LOCKED" ] && [ "$si" -lt 100 ]; do
+	sleep 0.1
+	si=$((si + 1))
+done
+PATH="$S17B_P2_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s17b2" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-star-crlf" GG_INSTALL_DIR="$S17B_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s17b2.err" &
+S17B_P2=$!
+S17B_RC1=0
+wait "$S17B_P1" || S17B_RC1=$?
+S17B_LOCK_OWNER=""
+if [ -d "$S17B_BIN/.grievousgreps-install.lock" ] && [ -f "$S17B_BIN/.grievousgreps-install.lock/pid" ]; then
+	S17B_LOCK_OWNER=$(cat "$S17B_BIN/.grievousgreps-install.lock/pid")
+fi
+S17B_LEFTOVER_REL=$(find "$S17B_BIN" -maxdepth 1 -name '*.releasing.*')
+: >"$S17B_CHECKED"
+S17B_RC2=0
+wait "$S17B_P2" || S17B_RC2=$?
+if [ "$S17B_RC1" -ne 0 ] && [ "$S17B_RC2" -eq 0 ] && [ -f "$S17B_PARTIAL" ] &&
+	[ -z "$S17B_LEFTOVER_REL" ] && [ "$S17B_LOCK_OWNER" = "$S17B_P2" ] &&
+	[ "$("$S17B_BIN/trail" --version)" = "trail 0.28.0+gg.starcrlf" ] &&
+	[ -z "$(find "$S17B_BIN" -maxdepth 1 -name '*.grievousgreps-install.lock*')" ]; then
+	pass "S17b partial rm deleting .releasing.$$/pid + SIGTERM cleans detached lock and preserves waiter's lock"
+else
+	fail "S17b partial rm raced or leaked lock (rc1=$S17B_RC1 rc2=$S17B_RC2 owner=$S17B_LOCK_OWNER p2=$S17B_P2 rel=$S17B_LEFTOVER_REL): $(cat "$TMPDIR_TEST/s17b1.err" "$TMPDIR_TEST/s17b2.err")"
+fi
+
+# S17b2: external partial removal of $lock_dir/pid before mv + SIGTERM still detaches and removes lock
+S17B2_BIN="$TMPDIR_TEST/s17b2-bin"
+mkdir -p "$S17B2_BIN"
+S17B2_HIT="$TMPDIR_TEST/s17b2.hit"
+S17B2_SHIM="$SHIM_BASE/s17b2-cat"
+make_curl_shim "$S17B2_SHIM" "tag"
+cat >"$S17B2_SHIM/cat" <<EOF
+#!/bin/sh
+last=""
+for a in "\$@"; do
+	last="\$a"
+done
+case "\$last" in
+*.grievousgreps-install.lock/pid)
+	if [ ! -f "$S17B2_HIT" ]; then
+		: >"$S17B2_HIT"
+		"$REAL_RM" -f -- "\$last"
+		kill -TERM 0
+		exit 1
+	fi
+	;;
+esac
+exec "$REAL_CAT" "\$@"
+EOF
+chmod 755 "$S17B2_SHIM/cat"
+
+if PATH="$S17B2_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s17b2-pre" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+	GG_INSTALL_DIR="$S17B2_BIN" "$RUN_NEW_SESSION" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s17b2-pre.err"; then
+	fail "S17b2 external pid deletion + SIGTERM should exit non-zero"
+elif [ -f "$S17B2_HIT" ] &&
+	[ -z "$(find "$S17B2_BIN" -maxdepth 1 -name '*.grievousgreps-install.lock*')" ]; then
+	pass "S17b2 external deletion of lock pid before mv still detaches and removes own lock"
+else
+	fail "S17b2 external pid deletion orphaned lock: $(cat "$TMPDIR_TEST/s17b2-pre.err")"
+fi
+
+# S18: acquire_lock pid write failure atomically detaches non-empty lock and cleanup retry removes .releasing.$$
+S18_BIN="$TMPDIR_TEST/s18-bin"
+S18_APP="$TMPDIR_TEST/s18-app"
+mkdir -p "$S18_BIN" "$S18_APP"
+printf 'S18_OLD_TRAIL\n' >"$S18_BIN/trail"
+printf 'S18_OLD_GRAFT\n' >"$S18_BIN/graft"
+printf 'S18_OLD_BUNDLE\n' >"$S18_APP/marker"
+chmod 755 "$S18_BIN/trail" "$S18_BIN/graft"
+S18_MKDIR_HIT="$TMPDIR_TEST/s18-mkdir.hit"
+S18_RM_HIT="$TMPDIR_TEST/s18-rm.hit"
+S18_SHIM="$SHIM_BASE/s18-shim"
+make_curl_shim "$S18_SHIM" "tag"
+cat >"$S18_SHIM/mkdir" <<EOF
+#!/bin/sh
+"$REAL_MKDIR" "\$@"
+rc=\$?
+last=""
+for a in "\$@"; do
+	last="\$a"
+done
+case "\$last" in
+*.grievousgreps-install.lock)
+	if [ "\$rc" -eq 0 ] && [ ! -f "$S18_MKDIR_HIT" ]; then
+		: >"$S18_MKDIR_HIT"
+		"$REAL_MKDIR" "\$last/pid"
+	fi
+	;;
+esac
+exit "\$rc"
+EOF
+cat >"$S18_SHIM/rm" <<EOF
+#!/bin/sh
+last=""
+for a in "\$@"; do
+	last="\$a"
+done
+case "\$last" in
+*.grievousgreps-install.lock.releasing.*)
+	if [ ! -f "$S18_RM_HIT" ]; then
+		: >"$S18_RM_HIT"
+		kill -TERM "\$PPID" 2>/dev/null || true
+		exit 1
+	fi
+	;;
+esac
+exec "$REAL_RM" "\$@"
+EOF
+chmod 755 "$S18_SHIM/mkdir" "$S18_SHIM/rm"
+
+if PATH="$S18_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s18" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S18_BIN" GG_APP_DIR="$S18_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s18.err"; then
+	fail "S18 lock pid write failure + rm retry should exit non-zero"
+elif [ -f "$S18_MKDIR_HIT" ] && [ -f "$S18_RM_HIT" ] &&
+	[ -z "$(find "$S18_BIN" -maxdepth 1 -name '*.grievousgreps-install.lock*')" ] &&
+	[ -z "$(find "$TMPDIR_TEST" -maxdepth 1 -name '.s18-app.grievousgreps-install.lock*')" ] &&
+	[ "$(cat "$S18_BIN/trail")" = "S18_OLD_TRAIL" ] && [ "$(cat "$S18_APP/marker")" = "S18_OLD_BUNDLE" ] &&
+	PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s18-next" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S18_BIN" GG_APP_DIR="$S18_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s18-next.err" &&
+	[ "$("$S18_BIN/trail" --version)" = "trail 0.28.0+gg.bundle" ]; then
+	pass "S18 lock pid write failure atomically detaches lock, cleanup retries .releasing.$$ without pid, and next install succeeds"
+else
+	fail "S18 lock pid failure leaked lock or blocked next install: $(cat "$TMPDIR_TEST/s18.err" "$TMPDIR_TEST/s18-next.err" 2>/dev/null || true)"
+fi
+
+S18A_BIN="$TMPDIR_TEST/s18a-bin"
+mkdir -p "$S18A_BIN"
+S18A_MKDIR_HIT="$TMPDIR_TEST/s18a-mkdir.hit"
+S18A_SHIM="$SHIM_BASE/s18a-shim"
+make_curl_shim "$S18A_SHIM" "tag"
+cat >"$S18A_SHIM/mkdir" <<EOF
+#!/bin/sh
+"$REAL_MKDIR" "\$@"
+rc=\$?
+last=""
+for a in "\$@"; do
+	last="\$a"
+done
+case "\$last" in
+*.grievousgreps-install.lock)
+	if [ "\$rc" -eq 0 ] && [ ! -f "$S18A_MKDIR_HIT" ]; then
+		: >"$S18A_MKDIR_HIT"
+		"$REAL_MKDIR" "\$last/pid"
+	fi
+	;;
+esac
+exit "\$rc"
+EOF
+chmod 755 "$S18A_SHIM/mkdir"
+
+if PATH="$S18A_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s18a" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+	GG_INSTALL_DIR="$S18A_BIN" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s18a.err"; then
+	fail "S18a lock pid write failure should exit non-zero"
+elif [ -f "$S18A_MKDIR_HIT" ] && grep -q 'could not record lock ownership' "$TMPDIR_TEST/s18a.err" &&
+	[ -z "$(find "$S18A_BIN" -maxdepth 1 -name '*.grievousgreps-install.lock*')" ]; then
+	pass "S18a lock pid write failure reports error and leaves zero residual lock dirs"
+else
+	fail "S18a lock pid write failure unexpected error or leftover lock: $(cat "$TMPDIR_TEST/s18a.err")"
+fi
+
 # S13: refuse directory, directory symlink and FIFO destinations without blocking or mutating external dirs; preserve broken symlinks
 S13A_BIN="$TMPDIR_TEST/s13a-bin"
 S13A_EXT="$TMPDIR_TEST/s13a-ext"
@@ -2258,6 +2722,54 @@ if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s13d" GG_DOWNLOAD_URL="ht
 	pass "S13d replaces broken symlink destination cleanly"
 else
 	fail "S13d broken symlink replacement failed: $(cat "$TMPDIR_TEST/s13d.err")"
+fi
+
+# S13e (I2): directory created at graft AFTER stage_bins() succeeds and BEFORE swap_bins() runs aborts and rolls back APP_DIR
+S13E_BIN="$TMPDIR_TEST/s13e-bin"
+S13E_APP="$TMPDIR_TEST/s13e-app"
+mkdir -p "$S13E_BIN" "$S13E_APP"
+printf 'S13E_OLD_TRAIL\n' >"$S13E_BIN/trail"
+printf 'S13E_OLD_GRAFT\n' >"$S13E_BIN/graft"
+chmod 755 "$S13E_BIN/trail" "$S13E_BIN/graft"
+printf 'S13E_OLD_BUNDLE\n' >"$S13E_APP/marker"
+S13E_HIT="$TMPDIR_TEST/s13e.hit"
+MV_S13E_SHIM="$SHIM_BASE/mv-s13e"
+make_curl_shim "$MV_S13E_SHIM" "tag"
+cat >"$MV_S13E_SHIM/mv" <<EOF
+#!/bin/sh
+"$REAL_MV" "\$@"
+rc=\$?
+if [ "\${1:-}" = "-f" ] && [ "\${2:-}" = "--" ]; then
+	case "\${3:-}" in
+	*s13e-app.new.*)
+		if [ "\$rc" -eq 0 ] && [ ! -f "$S13E_HIT" ]; then
+			: >"$S13E_HIT"
+			"$REAL_RM" -f -- "$S13E_BIN/graft"
+			"$REAL_MKDIR" -p -- "$S13E_BIN/graft"
+			printf 'S13E_DIR_KEEP\n' >"$S13E_BIN/graft/keep"
+		fi
+		;;
+	esac
+fi
+exit "\$rc"
+EOF
+chmod 755 "$MV_S13E_SHIM/mv"
+
+if PATH="$MV_S13E_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s13e" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S13E_BIN" GG_APP_DIR="$S13E_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s13e.err"; then
+	fail "S13e mid-flight directory at graft should have failed in swap_bins"
+elif [ -f "$S13E_HIT" ] && grep -qi 'directory' "$TMPDIR_TEST/s13e.err" &&
+	[ -d "$S13E_BIN/graft" ] && [ "$(cat "$S13E_BIN/graft/keep")" = "S13E_DIR_KEEP" ] &&
+	[ "$(cat "$S13E_BIN/trail")" = "S13E_OLD_TRAIL" ] &&
+	[ "$(cat "$S13E_APP/marker")" = "S13E_OLD_BUNDLE" ] && [ ! -e "$S13E_APP/dist" ] &&
+	[ ! -e "$S13E_BIN/.trail.new" ] && [ ! -e "$S13E_BIN/.graft.new" ] &&
+	[ ! -e "$S13E_BIN/.trail.old" ] && [ ! -e "$S13E_BIN/.graft.old" ] &&
+	[ ! -e "$S13E_BIN/.grievousgreps-install.lock" ] &&
+	[ ! -e "$TMPDIR_TEST/.s13e-app.grievousgreps-install.lock" ] &&
+	[ -z "$(find "$TMPDIR_TEST" -maxdepth 1 \( -name 's13e-app.new.*' -o -name 's13e-app.old.*' \))" ]; then
+	pass "S13e swap_bins check_bin_targets aborts mid-flight directory target and rolls back bundle cleanly"
+else
+	fail "S13e swap_bins mid-flight directory rollback failed: $(cat "$TMPDIR_TEST/s13e.err")"
 fi
 
 # S14: stale OLD_APP + pre-staging rm failure must not reconcile stale backup over live APP_DIR

@@ -347,6 +347,7 @@ EOF
 
 	darwin_fold_path() {
 		fold_in="$1"
+		fold_case="${2:-1}"
 		perl_cmd=""
 		if command -v perl >/dev/null 2>&1; then
 			perl_cmd="perl"
@@ -359,22 +360,29 @@ EOF
 				use strict;
 				use Encode qw(decode encode FB_CROAK);
 				use Unicode::Normalize qw(NFD);
-				my $s = $ARGV[0];
+				my ($s, $fold_case) = @ARGV;
 				my $out = eval {
 					my $u = decode("UTF-8", $s, FB_CROAK);
-					encode("UTF-8", NFD(CORE::fc(NFD($u))), FB_CROAK);
+					$u = NFD($u);
+					$u = NFD(CORE::fc($u)) if $fold_case;
+					encode("UTF-8", $u, FB_CROAK);
 				};
 				if ($@) {
-					($out = $s) =~ tr/A-Z/a-z/;
+					$out = $s;
+					$out =~ tr/A-Z/a-z/ if $fold_case;
 				}
 				print $out, "x";
-			' -- "$fold_in" 2>/dev/null); then
+			' -- "$fold_in" "$fold_case" 2>/dev/null); then
 				FOLDED_VAL="${folded%x}"
 				return 0
 			fi
 		fi
-		ascii_tolower "$fold_in"
-		FOLDED_VAL="$LOWER_VAL"
+		if [ "$fold_case" -eq 1 ]; then
+			ascii_tolower "$fold_in"
+			FOLDED_VAL="$LOWER_VAL"
+		else
+			FOLDED_VAL="$fold_in"
+		fi
 	}
 
 	paths_overlap() {
@@ -435,30 +443,48 @@ EOF
 			done
 		fi
 
-		if [ "$anc_install" -ef "$anc_app" ]; then
-			suf_install=$(path_suffix_from "$INSTALL_DIR" "$anc_install")
-			suf_install="${suf_install%x}"
-			suf_app=$(path_suffix_from "$APP_DIR" "$anc_app")
-			suf_app="${suf_app%x}"
-			if darwin_volume_is_case_sensitive "$anc_install"; then
-				paths_overlap "$suf_install" "$suf_app"
-			else
-				darwin_fold_path "$suf_install"
-				cmp_install="$FOLDED_VAL"
-				darwin_fold_path "$suf_app"
-				cmp_app="$FOLDED_VAL"
-				paths_overlap "$cmp_install" "$cmp_app"
-			fi
+		common_anc_install=""
+		common_anc_app=""
+		p_install="$anc_install"
+		while :; do
+			p_app="$anc_app"
+			while :; do
+				if [ "$p_install" -ef "$p_app" ]; then
+					common_anc_install="$p_install"
+					common_anc_app="$p_app"
+					break 2
+				fi
+				[ "$p_app" != "/" ] || break
+				parent="${p_app%/*}"
+				[ -n "$parent" ] || parent="/"
+				p_app="$parent"
+			done
+			[ "$p_install" != "/" ] || break
+			parent="${p_install%/*}"
+			[ -n "$parent" ] || parent="/"
+			p_install="$parent"
+		done
+		if [ -z "$common_anc_install" ]; then
+			common_anc_install="/"
+			common_anc_app="/"
+		fi
+
+		if ! [ "$common_anc_install" -ef "$anc_install" ] && ! [ "$common_anc_app" -ef "$anc_app" ]; then
 			return 0
 		fi
 
-		if darwin_volume_is_case_sensitive "$anc_install" && darwin_volume_is_case_sensitive "$anc_app"; then
-			return 0
+		suf_install=$(path_suffix_from "$INSTALL_DIR" "$common_anc_install")
+		suf_install="${suf_install%x}"
+		suf_app=$(path_suffix_from "$APP_DIR" "$common_anc_app")
+		suf_app="${suf_app%x}"
+		if darwin_volume_is_case_sensitive "$common_anc_install"; then
+			fold_mode=0
+		else
+			fold_mode=1
 		fi
-
-		darwin_fold_path "$INSTALL_DIR"
+		darwin_fold_path "$suf_install" "$fold_mode"
 		cmp_install="$FOLDED_VAL"
-		darwin_fold_path "$APP_DIR"
+		darwin_fold_path "$suf_app" "$fold_mode"
 		cmp_app="$FOLDED_VAL"
 		paths_overlap "$cmp_install" "$cmp_app"
 	}
@@ -703,25 +729,93 @@ EOF
 		fi
 	}
 
+	set_lock_slot() {
+		case "$1" in
+		bin) LOCK_BIN="$2" ;;
+		app) LOCK_APP="$2" ;;
+		esac
+	}
+
+	detach_and_remove_lock() {
+		d_slot="$1"
+		d_lock="$2"
+		case "$d_lock" in
+		*.releasing."$$")
+			d_target="$d_lock"
+			;;
+		*)
+			d_detached="${d_lock}.releasing.$$"
+			if [ -e "$d_detached" ] || [ -L "$d_detached" ]; then
+				run_shielded rm -rf -- "$d_detached" || return 1
+			fi
+			if run_shielded mv -f -- "$d_lock" "$d_detached"; then
+				set_lock_slot "$d_slot" "$d_detached"
+				d_target="$d_detached"
+			elif [ ! -e "$d_lock" ] && [ ! -L "$d_lock" ] && [ -d "$d_detached" ] && [ ! -L "$d_detached" ]; then
+				set_lock_slot "$d_slot" "$d_detached"
+				d_target="$d_detached"
+			else
+				return 1
+			fi
+			;;
+		esac
+		if run_shielded rm -rf -- "$d_target"; then
+			set_lock_slot "$d_slot" ""
+			return 0
+		fi
+		if [ ! -e "$d_target" ] && [ ! -L "$d_target" ]; then
+			set_lock_slot "$d_slot" ""
+			return 0
+		fi
+		return 1
+	}
+
 	release_one_lock() {
-		lock_dir="$1"
+		slot="$1"
+		lock_dir="$2"
 		[ -n "$lock_dir" ] || return 0
 		if [ -L "$lock_dir" ] || [ ! -d "$lock_dir" ]; then
+			set_lock_slot "$slot" ""
 			return 0
 		fi
-		lock_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
-		if [ "$lock_pid" != "$$" ]; then
+		case "$lock_dir" in
+		*.releasing."$$") ;;
+		*)
+			if lock_pid=$(run_shielded cat -- "$lock_dir/pid" 2>/dev/null); then
+				if [ -n "$lock_pid" ] && [ "$lock_pid" != "$$" ]; then
+					set_lock_slot "$slot" ""
+					return 0
+				fi
+			fi
+			if [ -L "$lock_dir" ] || [ ! -d "$lock_dir" ]; then
+				set_lock_slot "$slot" ""
+				return 0
+			fi
+			;;
+		esac
+		if detach_and_remove_lock "$slot" "$lock_dir"; then
 			return 0
 		fi
-		if run_shielded rm -rf -- "$lock_dir"; then
+		case "$slot" in
+		bin) cur_lock="${LOCK_BIN:-}" ;;
+		app) cur_lock="${LOCK_APP:-}" ;;
+		*) cur_lock="" ;;
+		esac
+		if [ "$cur_lock" != "$lock_dir" ]; then
+			return 1
+		fi
+		case "$lock_dir" in
+		*.releasing."$$") return 1 ;;
+		esac
+		if [ -L "$lock_dir" ] || [ ! -d "$lock_dir" ]; then
+			set_lock_slot "$slot" ""
 			return 0
 		fi
-		if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ]; then
-			return 0
-		fi
-		lock_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
-		if [ "$lock_pid" != "$$" ]; then
-			return 0
+		if lock_pid=$(run_shielded cat -- "$lock_dir/pid" 2>/dev/null); then
+			if [ -n "$lock_pid" ] && [ "$lock_pid" != "$$" ]; then
+				set_lock_slot "$slot" ""
+				return 0
+			fi
 		fi
 		return 1
 	}
@@ -729,14 +823,10 @@ EOF
 	release_locks() {
 		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
 		if [ -n "${LOCK_APP:-}" ]; then
-			if release_one_lock "$LOCK_APP"; then
-				LOCK_APP=""
-			fi
+			release_one_lock app "$LOCK_APP" || true
 		fi
 		if [ -n "${LOCK_BIN:-}" ]; then
-			if release_one_lock "$LOCK_BIN"; then
-				LOCK_BIN=""
-			fi
+			release_one_lock bin "$LOCK_BIN" || true
 		fi
 		SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
 		if [ "${IN_CLEANUP:-0}" -eq 0 ]; then
@@ -832,17 +922,9 @@ EOF
 		while :; do
 			SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
 			if run_shielded mkdir -- "$lock_dir" 2>/dev/null; then
-				case "$slot" in
-				bin) LOCK_BIN="$lock_dir" ;;
-				app) LOCK_APP="$lock_dir" ;;
-				esac
+				set_lock_slot "$slot" "$lock_dir"
 				if ! printf '%s\n' "$$" >"$lock_dir/pid" 2>/dev/null; then
-					rm -f -- "$lock_dir/pid" 2>/dev/null || true
-					rmdir -- "$lock_dir" 2>/dev/null || true
-					case "$slot" in
-					bin) LOCK_BIN="" ;;
-					app) LOCK_APP="" ;;
-					esac
+					detach_and_remove_lock "$slot" "$lock_dir" || true
 					SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
 					flush_pending_signal
 					fail "could not record lock ownership in $lock_dir; nothing was installed."
