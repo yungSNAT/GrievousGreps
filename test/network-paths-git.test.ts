@@ -463,6 +463,7 @@ function setupNestedWalkFixture(root: string): { outside: string; parent: string
   mkdirSync(nestedUncFile, { recursive: true });
   writeFileSync(join(nestedUncFile, ".git"), "gitdir: \\\\0.0.0.0\\share\\git\n");
   writeFileSync(join(nestedUncFile, "unc-file.ts"), "export const u = 1;\n");
+  gitOk(parent, ["update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,nested-unc-file"]);
 
   const nestedUncCommon = join(parent, "nested-unc-common");
   const commonGit = join(root, "nested-common-git");
