@@ -119,6 +119,8 @@ Built on Trail-Code 0.28.0. Sections below this one are upstream's.
 - **`trail build --lsp` asks the language server about the function itself.** It took the first place the name appeared near the definition, even inside another word, so `port` was queried inside `éport` or `portExtra` in a comment before it and its calls were lost. It now takes the first whole identifier.
 - **`callers` and `blast` quote a line that uses the symbol, not one that only mentions it.** A caller's quoted line, and the line a `blast` report shows for a dependent, was the first in its span holding the name anywhere, so `print("Please install click")` could stand for a call to `install`. A name in a string or a comment no longer counts: `//`, `/* */`, `#` and `--` comments as the file's extension uses them, quoted strings, JavaScript and TypeScript regex literals (`/>/g` included, except in `.jsx` and `.tsx` files, where `/>` closes a tag), and triple-quoted, backtick and Rust strings across lines. Where only a string or a comment names it, no line is quoted. A `blast` note names the symbol the quoted line uses; it named the first symbol anywhere on that line. A name inside a template literal's `${}` or a Python f-string's braces is read as string, so such a call is not quoted.
 
+- `viz --export` and `blast --export-viz` now find the built viewer when run from a source checkout. Both commands write a self-contained HTML page.
+
 ## Unreleased
 
 ### Added
