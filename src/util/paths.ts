@@ -23,7 +23,7 @@
  * on posix, which is what guarantees an existing Mac/Linux graph is byte-identical
  * across this change.
  */
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 
 /** Platform separators → `/`. Identity on posix. */
 export function toPosixPath(p: string): string {
@@ -124,6 +124,28 @@ export function sameShareParts(base: string, target: string): string[] | null {
 /** Whether `target` stays lexically inside UNC share `base` without leaving its root. */
 export function isSameShareTarget(base: string, target: string): boolean {
   return sameShareParts(base, target) !== null;
+}
+
+const DEFAULT_JOIN_API: Pick<typeof posix, "join" | "sep"> = { join, sep };
+
+/** Join `parts` onto `base` without letting POSIX `path.join` collapse leading `//server/share`. */
+export function joinPreservingRootWith(
+  base: string,
+  parts: string[],
+  pathApi: Pick<typeof posix, "join" | "sep">,
+): string {
+  const unc = parseUncShare(base);
+  if (!unc) return pathApi.join(base, ...parts);
+  const [srv, sh] = normalizeUncPrefix(base.trim()).slice(2).split(/[\\/]/);
+  const root = `${pathApi.sep}${pathApi.sep}${srv}${pathApi.sep}${sh}`;
+  const tail = unc.rest.length > 0 ? pathApi.sep + unc.rest.join(pathApi.sep) : pathApi.sep;
+  const sub = pathApi.join(tail, ...parts).slice(1);
+  return sub ? `${root}${pathApi.sep}${sub}` : root;
+}
+
+/** Join `parts` onto `base`, preserving leading `//server/share` on POSIX as well as Windows. */
+export function joinPreservingRoot(base: string, ...parts: string[]): string {
+  return joinPreservingRootWith(base, parts, DEFAULT_JOIN_API);
 }
 
 /**

@@ -22,7 +22,7 @@
 import { type BigIntStats, type Stats, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
-import { containedRelativeParts, isNetworkPath, isSameShareTarget, normalizeUncPrefix, parseUncShare, sameShareParts } from "./paths.js";
+import { containedRelativeParts, isNetworkPath, isSameShareTarget, joinPreservingRoot, normalizeUncPrefix, parseUncShare, sameShareParts } from "./paths.js";
 
 /** Non-following stat returning `undefined` on missing entries, `ENOTDIR` or permission errors. */
 export function safeLstat(path: string): Stats | undefined {
@@ -203,7 +203,7 @@ export function resolveInsideReal(absRoot: string, realRoot: string, target: str
   if (!parts) return null;
   let cur = absRoot;
   for (const [i, part] of parts.entries()) {
-    cur = join(cur, part);
+    cur = joinPreservingRoot(cur, part);
     const st = safeLstat(cur);
     if (!st) return null;
     if (i < parts.length - 1) {

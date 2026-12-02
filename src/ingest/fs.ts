@@ -163,7 +163,7 @@ export function walkDir(
   return remapWalkPaths(requested, root, files);
 }
 
-const GIT_META_PATHS = ["commondir", "config", "HEAD", "index", "objects", "info", "info/exclude", "objects/info/alternates"];
+const GIT_META_PATHS = ["commondir", "config", "HEAD", "index", "objects", "objects/info", "objects/info/alternates", "info", "info/exclude"];
 
 function isSafeGitMetaDir(gitDir: string): boolean {
   const safeGitDir = readCommonGitDir(gitDir);
@@ -194,9 +194,9 @@ export function hasSafeGitMetadata(root: string): boolean {
 }
 
 /** Prove every directory segment above `rel`'s leaf under `root` is a non-symlink directory. */
-export function hasRealAncestors(root: string, rel: string, dirOk: Map<string, boolean>): boolean {
+export function hasRealAncestors(root: string, rel: string, dirOk: Map<string, boolean>, pathSep = sep): boolean {
   if (!rel || rel.includes("\0") || isNetworkPath(rel) || isAbsolute(rel)) return false;
-  const segs = rel.split(/[\\/]/).filter((s) => s !== "" && s !== ".");
+  const segs = rel.split(pathSep === "\\" ? /[\\/]/ : "/").filter((s) => s !== "" && s !== ".");
   if (segs.length === 0 || segs.some((s) => s === ".." || /^[A-Za-z]:/.test(s))) return false;
   segs.pop();
   let cur = root;

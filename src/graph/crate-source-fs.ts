@@ -18,9 +18,9 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { dirname, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
-import { containedRelativeParts, isNetworkPath, parseUncShare, sameShareParts } from "../util/paths.js";
+import { containedRelativeParts, isNetworkPath, joinPreservingRoot, parseUncShare, sameShareParts } from "../util/paths.js";
 import { safeRealpath, safeRealpathAllowSameShare } from "../util/safe-fs.js";
 import { TOML_OPTIONS } from "./cargo-targets.js";
 
@@ -89,7 +89,7 @@ export function containedRealpath(candidate: string, boundary: string): string |
     if (!parts) return null;
     let cur = canonBound;
     for (const [i, part] of parts.entries()) {
-      cur = join(cur, part);
+      cur = joinPreservingRoot(cur, part);
       const lst = lstatSync(cur, { throwIfNoEntry: false });
       if (!lst || lst.isSymbolicLink()) return null;
       if (i < parts.length - 1 && !lst.isDirectory()) return null;
@@ -177,7 +177,7 @@ export function resolveWorkspaceVersion(crateDir: string, boundary: string): str
   const boundPrefix = canonBound.endsWith(sep) ? canonBound : `${canonBound}${sep}`;
   for (let i = 0; i < 8; i++) {
     if (cur !== canonBound && !cur.startsWith(boundPrefix)) break;
-    const candidate = join(cur, "Cargo.toml");
+    const candidate = joinPreservingRoot(cur, "Cargo.toml");
     let exists = false;
     try {
       lstatSync(candidate);
@@ -245,7 +245,7 @@ export function verifyManifestIdentity(
   } catch {
     return null;
   }
-  const canonManifest = containedRealpath(join(canonDir, "Cargo.toml"), canonDir);
+  const canonManifest = containedRealpath(joinPreservingRoot(canonDir, "Cargo.toml"), canonDir);
   if (!canonManifest) return null;
   try {
     if (!lstatSync(canonManifest).isFile()) return null;
@@ -257,7 +257,7 @@ export function verifyManifestIdentity(
   const actualVersion = ident.version ?? (ident.workspaceVersion ? resolveWorkspaceVersion(canonDir, boundary) : null);
   if (actualVersion !== expectedVersion) return null;
 
-  const canonSrc = containedRealpath(join(canonDir, "src"), canonDir);
+  const canonSrc = containedRealpath(joinPreservingRoot(canonDir, "src"), canonDir);
   let srcDir: string | undefined;
   if (canonSrc) {
     try {

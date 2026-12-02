@@ -5,7 +5,7 @@
  */
 import { lstatSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { isNetworkPath } from "../util/paths.js";
+import { isNetworkPath, joinPreservingRoot } from "../util/paths.js";
 import { safeRealpath } from "../util/safe-fs.js";
 import {
   BudgetExhaustedError,
@@ -432,7 +432,7 @@ function findVerifiedCratesUnder(
     const children: string[] = [];
     for (const e of scanned.entries) {
       if (e.isDirectory() && !e.isSymbolicLink() && !SKIP_DIRS.has(e.name)) {
-        children.push(join(canonDir, e.name));
+        children.push(joinPreservingRoot(canonDir, e.name));
       }
     }
     children.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

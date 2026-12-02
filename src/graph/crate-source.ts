@@ -9,7 +9,7 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
-import { isNetworkPath } from "../util/paths.js";
+import { isNetworkPath, joinPreservingRoot } from "../util/paths.js";
 import { safeRealpathAllowSameShare } from "../util/safe-fs.js";
 import { TOML_OPTIONS } from "./cargo-targets.js";
 import {
@@ -96,14 +96,14 @@ function resolveCargoHome(overrideDir?: string): string {
 
 function discoverLockfiles(repoCanon: string, explicit?: string): string[] {
   if (explicit) {
-    const joined = isAbsolute(explicit) || isNetworkPath(explicit) ? explicit : join(repoCanon, explicit);
+    const joined = isAbsolute(explicit) || isNetworkPath(explicit) ? explicit : joinPreservingRoot(repoCanon, explicit);
     const canon = containedRealpath(joined, repoCanon);
     if (!canon || !statSync(canon).isFile()) {
       throw new Error(`lockfile ${explicit} is missing or escapes repository root ${repoCanon}`);
     }
     return [canon];
   }
-  const rootLock = join(repoCanon, "Cargo.lock");
+  const rootLock = joinPreservingRoot(repoCanon, "Cargo.lock");
   const rootCanon = containedRealpath(rootLock, repoCanon);
   if (rootCanon && statSync(rootCanon).isFile()) {
     return [rootCanon];
@@ -139,7 +139,7 @@ function scanLockfiles(
   const subdirs: string[] = [];
   for (const entry of scanned.entries) {
     if (entry.isSymbolicLink()) continue;
-    const full = join(dir, entry.name);
+    const full = joinPreservingRoot(dir, entry.name);
     if (entry.isFile() && entry.name === "Cargo.lock") {
       const canon = containedRealpath(full, repoCanon);
       if (canon) {
