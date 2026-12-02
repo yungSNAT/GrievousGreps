@@ -33,6 +33,25 @@ function runCli(args: string[]): { stdout: string; stderr: string; status: numbe
   };
 }
 
+test("discovery commands report invalid limits and missing inputs", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "gg-discovery-errors-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const cargoHome = join(repo, "cargo");
+  mkdirSync(cargoHome);
+
+  const cases = [
+    { args: ["hubs", repo, "--limit", "1.5", "--no-refresh"], message: /--limit must be an integer/ },
+    { args: ["hubs", repo, "--no-refresh"], message: /no graph: run .*graft build.* first/ },
+    { args: ["crate-source", "fixture-crate", repo, "--cargo-home", cargoHome], message: /no Cargo\.lock found under/ },
+  ];
+  for (const { args, message } of cases) {
+    const result = runCli(args);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, message);
+  }
+});
+
 function provenanceFixtureGraph(): GraphV1 {
   return {
     meta: { version: 1, nodeCount: 6, edgeCount: 6, languages: ["typescript"] },
@@ -189,6 +208,10 @@ test("crate-source: resolves exact registry, git and path crates and fails close
   assert.equal(exact.matches[0].version, "1.0.229");
   assert.equal(exact.matches[0].status, "found");
   assert.ok(exact.matches[0].path?.endsWith("serde-1.0.229"));
+
+  const plain = runCli(["crate-source", "serde", repo, "--cargo-home", cargoHome]);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, /^serde 1\.0\.229 \(registry, Cargo\.lock\) → .+serde-1\.0\.229$/m);
 
   const gitMatch = resolveCrateSource({ crateName: "cool_git", repo, cargoHome });
   assert.equal(gitMatch.matches[0].name, "cool-git");
