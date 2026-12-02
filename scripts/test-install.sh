@@ -310,16 +310,42 @@ S20_NEQ=$(printf '\342\211\240')
 S20_EQ_SLASH=$(printf '=\314\270')
 S20_CJK_COMPAT=$(printf '\357\244\200')
 S20_CJK_UNIFIED=$(printf '\350\261\210')
+S16_NFC_LOW=$(printf 'Caf\303\251')
+S16_NFC_SAME=$(printf 'caf\303\251')
+S20_CAFE_NFD=$(printf 'Cafe\314\201')
 if ! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/Bin" GG_APP_DIR="$TMPDIR_TEST/s6ci/bin" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S6_U_NFC}/Bin" GG_APP_DIR="$TMPDIR_TEST/s6ci/${S6_U_NFD}/bin" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S6_SZ}" GG_APP_DIR="$TMPDIR_TEST/s6ci/STRASSE/sub/app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S20_ANG_NFC}" GG_APP_DIR="$TMPDIR_TEST/s6ci/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
-	PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S20_NEQ}" GG_APP_DIR="$TMPDIR_TEST/S6CI/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s20-ci-neq.err" &&
-	PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S20_CJK_COMPAT}" GG_APP_DIR="$TMPDIR_TEST/S6CI/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s20-ci-cjk.err" &&
+	! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S20_NEQ}" GG_APP_DIR="$TMPDIR_TEST/S6CI/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	! PATH="$S6_DARWIN_CI_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S6CI/${S20_CJK_COMPAT}" GG_APP_DIR="$TMPDIR_TEST/S6CI/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$TMPDIR_TEST/S6CI" ] && [ ! -e "$TMPDIR_TEST/s6ci" ]; then
-	pass "S6 + S20 Darwin case-insensitive APFS diskutil rejects folded overlaps whilst preserving TN1150 non-decomposing ranges"
+	pass "S6 + S20 Darwin case-insensitive APFS diskutil rejects folded and standard-NFD overlaps without writes"
 else
-	fail "S6 + S20 Darwin case-insensitive APFS test failed: $(cat "$TMPDIR_TEST/s20-ci-neq.err" "$TMPDIR_TEST/s20-ci-cjk.err" 2>/dev/null || true)"
+	fail "S6 + S20 Darwin case-insensitive APFS test failed"
+fi
+
+S20_DARWIN_JHFS_SHIM="$TMPDIR_TEST/s20-darwin-jhfs-shim"
+mkdir -p "$S20_DARWIN_JHFS_SHIM"
+cp "$S6_DARWIN_SHIM/uname" "$S20_DARWIN_JHFS_SHIM/uname"
+cat >"$S20_DARWIN_JHFS_SHIM/diskutil" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "info" ]; then
+	printf '   File System Personality:  Journaled HFS+\n'
+	printf '   Name (User Visible):      Mac OS Extended (Journaled)\n'
+	exit 0
+fi
+exit 1
+EOF
+chmod 755 "$S20_DARWIN_JHFS_SHIM/diskutil"
+if PATH="$S20_DARWIN_JHFS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S20JHFS/${S20_NEQ}" GG_APP_DIR="$TMPDIR_TEST/S20JHFS/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s20-jhfs-neq.err" &&
+	PATH="$S20_DARWIN_JHFS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S20JHFS/${S20_CJK_COMPAT}" GG_APP_DIR="$TMPDIR_TEST/S20JHFS/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s20-jhfs-cjk.err" &&
+	! PATH="$S20_DARWIN_JHFS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S20JHFS/Bin" GG_APP_DIR="$TMPDIR_TEST/s20jhfs/bin" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	! PATH="$S20_DARWIN_JHFS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/S20JHFS/${S16_NFC_LOW}" GG_APP_DIR="$TMPDIR_TEST/S20JHFS/${S20_CAFE_NFD}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$TMPDIR_TEST/S20JHFS" ] && [ ! -e "$TMPDIR_TEST/s20jhfs" ]; then
+	pass "S20 Darwin case-insensitive Journaled HFS+ preserves TN1150 non-decomposing ranges whilst rejecting case and NFD overlaps"
+else
+	fail "S20 Darwin case-insensitive Journaled HFS+ test failed: $(cat "$TMPDIR_TEST/s20-jhfs-neq.err" "$TMPDIR_TEST/s20-jhfs-cjk.err" 2>/dev/null || true)"
 fi
 
 S16_CS_ROOT="$TMPDIR_TEST/s16-cs"
@@ -353,19 +379,21 @@ fi
 exit 1
 EOF
 chmod 755 "$S16_DARWIN_CS_SHIM/diskutil"
-S16_NFC_LOW=$(printf 'Caf\303\251')
-S16_NFC_SAME=$(printf 'caf\303\251')
 if PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/Bin" GG_APP_DIR="$S16_CS_ROOT/bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-cs-ok.err" &&
 	PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S16_NFC_LOW}" GG_APP_DIR="$S16_CS_ROOT/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-cs-uni.err" &&
-	PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S20_ANG_NFC}" GG_APP_DIR="$S16_CS_ROOT/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-cs-ang.err" &&
+	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S20_ANG_NFC}" GG_APP_DIR="$S16_CS_ROOT/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S20_NEQ}" GG_APP_DIR="$S16_CS_ROOT/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S20_CJK_COMPAT}" GG_APP_DIR="$S16_CS_ROOT/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S16_NFC_SAME}" GG_APP_DIR="$S16_CS_ROOT/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S16_DARWIN_CS_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/Bin" GG_APP_DIR="$S16_CS_ROOT/Bin/sub" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$S16_CS_ROOT/Bin" ] && [ ! -e "$S16_CS_ROOT/bin" ] &&
 	[ ! -e "$S16_CS_ROOT/${S16_NFC_LOW}" ] && [ ! -e "$S16_CS_ROOT/${S16_NFC_SAME}" ] && [ ! -e "$S16_CS_ROOT/${S6_U_NFD}" ] &&
-	[ ! -e "$S16_CS_ROOT/${S20_ANG_NFC}" ] && [ ! -e "$S16_CS_ROOT/${S20_ANG_SIGN}" ]; then
-	pass "S16 + S20 Darwin case-sensitive APFS accepts distinct case and Angstrom U+00C5 vs U+212B without writes whilst rejecting NFC/NFD same-case and exact overlaps"
+	[ ! -e "$S16_CS_ROOT/${S20_ANG_NFC}" ] && [ ! -e "$S16_CS_ROOT/${S20_ANG_SIGN}" ] &&
+	[ ! -e "$S16_CS_ROOT/${S20_NEQ}" ] && [ ! -e "$S16_CS_ROOT/${S20_EQ_SLASH}" ] &&
+	[ ! -e "$S16_CS_ROOT/${S20_CJK_COMPAT}" ] && [ ! -e "$S16_CS_ROOT/${S20_CJK_UNIFIED}" ]; then
+	pass "S16 + S20 Darwin case-sensitive APFS accepts distinct case whilst rejecting standard NFD overlaps (Angstrom, U+2260, U+F900) without writes"
 else
-	fail "S16 Darwin case-sensitive APFS test failed: $(cat "$TMPDIR_TEST/s16-cs-ok.err" "$TMPDIR_TEST/s16-cs-uni.err" "$TMPDIR_TEST/s16-cs-ang.err" 2>/dev/null || true)"
+	fail "S16 Darwin case-sensitive APFS test failed: $(cat "$TMPDIR_TEST/s16-cs-ok.err" "$TMPDIR_TEST/s16-cs-uni.err" 2>/dev/null || true)"
 fi
 
 S16_DARWIN_HFSX_SHIM="$TMPDIR_TEST/s16-darwin-hfsx-shim"
@@ -385,13 +413,17 @@ chmod 755 "$S16_DARWIN_HFSX_SHIM/diskutil"
 if PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/Bin" GG_APP_DIR="$S16_CS_ROOT/bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-hfsx-ok.err" &&
 	PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S16_NFC_LOW}" GG_APP_DIR="$S16_CS_ROOT/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-hfsx-uni.err" &&
 	PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S20_ANG_NFC}" GG_APP_DIR="$S16_CS_ROOT/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-hfsx-ang.err" &&
+	PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S20_NEQ}" GG_APP_DIR="$S16_CS_ROOT/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-hfsx-neq.err" &&
+	PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S20_CJK_COMPAT}" GG_APP_DIR="$S16_CS_ROOT/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-hfsx-cjk.err" &&
 	! PATH="$S16_DARWIN_HFSX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_CS_ROOT/${S16_NFC_SAME}" GG_APP_DIR="$S16_CS_ROOT/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$S16_CS_ROOT/Bin" ] && [ ! -e "$S16_CS_ROOT/bin" ] &&
 	[ ! -e "$S16_CS_ROOT/${S16_NFC_LOW}" ] && [ ! -e "$S16_CS_ROOT/${S16_NFC_SAME}" ] && [ ! -e "$S16_CS_ROOT/${S6_U_NFD}" ] &&
-	[ ! -e "$S16_CS_ROOT/${S20_ANG_NFC}" ] && [ ! -e "$S16_CS_ROOT/${S20_ANG_SIGN}" ]; then
-	pass "S16 + S20 Darwin case-sensitive HFS+ accepts distinct case and Angstrom U+00C5 vs U+212B without writes whilst rejecting NFC/NFD same-case overlaps"
+	[ ! -e "$S16_CS_ROOT/${S20_ANG_NFC}" ] && [ ! -e "$S16_CS_ROOT/${S20_ANG_SIGN}" ] &&
+	[ ! -e "$S16_CS_ROOT/${S20_NEQ}" ] && [ ! -e "$S16_CS_ROOT/${S20_EQ_SLASH}" ] &&
+	[ ! -e "$S16_CS_ROOT/${S20_CJK_COMPAT}" ] && [ ! -e "$S16_CS_ROOT/${S20_CJK_UNIFIED}" ]; then
+	pass "S16 + S20 Darwin case-sensitive HFS+ accepts distinct case and TN1150 pairs (Angstrom, U+2260, U+F900) without writes whilst rejecting NFC/NFD same-case overlaps"
 else
-	fail "S16 Darwin case-sensitive HFS+ test failed: $(cat "$TMPDIR_TEST/s16-hfsx-ok.err" "$TMPDIR_TEST/s16-hfsx-uni.err" "$TMPDIR_TEST/s16-hfsx-ang.err" 2>/dev/null || true)"
+	fail "S16 Darwin case-sensitive HFS+ test failed: $(cat "$TMPDIR_TEST/s16-hfsx-ok.err" "$TMPDIR_TEST/s16-hfsx-uni.err" "$TMPDIR_TEST/s16-hfsx-ang.err" "$TMPDIR_TEST/s16-hfsx-neq.err" "$TMPDIR_TEST/s16-hfsx-cjk.err" 2>/dev/null || true)"
 fi
 
 # Unshimmed Darwin host CI and case-sensitive APFS / HFS+ real volume tests (hdiutil)
@@ -429,21 +461,49 @@ if [ "$("$REAL_UNAME" -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; t
 		if [ "$vol_tag" = "apfs" ]; then
 			DARWIN_APFS_MNT="$vol_mnt"
 		fi
-		mkdir -p "$vol_mnt/sub" "$TMPDIR_TEST/DarwinHostExisting"
+		mkdir -p "$vol_mnt/sub" "$vol_mnt/fs-probe" "$TMPDIR_TEST/DarwinHostExisting"
 		if PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/Bin" GG_APP_DIR="$vol_mnt/sub/bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-ok.err" &&
 			PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S16_NFC_LOW}" GG_APP_DIR="$vol_mnt/sub/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-uni.err" &&
-			PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_ANG_NFC}" GG_APP_DIR="$vol_mnt/sub/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-ang.err" &&
 			! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S16_NFC_SAME}" GG_APP_DIR="$vol_mnt/sub/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 			! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/Bin" GG_APP_DIR="$vol_mnt/sub/Bin/nest" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 			PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/DarwinHostMix/Bin" GG_APP_DIR="$vol_mnt/sub/bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-mix1.err" &&
 			PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/DarwinHostExisting" GG_APP_DIR="$vol_mnt/sub/Bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-mix2.err" &&
 			[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$vol_mnt/sub/Bin" ] && [ ! -e "$vol_mnt/sub/bin" ] &&
 			[ ! -e "$vol_mnt/sub/${S16_NFC_LOW}" ] && [ ! -e "$vol_mnt/sub/${S16_NFC_SAME}" ] && [ ! -e "$vol_mnt/sub/${S6_U_NFD}" ] &&
-			[ ! -e "$vol_mnt/sub/${S20_ANG_NFC}" ] && [ ! -e "$vol_mnt/sub/${S20_ANG_SIGN}" ] &&
 			[ ! -e "$TMPDIR_TEST/DarwinHostMix" ]; then
-			pass "real Darwin $vol_fs volume passes nested case checks, Angstrom U+00C5 vs U+212B, rejects NFC/NFD same-case, and accepts mixed host/mount paths"
+			pass "real Darwin $vol_fs volume passes nested case checks, rejects NFC/NFD same-case, and accepts mixed host/mount paths"
 		else
-			fail "real Darwin $vol_fs volume check failed: $(cat "$TMPDIR_TEST/real-${vol_tag}-ok.err" "$TMPDIR_TEST/real-${vol_tag}-uni.err" "$TMPDIR_TEST/real-${vol_tag}-ang.err" "$TMPDIR_TEST/real-${vol_tag}-mix1.err" "$TMPDIR_TEST/real-${vol_tag}-mix2.err" 2>/dev/null || true)"
+			fail "real Darwin $vol_fs volume check failed: $(cat "$TMPDIR_TEST/real-${vol_tag}-ok.err" "$TMPDIR_TEST/real-${vol_tag}-uni.err" "$TMPDIR_TEST/real-${vol_tag}-mix1.err" "$TMPDIR_TEST/real-${vol_tag}-mix2.err" 2>/dev/null || true)"
+		fi
+		if [ "$vol_tag" = "apfs" ]; then
+			if mkdir "$vol_mnt/fs-probe/${S20_ANG_NFC}" "$vol_mnt/fs-probe/${S20_NEQ}" "$vol_mnt/fs-probe/${S20_CJK_COMPAT}" &&
+				[ -d "$vol_mnt/fs-probe/${S20_ANG_SIGN}" ] && [ -d "$vol_mnt/fs-probe/${S20_EQ_SLASH}" ] && [ -d "$vol_mnt/fs-probe/${S20_CJK_UNIFIED}" ] &&
+				! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_ANG_NFC}" GG_APP_DIR="$vol_mnt/sub/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+				! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_NEQ}" GG_APP_DIR="$vol_mnt/sub/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+				! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_CJK_COMPAT}" GG_APP_DIR="$vol_mnt/sub/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+				[ ! -e "$OV_CANARY_HIT" ] &&
+				[ ! -e "$vol_mnt/sub/${S20_ANG_NFC}" ] && [ ! -e "$vol_mnt/sub/${S20_ANG_SIGN}" ] &&
+				[ ! -e "$vol_mnt/sub/${S20_NEQ}" ] && [ ! -e "$vol_mnt/sub/${S20_EQ_SLASH}" ] &&
+				[ ! -e "$vol_mnt/sub/${S20_CJK_COMPAT}" ] && [ ! -e "$vol_mnt/sub/${S20_CJK_UNIFIED}" ]; then
+				pass "real Darwin $vol_fs kernel collides NFD pairs (Angstrom, U+2260, U+F900) and install.sh rejects them"
+			else
+				fail "real Darwin $vol_fs NFD parity check failed"
+			fi
+		else
+			if mkdir "$vol_mnt/fs-probe/${S20_ANG_NFC}" "$vol_mnt/fs-probe/${S20_NEQ}" "$vol_mnt/fs-probe/${S20_CJK_COMPAT}" &&
+				[ ! -d "$vol_mnt/fs-probe/${S20_ANG_SIGN}" ] && [ ! -d "$vol_mnt/fs-probe/${S20_EQ_SLASH}" ] && [ ! -d "$vol_mnt/fs-probe/${S20_CJK_UNIFIED}" ] &&
+				mkdir "$vol_mnt/fs-probe/${S20_ANG_SIGN}" "$vol_mnt/fs-probe/${S20_EQ_SLASH}" "$vol_mnt/fs-probe/${S20_CJK_UNIFIED}" &&
+				PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_ANG_NFC}" GG_APP_DIR="$vol_mnt/sub/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-ang.err" &&
+				PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_NEQ}" GG_APP_DIR="$vol_mnt/sub/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-neq.err" &&
+				PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_mnt/sub/${S20_CJK_COMPAT}" GG_APP_DIR="$vol_mnt/sub/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-cjk.err" &&
+				[ ! -e "$OV_CANARY_HIT" ] &&
+				[ ! -e "$vol_mnt/sub/${S20_ANG_NFC}" ] && [ ! -e "$vol_mnt/sub/${S20_ANG_SIGN}" ] &&
+				[ ! -e "$vol_mnt/sub/${S20_NEQ}" ] && [ ! -e "$vol_mnt/sub/${S20_EQ_SLASH}" ] &&
+				[ ! -e "$vol_mnt/sub/${S20_CJK_COMPAT}" ] && [ ! -e "$vol_mnt/sub/${S20_CJK_UNIFIED}" ]; then
+				pass "real Darwin $vol_fs kernel preserves TN1150 pairs (Angstrom, U+2260, U+F900) and install.sh --check accepts them"
+			else
+				fail "real Darwin $vol_fs TN1150 parity check failed: $(cat "$TMPDIR_TEST/real-${vol_tag}-ang.err" "$TMPDIR_TEST/real-${vol_tag}-neq.err" "$TMPDIR_TEST/real-${vol_tag}-cjk.err" 2>/dev/null || true)"
+			fi
 		fi
 		if [ -d "$TMPDIR_TEST/darwinhostprobe" ]; then
 			vol_parent="${vol_mnt%/*}"
@@ -558,14 +618,21 @@ chmod 755 "$S16_MIX_SHIM/diskutil"
 
 if PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/CsMount/Bin" GG_APP_DIR="$S16_MIX_CI_ROOT/CsMount/bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-mix-ci-ok.err" &&
 	PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/CsMount/${S16_NFC_LOW}" GG_APP_DIR="$S16_MIX_CI_ROOT/CsMount/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-mix-ci-uni.err" &&
-	PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/CsMount/${S20_ANG_NFC}" GG_APP_DIR="$S16_MIX_CI_ROOT/CsMount/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/s16-mix-ci-ang.err" &&
+	! PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/CsMount/${S20_ANG_NFC}" GG_APP_DIR="$S16_MIX_CI_ROOT/CsMount/${S20_ANG_SIGN}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	! PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/CsMount/${S20_NEQ}" GG_APP_DIR="$S16_MIX_CI_ROOT/CsMount/${S20_EQ_SLASH}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	! PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/CsMount/${S20_CJK_COMPAT}" GG_APP_DIR="$S16_MIX_CI_ROOT/CsMount/${S20_CJK_UNIFIED}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/CsMount/${S16_NFC_SAME}" GG_APP_DIR="$S16_MIX_CI_ROOT/CsMount/${S6_U_NFD}" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/Sub" GG_APP_DIR="$S16_MIX_CI_ROOT/sub" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 	! PATH="$S16_MIX_SHIM:$OV_CANARY:$PATH" GG_INSTALL_DIR="$S16_MIX_CI_ROOT/Sub" GG_APP_DIR="$S16_MIX_CI_ROOT/sub/app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
-	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$S16_MIX_CI_ROOT/CsMount/Bin" ] && [ ! -e "$S16_MIX_CI_ROOT/CsMount/bin" ]; then
-	pass "S16_MIXED CS mount inside CI root accepts Bin vs bin and rejects CI parent Sub vs sub"
+	[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$S16_MIX_CI_ROOT/sub/app" ] &&
+	[ ! -e "$S16_MIX_CI_ROOT/CsMount/Bin" ] && [ ! -e "$S16_MIX_CI_ROOT/CsMount/bin" ] &&
+	[ ! -e "$S16_MIX_CI_ROOT/CsMount/${S16_NFC_LOW}" ] && [ ! -e "$S16_MIX_CI_ROOT/CsMount/${S16_NFC_SAME}" ] && [ ! -e "$S16_MIX_CI_ROOT/CsMount/${S6_U_NFD}" ] &&
+	[ ! -e "$S16_MIX_CI_ROOT/CsMount/${S20_ANG_NFC}" ] && [ ! -e "$S16_MIX_CI_ROOT/CsMount/${S20_ANG_SIGN}" ] &&
+	[ ! -e "$S16_MIX_CI_ROOT/CsMount/${S20_NEQ}" ] && [ ! -e "$S16_MIX_CI_ROOT/CsMount/${S20_EQ_SLASH}" ] &&
+	[ ! -e "$S16_MIX_CI_ROOT/CsMount/${S20_CJK_COMPAT}" ] && [ ! -e "$S16_MIX_CI_ROOT/CsMount/${S20_CJK_UNIFIED}" ]; then
+	pass "S16_MIXED CS APFS mount inside CI root accepts Bin vs bin, rejects standard NFD overlaps (Angstrom, U+2260, U+F900) and rejects CI parent Sub vs sub"
 else
-	fail "S16_MIXED CI-root check failed: $(cat "$TMPDIR_TEST/s16-mix-ci-ok.err" "$TMPDIR_TEST/s16-mix-ci-uni.err" "$TMPDIR_TEST/s16-mix-ci-ang.err" 2>/dev/null || true)"
+	fail "S16_MIXED CI-root check failed: $(cat "$TMPDIR_TEST/s16-mix-ci-ok.err" "$TMPDIR_TEST/s16-mix-ci-uni.err" 2>/dev/null || true)"
 fi
 
 mkdir -p "$S16_MIX_CS_ROOT/CaseProbe"

@@ -61,6 +61,8 @@ main() {
 	IN_CLEANUP=0
 	BASE_URL=""
 	RELEASE_FOUND=0
+	DARWIN_VOL_CASE_SENSITIVE=0
+	DARWIN_VOL_HFS=0
 	final_ver=""
 
 	fail() {
@@ -283,15 +285,17 @@ EOF
 		fi
 	}
 
-	darwin_volume_is_case_sensitive() {
+	darwin_volume_semantics() {
 		vol_anc="$1"
+		DARWIN_VOL_CASE_SENSITIVE=0
+		DARWIN_VOL_HFS=0
 		du_cmd=""
 		if command -v diskutil >/dev/null 2>&1; then
 			du_cmd="diskutil"
 		elif [ -x /usr/sbin/diskutil ]; then
 			du_cmd="/usr/sbin/diskutil"
 		else
-			return 1
+			return 0
 		fi
 		du_target="$vol_anc"
 		df_cmd=""
@@ -322,32 +326,37 @@ EOF
 			esac
 		fi
 		du_info=$("$du_cmd" info "$du_target" 2>/dev/null || true)
-		[ -n "$du_info" ] || return 1
-		printf '%s\n' "$du_info" | {
-			while IFS= read -r du_line; do
-				while :; do
-					case "$du_line" in
-					" "*) du_line="${du_line# }" ;;
-					"$TAB"*) du_line="${du_line#"$TAB"}" ;;
-					*) break ;;
-					esac
-				done
+		[ -n "$du_info" ] || return 0
+		du_rest="$du_info$NL"
+		while [ -n "$du_rest" ]; do
+			du_line="${du_rest%%"$NL"*}"
+			du_rest="${du_rest#*"$NL"}"
+			du_line="${du_line%"$CR"}"
+			while :; do
 				case "$du_line" in
-				"File System Personality:"* | "Name (User Visible):"*)
-					ascii_tolower "$du_line"
-					case "$LOWER_VAL" in
-					*case-sensitive*) return 0 ;;
-					esac
-					;;
+				" "*) du_line="${du_line# }" ;;
+				"$TAB"*) du_line="${du_line#"$TAB"}" ;;
+				*) break ;;
 				esac
 			done
-			return 1
-		}
+			case "$du_line" in
+			"File System Personality:"* | "Name (User Visible):"*)
+				ascii_tolower "$du_line"
+				case "$LOWER_VAL" in
+				*case-sensitive*) DARWIN_VOL_CASE_SENSITIVE=1 ;;
+				esac
+				case "$LOWER_VAL" in
+				*hfs* | *"mac os extended"*) DARWIN_VOL_HFS=1 ;;
+				esac
+				;;
+			esac
+		done
 	}
 
 	darwin_fold_path() {
 		fold_in="$1"
 		fold_case="${2:-1}"
+		hfs_tn1150="${3:-0}"
 		perl_cmd=""
 		if command -v perl >/dev/null 2>&1; then
 			perl_cmd="perl"
@@ -360,16 +369,16 @@ EOF
 				use strict;
 				use Encode qw(decode encode FB_CROAK);
 				use Unicode::Normalize qw(NFD);
-				my ($s, $fold_case) = @ARGV;
-				my $apple_nfd = sub {
+				my ($s, $fold_case, $hfs_tn1150) = @ARGV;
+				my $norm = $hfs_tn1150 ? sub {
 					join "", map {
-						/[^\x{2000}-\x{2FFF}\x{F900}-\x{FAFF}\x{2F800}-\x{2FA1F}]+/ ? NFD($_) : $_
-					} split /([\x{2000}-\x{2FFF}\x{F900}-\x{FAFF}\x{2F800}-\x{2FA1F}]+)/, $_[0];
-				};
+						/[^\x{2000}-\x{2FFF}\x{F900}-\x{FAFF}\x{2F800}-\x{2FAFF}]+/ ? NFD($_) : $_
+					} split /([\x{2000}-\x{2FFF}\x{F900}-\x{FAFF}\x{2F800}-\x{2FAFF}]+)/, $_[0];
+				} : sub { NFD($_[0]) };
 				my $out = eval {
 					my $u = decode("UTF-8", $s, FB_CROAK);
-					$u = $apple_nfd->($u);
-					$u = $apple_nfd->(CORE::fc($u)) if $fold_case;
+					$u = $norm->($u);
+					$u = $norm->(CORE::fc($u)) if $fold_case;
 					encode("UTF-8", $u, FB_CROAK);
 				};
 				if ($@) {
@@ -377,7 +386,7 @@ EOF
 					$out =~ tr/A-Z/a-z/ if $fold_case;
 				}
 				print $out, "x";
-			' -- "$fold_in" "$fold_case" 2>/dev/null); then
+			' -- "$fold_in" "$fold_case" "$hfs_tn1150" 2>/dev/null); then
 				FOLDED_VAL="${folded%x}"
 				return 0
 			fi
@@ -482,14 +491,15 @@ EOF
 		suf_install="${suf_install%x}"
 		suf_app=$(path_suffix_from "$APP_DIR" "$common_anc_app")
 		suf_app="${suf_app%x}"
-		if darwin_volume_is_case_sensitive "$common_anc_install"; then
+		darwin_volume_semantics "$common_anc_install"
+		if [ "$DARWIN_VOL_CASE_SENSITIVE" -eq 1 ]; then
 			fold_mode=0
 		else
 			fold_mode=1
 		fi
-		darwin_fold_path "$suf_install" "$fold_mode"
+		darwin_fold_path "$suf_install" "$fold_mode" "$DARWIN_VOL_HFS"
 		cmp_install="$FOLDED_VAL"
-		darwin_fold_path "$suf_app" "$fold_mode"
+		darwin_fold_path "$suf_app" "$fold_mode" "$DARWIN_VOL_HFS"
 		cmp_app="$FOLDED_VAL"
 		paths_overlap "$cmp_install" "$cmp_app"
 	}
