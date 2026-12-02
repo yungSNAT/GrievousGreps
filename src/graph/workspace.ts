@@ -129,7 +129,7 @@ export function writeWorkspace(root: string, ws: WorkspaceV1, override?: string)
  * worktree is a workspace of one, where a plain build of the parent would pool
  * both checkouts into one graph. */
 export function isWorkspaceBuildRoot(root: string, override?: string): boolean {
-  if (readWorkspace(root, override)) return true;
+  if (loadWorkspace(root, override)) return true;
   if (existsSync(join(root, ".git"))) return false;
   return discoverWorkspaceChildren(root).length >= 2;
 }
@@ -210,7 +210,7 @@ export interface WorkspaceGraphs {
  * not-yet-built workspace). A child without a built graph is counted into
  * `missing`, not dropped. */
 export function loadWorkspaceGraphs(root: string, override?: string): WorkspaceGraphs {
-  const ws = readWorkspace(root, override);
+  const ws = loadWorkspace(root, override);
   const children = (ws ? ws.children : workspaceRepos(root)).slice().sort(); // NOSONAR: strings only, so the default code-unit order is deterministic
   const loaded: LoadedChild[] = [];
   const missing: string[] = [];
