@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use gg_bench::run::select_repos;
 use gg_bench::truth::{TruthOptions, run};
@@ -220,7 +221,21 @@ fn rows_are_derived_for_the_truth_symbols() {
     let f = fixture();
     let truth = json!({ "run": { "target": "lib.py", "target_lines": [1], "category": "kept", "required": [] } });
     fs::write(f.bench.join("truth").join("demo.json"), truth.to_string()).unwrap();
-    let report = run(&f.options(None)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_gg-bench"))
+        .args(["lsp-truth", "--repo", "demo", "--seed", "7", "--bench"])
+        .arg(&f.bench)
+        .arg("--work")
+        .arg(&f.work)
+        .args(["--", "node"])
+        .arg(&f.server)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = String::from_utf8(output.stdout).unwrap();
     assert!(report.contains("run 3 calls"), "{report}");
     let (required, optional) = expected_rows();
     let written = f.truth();
