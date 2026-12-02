@@ -2,7 +2,7 @@
  * Filesystem walking used by `init`/`check` to enumerate a repo's source files.
  */
 import { findProgram, spawnSync } from "../util/program.js";
-import { lstatSync, readdirSync, statSync } from "node:fs";
+import { type Stats, lstatSync, readdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isNetworkPath } from "../util/paths.js";
 import { isPathInBase, readCommonGitDir, readGitDirPointer, readSmall, resolvePointerTarget, safeLstat, statOptional, walkSafeRealpath } from "../util/safe-fs.js";
@@ -163,20 +163,10 @@ export function walkDir(
   return remapWalkPaths(requested, root, files);
 }
 
-const GIT_META_PATHS = [
-  "commondir",
-  "config",
-  "config.worktree",
-  "HEAD",
-  "index",
-  "objects",
-  "objects/info",
-  "objects/info/alternates",
-  "info",
-  "info/exclude",
-];
-
-const GIT_TEXT_META_NAMES = new Set(["config", "config.worktree", "objects/info/alternates"]);
+const MAX_GIT_META_ENTRIES = 2048;
+const GIT_META_SUBDIRS = ["info", "objects", "objects/info", "objects/pack"];
+const GIT_FILE_META_NAMES = new Set(["commondir", "config", "config.worktree", "head", "index"]);
+const GIT_CONFIG_META_NAMES = new Set(["config", "config.worktree"]);
 
 const UNSAFE_GIT_CONFIG_KEYS = new Set([
   "excludesfile",
@@ -244,20 +234,21 @@ function parseGitConfigValue(rest: string): string | null {
     }
     lastNonSpace = out.length;
   }
-  return inQuote || lastNonSpace === 0 ? null : out.slice(0, lastNonSpace);
+  return inQuote ? null : out.slice(0, lastNonSpace);
 }
 
-function isSafeWorktreeValue(dir: string, rest: string, worktreeRoot: string): boolean {
+function isSafeWorktreeValue(dir: string, val: string, worktreeRoot: string): boolean {
   const expected = resolvePointerTarget(worktreeRoot, ".", false);
-  const val = parseGitConfigValue(rest);
   if (!expected || !val) return false;
   const resolved = resolvePointerTarget(dir, val, false);
   return Boolean(resolved && relative(expected, resolved) === "");
 }
 
-function isUnsafeConfigKey(key: string, rest: string, dir: string, worktreeRoot: string): boolean {
+function isUnsafeConfigEntry(key: string, rest: string, dir: string, worktreeRoot: string): boolean {
   if (!key || UNSAFE_GIT_CONFIG_KEYS.has(key) || key.startsWith("alternate")) return true;
-  return key === "worktree" && !isSafeWorktreeValue(dir, rest, worktreeRoot);
+  const val = /^[ \t]*(?:[#;].*)?$/.test(rest) ? "" : parseGitConfigValue(rest);
+  if (val === null) return true;
+  return key === "worktree" && !isSafeWorktreeValue(dir, val, worktreeRoot);
 }
 
 function hasUnsafeGitConfig(raw: string, dir: string, worktreeRoot: string): boolean {
@@ -275,7 +266,7 @@ function hasUnsafeGitConfig(raw: string, dir: string, worktreeRoot: string): boo
       const keyStart = i;
       while (i < line.length && /[A-Za-z0-9-]/.test(line[i])) i++;
       const key = line.slice(keyStart, i).toLowerCase();
-      if (isUnsafeConfigKey(key, line.slice(i), dir, worktreeRoot)) return true;
+      if (isUnsafeConfigEntry(key, line.slice(i), dir, worktreeRoot)) return true;
       break;
     }
   }
@@ -294,23 +285,64 @@ function hasSafeAlternates(gitDir: string, safeGitDir: string, raw: string): boo
   return true;
 }
 
+function listBoundedMetaEntries(dirPath: string): string[] | null {
+  try {
+    const entries = readdirSync(dirPath);
+    return entries.length > MAX_GIT_META_ENTRIES ? null : entries;
+  } catch {
+    return null;
+  }
+}
+
+function isSafeTopMetaDir(dir: string, worktreeRoot: string): boolean {
+  const entries = listBoundedMetaEntries(dir);
+  if (!entries) return false;
+  for (const name of entries) {
+    const entry = join(dir, name);
+    const st = statOptional(entry);
+    if (!st || st.isSymbolicLink()) return false;
+    const lower = name.toLowerCase();
+    if ((GIT_FILE_META_NAMES.has(lower) || lower.startsWith("sharedindex.")) && !st.isFile()) return false;
+    if (GIT_CONFIG_META_NAMES.has(lower)) {
+      const raw = readSmall(entry);
+      if (raw === null || hasUnsafeGitConfig(raw, dir, worktreeRoot)) return false;
+    }
+  }
+  return true;
+}
+
+function isSafeObjectsInfoEntry(name: string, entry: string, st: Stats, dir: string, safeGitDir: string): boolean {
+  const lower = name.toLowerCase();
+  if (lower === "http-alternates") return false;
+  if (lower !== "alternates") return true;
+  if (!st.isFile()) return false;
+  const raw = readSmall(entry);
+  return raw !== null && hasSafeAlternates(dir, safeGitDir, raw);
+}
+
+function isSafeMetaSubdir(dir: string, safeGitDir: string, rel: string): boolean {
+  const subDir = join(dir, rel);
+  const dirSt = statOptional(subDir);
+  if (dirSt === undefined) return true;
+  if (!dirSt || dirSt.isSymbolicLink() || !dirSt.isDirectory()) return false;
+  const entries = listBoundedMetaEntries(subDir);
+  if (!entries) return false;
+  for (const name of entries) {
+    const entry = join(subDir, name);
+    const st = statOptional(entry);
+    if (!st || st.isSymbolicLink()) return false;
+    if (rel === "objects/info" && !isSafeObjectsInfoEntry(name, entry, st, dir, safeGitDir)) return false;
+  }
+  return true;
+}
+
 function isSafeGitMetaDir(gitDir: string, worktreeRoot: string): boolean {
   const safeGitDir = readCommonGitDir(gitDir);
   if (!safeGitDir) return false;
   for (const dir of new Set([gitDir, safeGitDir])) {
-    for (const rel of GIT_META_PATHS) {
-      const entry = join(dir, rel);
-      const st = statOptional(entry);
-      if (st === null || st?.isSymbolicLink()) return false;
-      if (st && GIT_TEXT_META_NAMES.has(rel)) {
-        if (!st.isFile()) return false;
-        const raw = readSmall(entry);
-        if (raw === null) return false;
-        const bad = rel === "objects/info/alternates"
-          ? !hasSafeAlternates(dir, safeGitDir, raw)
-          : hasUnsafeGitConfig(raw, dir, worktreeRoot);
-        if (bad) return false;
-      }
+    if (!isSafeTopMetaDir(dir, worktreeRoot)) return false;
+    for (const rel of GIT_META_SUBDIRS) {
+      if (!isSafeMetaSubdir(dir, safeGitDir, rel)) return false;
     }
   }
   return true;

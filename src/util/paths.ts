@@ -105,8 +105,7 @@ function isWinStyleUnc(t: string, pathSep: string): boolean {
 const BAD_UNC_SEG = new Set(["", ".", ".."]);
 
 export function parseUncShare(p: string, pathSep: string = sep): { share: string; rest: string[] } | null {
-  const t = p.trim();
-  const norm = isWinStyleUnc(t, pathSep) ? normalizeUncPrefix(t).replaceAll("\\", "/") : t;
+  const norm = isWinStyleUnc(p, pathSep) ? normalizeUncPrefix(p).replaceAll("\\", "/") : p;
   if (!norm.startsWith("//")) return null;
   const body = norm.slice(2);
   const [server = "", share = "", ...tail] = body.split("/");
@@ -142,11 +141,10 @@ export function isSameShareTarget(base: string, target: string): boolean {
 
 const DEFAULT_JOIN_API: Pick<typeof posix, "join" | "sep"> = { join, sep };
 
-function splitUncPrefix(base: string, pathSep: string): { root: string; rest: string[] } | null {
+export function splitUncPrefix(base: string, pathSep: string = sep): { root: string; rest: string[] } | null {
   const unc = parseUncShare(base, pathSep);
   if (!unc) return null;
-  const t = base.trim();
-  const norm = isWinStyleUnc(t, pathSep) ? normalizeUncPrefix(t).replaceAll("\\", "/") : t;
+  const norm = isWinStyleUnc(base, pathSep) ? normalizeUncPrefix(base).replaceAll("\\", "/") : base;
   const [srv, sh] = norm.slice(2).split("/");
   return { root: `${pathSep}${pathSep}${srv}${pathSep}${sh}`, rest: unc.rest };
 }

@@ -22,7 +22,7 @@
 import { type BigIntStats, type Stats, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
-import { containedRelativeParts, isNetworkPath, joinPreservingRoot, normalizeUncPrefix, parseUncShare, resolvePreservingRoot, sameShareParts, stripTrailingSlashes } from "./paths.js";
+import { containedRelativeParts, isNetworkPath, joinPreservingRoot, normalizeUncPrefix, resolvePreservingRoot, sameShareParts, splitUncPrefix, stripTrailingSlashes } from "./paths.js";
 
 /** Non-following stat returning `undefined` on ENOENT, `Stats` if present, or `null` on I/O/permission errors. */
 export function statOptional(path: string): Stats | undefined | null {
@@ -102,12 +102,10 @@ function initWalk(
     return { abs, cur: root!, queue: parts, shareRoot: null };
   }
   if (!allowSameShare) throw new Error(`refusing network path: ${targetPath}`);
-  const parsed = parseUncShare(targetPath);
+  const parsed = splitUncPrefix(targetPath, sep);
   if (!parsed) throw new Error(`refusing network path: ${targetPath}`);
-  const [srv, sh] = normalizeUncPrefix(targetPath.trim()).slice(2).split(/[\\/]/);
-  const shareRoot = `${sep}${sep}${srv}${sep}${sh}`;
-  const abs = parsed.rest.length > 0 ? `${shareRoot}${sep}${parsed.rest.join(sep)}` : shareRoot;
-  return { abs, cur: shareRoot, queue: [...parsed.rest], shareRoot };
+  const abs = parsed.rest.length > 0 ? `${parsed.root}${sep}${parsed.rest.join(sep)}` : parsed.root;
+  return { abs, cur: parsed.root, queue: [...parsed.rest], shareRoot: parsed.root };
 }
 
 function stepUp(cur: string, shareRoot: string | null, abs: string): string {

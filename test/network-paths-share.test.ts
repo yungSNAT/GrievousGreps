@@ -15,10 +15,13 @@ import { containedRealpath } from "../src/graph/crate-source-fs.js";
 import { hasRealAncestors, hasSafeGitMetadata, walkDir } from "../src/ingest/fs.js";
 import {
   containedRelativeParts,
+  isNetworkPath,
   joinPreservingRoot,
   joinPreservingRootWith,
+  parseUncShare,
   resolvePreservingRoot,
   sameShareParts,
+  splitUncPrefix,
 } from "../src/util/paths.js";
 import {
   ensureDirInside,
@@ -359,12 +362,21 @@ test("sameShareParts and containedRelativeParts preserve POSIX case and literal 
   assert.equal(containedRelativeParts("//host/share/Case", "../other/x", "\\"), null);
   assert.equal(containedRelativeParts("smb://0.0.0.0/share/repo", "ok.txt", "/"), null);
   assert.deepEqual(containedRelativeParts("//host/share/Case", "sub/..", "/"), []);
+  assert.equal(isNetworkPath(" //host/share/x"), true);
+  assert.equal(parseUncShare(" //host/share/x"), null);
+  assert.equal(splitUncPrefix(" //host/share/x"), null);
+  assert.deepEqual(parseUncShare("//host/share/dir "), { share: "host/share", rest: ["dir "] });
+  assert.deepEqual(splitUncPrefix("//host/share/dir ", "/"), { root: "//host/share", rest: ["dir "] });
+  assert.deepEqual(splitUncPrefix("\\\\host\\share\\dir ", "\\"), { root: "\\\\host\\share", rest: ["dir "] });
+  assert.deepEqual(splitUncPrefix("//host/share/dir "), { root: `${sep}${sep}host${sep}share`, rest: ["dir "] });
+  assert.throws(() => safeRealpathAllowSameShare(" //host/share/x"), /refusing network path/);
 });
 
 test("resolveParentTarget enforces identical validated parent across POSIX case and literal backslashes", (t) => {
   const root = tmpRepo("net-parent-base");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   assert.throws(() => readFileInside(root, "."), /outside/);
+  assert.throws(() => readFileInside(root, " //host/share/x"), /network path/);
 
   // Existing regular file in parent position must fail with refusing a non-directory, not ENOTDIR/EEXIST.
   writeFileSync(join(root, "plain.txt"), "x\n");
@@ -400,6 +412,23 @@ test("resolveParentTarget enforces identical validated parent across POSIX case 
       assert.equal(readFileInside(repo, "back\\dir/leaf\\name.txt"), "bs\n");
       assert.equal(writeFileInside(uncRepo, `${uncRepo}/back\\dir/unc\\leaf.txt`, "ubs\n"), `${uncRepo}/back\\dir/unc\\leaf.txt`);
       assert.equal(readFileInside(uncRepo, "back\\dir/unc\\leaf.txt"), "ubs\n");
+    }
+
+    mkdirSync(join(repo, "dir "), { recursive: true });
+    writeFileSync(join(repo, "dir ", "ok.txt"), "spaced\n");
+    writeFileSync(join(outside, "ok.txt"), "outside\n");
+    if (plantSymlink(t, outside, join(repo, "dir"), "dir")) {
+      const uncRepo = `//tmp/${basename(posixTmp)}/repo`;
+      assert.equal(resolveInside(repo, "dir /ok.txt"), join(repo, "dir ", "ok.txt"));
+      assert.equal(readFileInside(repo, "dir /ok.txt"), "spaced\n");
+      assert.equal(writeFileInside(repo, "dir /w.txt", "w\n"), join(repo, "dir ", "w.txt"));
+      assert.throws(() => readFileInside(repo, "dir/ok.txt"), /symlink/);
+      assert.equal(resolveInside(uncRepo, "dir /ok.txt"), `${uncRepo}/dir /ok.txt`);
+      assert.equal(readFileInside(uncRepo, `${uncRepo}/dir /ok.txt`), "spaced\n");
+      assert.equal(writeFileInside(uncRepo, "dir /uw.txt", "uw\n"), `${uncRepo}/dir /uw.txt`);
+      assert.equal(safeRealpathAllowSameShare(`${uncRepo}/dir `), `${uncRepo}/dir `);
+      assert.equal(safeRealpathAllowSameShare(`${uncRepo}/dir /ok.txt`), `${uncRepo}/dir /ok.txt`);
+      assert.throws(() => safeRealpathAllowSameShare(`${uncRepo}/dir/ok.txt`), /network symbolic link/);
     }
   }
 });

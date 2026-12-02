@@ -6,7 +6,7 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import fs, { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join, sep } from "node:path";
 import { tmpRepo } from "./helpers.js";
@@ -383,4 +383,156 @@ test("walkDir with --follow-submodules and subdir walks support real module work
   assert.equal(subOnly.some((f) => f.endsWith("nested.ts")), true);
   assert.equal(subOnly.some((f) => f.endsWith("root.ts")), false);
   assert.equal(subOnly.some((f) => f.endsWith("parent_ignored.ts")), false);
+});
+
+test("hasSafeGitMetadata blocks symlinked sharedindex.*, info/pack/http-alternates and overflow caps", (t) => {
+  const root = tmpRepo("net-gitmeta-splitidx");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const outsideFile = join(root, "outside_idx.bin");
+  writeFileSync(outsideFile, "DIRC\n");
+
+  const repo = initCleanRepo(root, "repo");
+  gitOk(repo, ["add", "ok.ts"]);
+  gitOk(repo, ["-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "init"]);
+  gitOk(repo, ["update-index", "--split-index"]);
+  const sharedName = readdirSync(join(repo, ".git")).find((n) => n.toLowerCase().startsWith("sharedindex."));
+  assert.ok(sharedName, "git update-index --split-index creates sharedindex.*");
+  assert.equal(hasSafeGitMetadata(repo), true);
+
+  const sharedPath = join(repo, ".git", sharedName);
+  rmSync(sharedPath);
+  if (plantSymlink(t, outsideFile, sharedPath, "file")) {
+    assert.equal(hasSafeGitMetadata(repo), false);
+    const walked = walkDir(repo);
+    assert.equal(walked.some((f) => f.endsWith("ok.ts")), true);
+    assert.equal(walked.some((f) => f.endsWith("outside_idx.bin")), false);
+    rmSync(sharedPath, { force: true });
+  }
+  mkdirSync(sharedPath);
+  assert.equal(hasSafeGitMetadata(repo), false);
+  rmSync(sharedPath, { recursive: true, force: true });
+
+  const repo2 = initCleanRepo(root, "repo2");
+  const infoDir = join(repo2, ".git", "info");
+  const objInfo = join(repo2, ".git", "objects", "info");
+  const packDir = join(repo2, ".git", "objects", "pack");
+  mkdirSync(infoDir, { recursive: true });
+  mkdirSync(objInfo, { recursive: true });
+  mkdirSync(packDir, { recursive: true });
+  writeFileSync(join(objInfo, "packs"), "");
+  assert.equal(hasSafeGitMetadata(repo2), true);
+
+  const attrs = join(infoDir, "attributes");
+  if (plantSymlink(t, outsideFile, attrs, "file")) {
+    assert.equal(hasSafeGitMetadata(repo2), false);
+    rmSync(attrs, { force: true });
+  }
+
+  const httpAlt = join(objInfo, "http-alternates");
+  writeFileSync(httpAlt, "http://evil.invalid/objs\n");
+  assert.equal(hasSafeGitMetadata(repo2), false);
+  rmSync(httpAlt);
+
+  const symPackFile = join(packDir, "pack-bad.pack");
+  if (plantSymlink(t, outsideFile, symPackFile, "file")) {
+    assert.equal(hasSafeGitMetadata(repo2), false);
+    rmSync(symPackFile, { force: true });
+  }
+
+  rmSync(packDir, { recursive: true, force: true });
+  writeFileSync(packDir, "not-a-dir");
+  assert.equal(hasSafeGitMetadata(repo2), false);
+  rmSync(packDir);
+  if (plantSymlink(t, join(root, "outside-pack"), packDir, "dir")) {
+    assert.equal(hasSafeGitMetadata(repo2), false);
+    rmSync(packDir, { force: true });
+  }
+  mkdirSync(packDir, { recursive: true });
+
+  // Unreadable objects/info/alternates, lstat EACCES on entries, and readdir overflow/error fail closed.
+  const alt = join(objInfo, "alternates");
+  writeFileSync(alt, "\n");
+  const origOpen = fs.openSync;
+  mock.method(fs, "openSync", (p: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => {
+    if (String(p).replaceAll("\\", "/").endsWith("/objects/info/alternates")) {
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    }
+    return origOpen(p, flags, mode);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(hasSafeGitMetadata(repo2), false);
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  rmSync(alt);
+
+  for (const suffix of ["/.git/HEAD", "/.git/info/exclude"]) {
+    const origLstat = fs.lstatSync;
+    mock.method(fs, "lstatSync", ((p: fs.PathLike, opts?: fs.StatOptions) => {
+      if (String(p).replaceAll("\\", "/").endsWith(suffix)) {
+        throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      }
+      return origLstat(p, opts);
+    }) as typeof fs.lstatSync);
+    syncBuiltinESMExports();
+    try {
+      assert.equal(hasSafeGitMetadata(repo2), false, suffix);
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  }
+
+  for (const [targetSuffix, ret] of [
+    ["/.git", new Array(2049).fill("x")],
+    ["/.git/objects/pack", new Array(2049).fill("p")],
+    ["/.git", "throw"],
+  ] as const) {
+    const origReaddir = fs.readdirSync;
+    mock.method(fs, "readdirSync", ((p: fs.PathLike, opts?: unknown) => {
+      if (String(p).replaceAll("\\", "/").endsWith(targetSuffix)) {
+        if (ret === "throw") throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+        return ret as never;
+      }
+      return origReaddir(p, opts as never);
+    }) as typeof fs.readdirSync);
+    syncBuiltinESMExports();
+    try {
+      assert.equal(hasSafeGitMetadata(repo2), false, targetSuffix);
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  }
+});
+
+test("hasSafeGitMetadata enforces config syntax across all keys (S1)", (t) => {
+  const root = tmpRepo("net-gitmeta-s1");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = initCleanRepo(root, "repo");
+  const cfgPath = join(repo, ".git", "config");
+  const origCfg = readFileSync(cfgPath, "utf8");
+
+  for (const ok of [
+    "[core]\n\tbare",
+    "[core]\n\tbare ; inline comment",
+    "[user]\n\tsigningkey =",
+    "[user]\n\tsigningkey = \"\" # empty comment",
+  ]) {
+    writeFileSync(cfgPath, `${origCfg}\n${ok}\n`);
+    assert.equal(hasSafeGitMetadata(repo), true, ok);
+  }
+
+  for (const bad of [
+    "[core]\n\tbare = \"unclosed",
+    "[core]\n\tfoo = bar \\",
+    "[core]\n\tfoo = \\z",
+    "[core]\n\tbare extra",
+    "[core]\n\tworktree =",
+  ]) {
+    writeFileSync(cfgPath, `${origCfg}\n${bad}\n`);
+    assert.equal(hasSafeGitMetadata(repo), false, bad);
+  }
 });
