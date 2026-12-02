@@ -237,6 +237,11 @@ fi
 exec "$REAL_UNAME" "\$@"
 EOF
 chmod 755 "$S6_DARWIN_SHIM/uname"
+cat >"$S6_DARWIN_SHIM/diskutil" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod 755 "$S6_DARWIN_SHIM/diskutil"
 S6_U_NFC=$(printf 'Caf\303\211')
 S6_U_NFD=$(printf 'cafe\314\201')
 S6_SZ=$(printf 'Stra\303\237e')
@@ -279,9 +284,25 @@ mkdir -p "$S16_CS_ROOT"
 S16_DARWIN_CS_SHIM="$TMPDIR_TEST/s16-darwin-cs-shim"
 mkdir -p "$S16_DARWIN_CS_SHIM"
 cp "$S6_DARWIN_SHIM/uname" "$S16_DARWIN_CS_SHIM/uname"
+cat >"$S16_DARWIN_CS_SHIM/df" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-P" ]; then
+	shift
+	if [ "${1:-}" = "--" ]; then
+		shift
+	fi
+	if [ -d "${1:-}" ] && [ "${1:-}" != "/" ]; then
+		printf 'Filesystem 512-blocks Used Available Capacity Mounted on\n'
+		printf '/dev/disk99s1 1000000 500000 500000 50%% /\n'
+		exit 0
+	fi
+fi
+exit 1
+EOF
+chmod 755 "$S16_DARWIN_CS_SHIM/df"
 cat >"$S16_DARWIN_CS_SHIM/diskutil" <<'EOF'
 #!/bin/sh
-if [ "${1:-}" = "info" ]; then
+if [ "${1:-}" = "info" ] && [ "${2:-}" = "/dev/disk99s1" ]; then
 	printf '   File System Personality:  Case-sensitive APFS\n'
 	printf '   Name (User Visible):      APFS (Case-sensitive)\n'
 	exit 0
@@ -303,9 +324,10 @@ fi
 S16_DARWIN_HFSX_SHIM="$TMPDIR_TEST/s16-darwin-hfsx-shim"
 mkdir -p "$S16_DARWIN_HFSX_SHIM"
 cp "$S6_DARWIN_SHIM/uname" "$S16_DARWIN_HFSX_SHIM/uname"
+cp "$S16_DARWIN_CS_SHIM/df" "$S16_DARWIN_HFSX_SHIM/df"
 cat >"$S16_DARWIN_HFSX_SHIM/diskutil" <<'EOF'
 #!/bin/sh
-if [ "${1:-}" = "info" ]; then
+if [ "${1:-}" = "info" ] && [ "${2:-}" = "/dev/disk99s1" ]; then
 	printf '   File System Personality:  Case-sensitive Journaled HFS+\n'
 	printf '   Name (User Visible):      Mac OS Extended (Case-sensitive, Journaled)\n'
 	exit 0

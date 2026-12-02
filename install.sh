@@ -293,7 +293,35 @@ EOF
 		else
 			return 1
 		fi
-		du_info=$("$du_cmd" info "$vol_anc" 2>/dev/null || true)
+		du_target="$vol_anc"
+		df_cmd=""
+		if command -v df >/dev/null 2>&1; then
+			df_cmd="df"
+		elif [ -x /bin/df ]; then
+			df_cmd="/bin/df"
+		fi
+		if [ -n "$df_cmd" ]; then
+			df_out=$("$df_cmd" -P -- "$vol_anc" 2>/dev/null || true)
+			case "$df_out" in
+			*"$NL"*)
+				df_line2="${df_out#*"$NL"}"
+				df_line2="${df_line2%%"$NL"*}"
+				while :; do
+					case "$df_line2" in
+					" "*) df_line2="${df_line2# }" ;;
+					"$TAB"*) df_line2="${df_line2#"$TAB"}" ;;
+					*) break ;;
+					esac
+				done
+				df_dev="${df_line2%% *}"
+				df_dev="${df_dev%%"$TAB"*}"
+				case "$df_dev" in
+				/dev/?*) du_target="$df_dev" ;;
+				esac
+				;;
+			esac
+		fi
+		du_info=$("$du_cmd" info "$du_target" 2>/dev/null || true)
 		[ -n "$du_info" ] || return 1
 		printf '%s\n' "$du_info" | {
 			while IFS= read -r du_line; do
@@ -809,6 +837,7 @@ EOF
 				app) LOCK_APP="$lock_dir" ;;
 				esac
 				if ! printf '%s\n' "$$" >"$lock_dir/pid" 2>/dev/null; then
+					rm -f -- "$lock_dir/pid" 2>/dev/null || true
 					rmdir -- "$lock_dir" 2>/dev/null || true
 					case "$slot" in
 					bin) LOCK_BIN="" ;;
