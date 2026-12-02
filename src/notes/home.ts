@@ -31,11 +31,11 @@
  */
 import { execFileSync } from "../util/program.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isNetworkPath } from "../util/paths.js";
-import { readCommonGitDir, readGitDirPointer, readSmall, safeRealpath } from "../util/safe-fs.js";
+import { hasGitEntry, readCommonGitDir, readGitDirPointer, readSmall, safeRealpath } from "../util/safe-fs.js";
 import { readJson, writeJsonAtomic } from "../util/state.js";
 import { readBranchCache } from "./branches.js";
 import { hasRepoTrail, learningFiles, learningsDir } from "./repo-trail.js";
@@ -56,11 +56,6 @@ export function shownPath(p: string): string {
 /* -------------------------------------------------------------------------- */
 /* reading git without git                                                    */
 /* -------------------------------------------------------------------------- */
-
-function hasGitEntry(dir: string): boolean {
-  const st = lstatSync(join(dir, ".git"), { throwIfNoEntry: false });
-  return Boolean(st && (st.isDirectory() || st.isFile()));
-}
 
 /** The nearest folder at or above `start` holding a `.git` (folder or file), or null outside git. */
 export function checkoutRoot(start: string): string | null {

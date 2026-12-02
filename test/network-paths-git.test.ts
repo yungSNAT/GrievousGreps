@@ -2,23 +2,25 @@
  * Security boundary tests for UNC/symlinked git metadata (`commondir`, `config`),
  * workspace/scope discovery and `buildGraph` import/deploy resolution (`R6396`).
  */
-import { test, type TestContext } from "node:test";
+import { mock, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import fs from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { tmpRepo } from "./helpers.js";
 import { NETWORK_SAMPLES, plantSymlink, workflowSkill } from "./network-paths-fixtures.js";
 import { buildGraph } from "../src/graph/build.js";
 import { readGraph } from "../src/graph/write.js";
-import { mainWorktreeRoot } from "../src/graph/seed.js";
+import { mainWorktreeRoot, seedGraph } from "../src/graph/seed.js";
 import { walkDir } from "../src/ingest/fs.js";
 import { discoverScopes, discoverWorkspaceChildren } from "../src/graph/scopes.js";
 import { checkoutRoot, childCheckouts, remoteKey, repoPlace } from "../src/notes/home.js";
 import { refsStamp } from "../src/notes/branches.js";
 import { branchGone, gitOf, readSmall, refOid, repoBranches } from "../src/skills/anchors-git.js";
 import { wideGone } from "../src/skills/anchors-wide.js";
-import { readCommonGitDir, readGitDirPointer } from "../src/util/safe-fs.js";
+import { hasGitEntry, readCommonGitDir, readGitDirPointer } from "../src/util/safe-fs.js";
 
 function initFakeRepo(dir: string, gitDir: string, url: string, fill = "a"): void {
   mkdirSync(join(gitDir, "refs", "heads"), { recursive: true });
@@ -152,6 +154,15 @@ test("gitdir and commondir reject symlinked target dirs, broken/cyclic links, an
   if (plantSymlink(t, cycB, cycA, "dir") && plantSymlink(t, cycA, cycB, "dir")) {
     writeFileSync(join(wt, ".git"), "gitdir: ./cyc-a\n");
     assert.equal(readGitDirPointer(join(wt, ".git"), wt), null);
+  }
+  if (process.platform === "win32" && /^[A-Za-z]:/.test(validDir)) {
+    const verbatim = realpathSync(`\\\\?\\${validDir}`);
+    writeFileSync(join(wt, ".git"), `gitdir: \\\\?\\${validDir}\n`);
+    assert.equal(readGitDirPointer(join(wt, ".git"), wt), verbatim);
+    writeFileSync(join(wt, ".git"), `gitdir: //?/${validDir.replaceAll("\\", "/")}\n`);
+    assert.equal(readGitDirPointer(join(wt, ".git"), wt), verbatim);
+    writeFileSync(join(wt, ".git"), `gitdir: ${validDir.slice(2)}\n`);
+    assert.equal(readGitDirPointer(join(wt, ".git"), wt), realpathSync(validDir));
   }
 });
 
@@ -423,5 +434,117 @@ test("buildGraph safely skips 1-hop, 2-hop, and intermediate-dir network symlink
     assert.equal(unresolved.some((c) => c.name === "loop" && c.file !== undefined), false);
     assert.equal(unresolved.some((c) => c.name === "dangle" && c.file !== undefined), false);
     assert.equal(unresolved.some((c) => c.name === "okSym" && c.file === "src/local-sym.d.ts"), true);
+  }
+});
+
+test("seedGraph and hasGitEntry refuse UNC targets without probing existsSync", (t) => {
+  const root = tmpRepo("net-seed");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  assert.equal(hasGitEntry(""), false);
+  assert.equal(hasGitEntry("\\\\0.0.0.0\\share"), false);
+  assert.equal(hasGitEntry(join(root, "missing")), false);
+  const realDir = join(root, "real");
+  mkdirSync(join(realDir, ".git"), { recursive: true });
+  assert.equal(hasGitEntry(realDir), true);
+
+  const realExistsSync = fs.existsSync;
+  const probed: string[] = [];
+  const existsMock = mock.method(fs, "existsSync", (p: fs.PathLike) => {
+    probed.push(String(p));
+    return realExistsSync(p);
+  });
+  try {
+    syncBuiltinESMExports();
+    for (const net of [...NETWORK_SAMPLES, "\\\\0.0.0.0\\share\\repo"]) {
+      assert.deepEqual(seedGraph(net), { seeded: false });
+    }
+    assert.equal(probed.some((p) => p.includes("0.0.0.0") || p.startsWith("\\\\") || p.startsWith("//")), false, `unexpected UNC existsSync probes: ${JSON.stringify(probed)}`);
+    const symGraft = join(root, "sym-graft-repo");
+    mkdirSync(join(symGraft, ".git"), { recursive: true });
+    if (plantSymlink(t, "\\\\0.0.0.0\\share\\graft", join(symGraft, "graft"), "dir")) {
+      assert.deepEqual(seedGraph(symGraft), { seeded: false });
+    }
+    const symRoot = join(root, "sym-root");
+    if (plantSymlink(t, "\\\\0.0.0.0\\share\\repo", symRoot, "dir")) {
+      assert.deepEqual(seedGraph(symRoot), { seeded: false });
+    }
+    assert.equal(probed.some((p) => p.includes("0.0.0.0") || p.startsWith("\\\\") || p.startsWith("//")), false, `unexpected UNC existsSync probes: ${JSON.stringify(probed)}`);
+  } finally {
+    existsMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("walkDir skips nested repos with UNC gitdir pointers or symlinked .git without probing UNC", (t) => {
+  const root = tmpRepo("net-nested-git");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const outside = join(root, "outside");
+  mkdirSync(join(outside, ".git", "objects"), { recursive: true });
+  mkdirSync(join(outside, ".git", "refs"), { recursive: true });
+  writeFileSync(join(outside, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(outside, "secret.ts"), "export const secret = 1;\n");
+
+  const parent = join(root, "parent");
+  mkdirSync(parent, { recursive: true });
+  writeFileSync(join(parent, "root.ts"), "export const r = 1;\n");
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: parent, encoding: "utf8" }).status, 0);
+  assert.equal(spawnSync("git", ["add", "root.ts"], { cwd: parent, encoding: "utf8" }).status, 0);
+  assert.equal(
+    spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "root"], {
+      cwd: parent,
+      encoding: "utf8",
+    }).status,
+    0,
+  );
+
+  const nestedUncFile = join(parent, "nested-unc-file");
+  mkdirSync(nestedUncFile, { recursive: true });
+  writeFileSync(join(nestedUncFile, ".git"), "gitdir: \\\\0.0.0.0\\share\\git\n");
+  writeFileSync(join(nestedUncFile, "unc-file.ts"), "export const u = 1;\n");
+
+  const fakeSubOid = "1111111111111111111111111111111111111111";
+  assert.equal(
+    spawnSync("git", ["update-index", "--add", "--cacheinfo", `160000,${fakeSubOid},sub-unc-sym`], { cwd: parent, encoding: "utf8" }).status,
+    0,
+  );
+  const subUncSym = join(parent, "sub-unc-sym");
+  mkdirSync(subUncSym, { recursive: true });
+  writeFileSync(join(subUncSym, "sub-file.ts"), "export const s = 1;\n");
+  const nestedSym = join(parent, "nested-sym");
+  mkdirSync(nestedSym, { recursive: true });
+  writeFileSync(join(nestedSym, "nested-sym.ts"), "export const n = 1;\n");
+
+  const realExistsSync = fs.existsSync;
+  const realStatSync = fs.statSync;
+  const probed: string[] = [];
+  const existsMock = mock.method(fs, "existsSync", (p: fs.PathLike) => {
+    probed.push(String(p));
+    return realExistsSync(p);
+  });
+  const statMock = mock.method(fs, "statSync", (p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+    probed.push(String(p));
+    return realStatSync(p, opts);
+  });
+  try {
+    syncBuiltinESMExports();
+    const walkedBase = walkDir(parent, undefined, { followSubmodules: true, followNestedRepos: true });
+    assert.equal(walkedBase.some((p) => p.endsWith("root.ts")), true);
+    assert.equal(walkedBase.some((p) => p.endsWith("unc-file.ts")), false);
+    assert.equal(probed.some((p) => p.includes("nested-unc-file")), false, `unexpected probes: ${JSON.stringify(probed)}`);
+
+    const hasUncSubSym = plantSymlink(t, "\\\\0.0.0.0\\share\\git", join(subUncSym, ".git"), "dir");
+    const hasNestedSym = hasUncSubSym && plantSymlink(t, join(outside, ".git"), join(nestedSym, ".git"), "dir");
+    if (hasUncSubSym) {
+      const walkedSym = walkDir(parent, undefined, { followSubmodules: true, followNestedRepos: true });
+      assert.equal(walkedSym.some((p) => p.endsWith("sub-file.ts")), false);
+      if (hasNestedSym) assert.equal(walkedSym.some((p) => p.endsWith("nested-sym.ts")), false);
+      assert.equal(probed.some((p) => p.includes("sub-unc-sym") || p.includes("nested-sym")), false, `unexpected probes: ${JSON.stringify(probed)}`);
+    }
+  } finally {
+    existsMock.mock.restore();
+    statMock.mock.restore();
+    syncBuiltinESMExports();
   }
 });

@@ -188,12 +188,14 @@ test("deploy under() and extractDeploy reject UNC, mixed-slash, device, drive an
     "\\Windows\\System32",
     "..//server/share",
     ".//server/share",
+    "sub/\\/0.0.0.0/share",
   ]) {
     assert.equal(under(".", sample), null, `under(., ${JSON.stringify(sample)})`);
     assert.equal(under("deploy", sample), null, `under(deploy, ${JSON.stringify(sample)})`);
     assert.equal(under("deploy/sub", sample), null, `under(deploy/sub, ${JSON.stringify(sample)})`);
   }
   assert.equal(under(".", "."), ".");
+  assert.equal(under(".", "sub//0.0.0.0/share"), "sub/0.0.0.0/share");
 
   const docker = extractDeploy(
     "Dockerfile",

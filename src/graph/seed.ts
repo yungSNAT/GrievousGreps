@@ -35,7 +35,7 @@
  * build first".
  */
 import { existsSync, lstatSync, readdirSync, statSync, utimesSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { ASK_INDEX_FILE } from "../ask/index-file.js";
 import { VECTORS_FILE } from "../ask/vectors.js";
 import { CACHE_DIR, assertRealContextDir, contextDirFor } from "../context/node-file.js";
@@ -197,9 +197,9 @@ function installGraph(srcGraph: string, outDir: string): void {
 export function seedGraph(root: string, opts: { contextDir?: string } = {}): SeedResult {
   if (opts.contextDir || seedDisabled()) return NOT_SEEDED;
   try {
-    const dir = resolve(root);
+    const dir = safeRealpath(root);
     const outDir = contextDirFor(dir);
-    if (existsSync(wiringPath(outDir))) return NOT_SEEDED; // already has its own
+    if (existsSync(resolveInside(dir, wiringPath(outDir)))) return NOT_SEEDED; // already has its own
     const main = mainWorktreeRoot(dir);
     if (!main) return NOT_SEEDED;
     const srcDir = contextDirFor(main);

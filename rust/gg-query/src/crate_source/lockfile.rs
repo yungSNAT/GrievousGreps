@@ -252,14 +252,12 @@ pub(super) fn discover_lockfiles(
         }
         return Ok(vec![canon]);
     }
-
     let root_lock = repo_canon.join("Cargo.lock");
     if let Some(canon) = contained_canonical(&root_lock, repo_canon)
         && canon.is_file()
     {
         return Ok(vec![canon]);
     }
-
     let mut found = Vec::new();
     let mut visited = 0_usize;
     let mut exhausted = false;

@@ -81,9 +81,6 @@ fn contained_canonical_rejects_network_shares_and_escapes() {
 
 #[test]
 fn contained_canonical_and_share_checks_handle_symlinks_and_relative_boundaries() {
-    let tmp = tempdir().unwrap();
-    let bound = tmp.path();
-
     assert!(is_same_share_candidate(
         Path::new("//0.0.0.0/share/repo/Cargo.lock"),
         Path::new("\\\\?\\UNC\\0.0.0.0\\share\\./repo"),
@@ -119,6 +116,8 @@ fn contained_canonical_and_share_checks_handle_symlinks_and_relative_boundaries(
 
     #[cfg(unix)]
     {
+        let tmp = tempdir().unwrap();
+        let bound = tmp.path();
         let link = bound.join("unc-link");
         std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\Cargo.lock", &link).unwrap();
         assert!(contained_canonical(&link, bound).is_none());

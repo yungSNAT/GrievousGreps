@@ -2,9 +2,9 @@
  * Filesystem walking used by `init`/`check` to enumerate a repo's source files.
  */
 import { findProgram, spawnSync } from "../util/program.js";
-import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { safeRealpath } from "../util/safe-fs.js";
+import { hasGitEntry, readGitDirPointer, safeRealpath } from "../util/safe-fs.js";
 
 /** Directories that are dependency/build output, never source. */
 export const SKIP_DIRS = new Set([
@@ -163,6 +163,13 @@ export function walkDir(
   return remapWalkPaths(requested, root, files);
 }
 
+function hasSafeChildGit(abs: string): boolean {
+  const st = lstatSync(abs, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink() || !st.isDirectory() || !hasGitEntry(abs)) return false;
+  const dot = join(abs, ".git");
+  return !lstatSync(dot, { throwIfNoEntry: false })?.isFile() || readGitDirPointer(dot, abs) !== null;
+}
+
 /** Git's canonical working-tree file set, relative to `dir`. Tracked files are
  * deliberately included even when a later ignore rule matches them; `.gitignore`
  * only controls untracked files in Git, and graft follows the same contract. */
@@ -259,8 +266,7 @@ function gitVisibleFiles(
       // runs inside it, and a nested-looking directory may have no repo at all.
       // Requiring the child's own .git prevents duplicate, mis-prefixed parent
       // files and recursive loops.
-      const st = lstatSync(abs, { throwIfNoEntry: false });
-      if (!st || st.isSymbolicLink() || !st.isDirectory() || !existsSync(join(abs, ".git"))) continue;
+      if (!hasSafeChildGit(abs)) continue;
       let childFiles = gitVisibleFiles(abs, includes, opts, state);
       if (childFiles === null) {
         // Do not let one broken child recreate a "healthy but incomplete"

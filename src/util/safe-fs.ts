@@ -170,12 +170,19 @@ export function readSmall(path: string, max = MAX_SMALL_READ): string | null {
 function resolvePointerTarget(baseDir: string, target: string): string | null {
   if (!target || isNetworkPath(target)) return null;
   try {
-    const raw = isAbsolute(target) ? (sep === "\\" && !/^[A-Za-z]:/.test(target) ? parse(resolve(baseDir)).root + target.slice(1) : target) : `${baseDir}${sep}${target}`;
+    const raw = isAbsolute(target) ? (sep === "\\" && !/^(?:[A-Za-z]:|[\\/]{2}\?[\\/][A-Za-z]:)/.test(target) ? parse(resolve(baseDir)).root + target.slice(1) : target) : `${baseDir}${sep}${target}`;
     const real = safeRealpath(raw);
     return lstatSync(real).isDirectory() ? real : null;
   } catch {
     return null;
   }
+}
+
+/** Whether `dir` holds a non-symlink `.git` directory or file. */
+export function hasGitEntry(dir: string): boolean {
+  if (!dir || isNetworkPath(dir)) return false;
+  const st = lstatSync(join(dir, ".git"), { throwIfNoEntry: false });
+  return Boolean(st && (st.isDirectory() || st.isFile()));
 }
 
 /** Parse a `.git` file's `gitdir:` target in linear time, refusing symlinks and network targets. */

@@ -389,21 +389,23 @@ export function js(d: Document | undefined): unknown {
 
 export type Lines = (d: Document, node: unknown) => [number, number];
 
+function hasRemoteOrDriveSegment(norm: string): boolean {
+  if (!norm.includes(":") && !norm.includes("//")) return false;
+  for (let i = 0; i < norm.length; i++) {
+    if (i > 0 && norm[i - 1] !== "/") continue;
+    const tail = norm.slice(i);
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(tail) || /^[a-zA-Z]:/.test(tail) || isNetworkPath(tail)) return true;
+  }
+  return false;
+}
+
 /** A path a compose file names, repo-relative; null for one outside the repository or remote. */
 export function under(dir: string, p: string): string | null {
   if (p.includes("\0") || p.startsWith("git@") || p.startsWith("/") || p.startsWith("\\") || p.includes("\\\\")) {
     return null;
   }
   const norm = p.replace(/\\/g, "/");
-  if (/(?:^|\/)\.\.?\/\//.test(norm)) return null;
-  if (norm.includes(":") || norm.includes("//")) {
-    for (let i = 0; i < norm.length; i++) {
-      if (i === 0 || norm[i - 1] === "/") {
-        const tail = norm.slice(i);
-        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(tail) || /^[a-zA-Z]:/.test(tail) || isNetworkPath(tail)) return null;
-      }
-    }
-  }
+  if (/(?:^|\/)\.\.?\/\//.test(norm) || hasRemoteOrDriveSegment(norm)) return null;
   const joined = posix.normalize(posix.join(dir, norm));
   return joined.startsWith("../") || joined === ".." ? null : joined.replace(/\/$/, "");
 }

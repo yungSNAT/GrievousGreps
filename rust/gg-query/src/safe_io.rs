@@ -79,15 +79,19 @@ fn follow_symlink_step(
     Ok(())
 }
 
-pub(crate) fn resolve_dir_no_network(dir: &Path) -> io::Result<(PathBuf, bool)> {
-    if crate::crate_source::is_network_path(dir) {
+fn reject_network_path(path: &Path) -> io::Result<()> {
+    if crate::crate_source::is_network_path(path) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "refusing network path",
         ));
     }
-    let abs = std::path::absolute(dir)?;
-    let (mut cur, mut queue) = split_abs_steps(&abs);
+    Ok(())
+}
+
+fn resolve_abs_dir_no_network(abs: &Path) -> io::Result<(PathBuf, bool)> {
+    reject_network_path(abs)?;
+    let (mut cur, mut queue) = split_abs_steps(abs);
     let mut hops = 0usize;
     let mut leaf_is_symlink = false;
     while let Some(step) = queue.pop_front() {
@@ -113,6 +117,12 @@ pub(crate) fn resolve_dir_no_network(dir: &Path) -> io::Result<(PathBuf, bool)> 
         }
     }
     Ok((cur, leaf_is_symlink))
+}
+
+pub(crate) fn resolve_dir_no_network(dir: &Path) -> io::Result<(PathBuf, bool)> {
+    reject_network_path(dir)?;
+    let abs = std::path::absolute(dir)?;
+    resolve_abs_dir_no_network(&abs)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -532,6 +542,22 @@ mod tests {
             "file://0.0.0.0/share/repo",
         ] {
             assert!(super::resolve_dir_no_network(std::path::Path::new(bad)).is_err());
+        }
+    }
+
+    #[test]
+    fn resolve_dir_no_network_handles_relative_dot_and_rejects_unc_abs() {
+        let (resolved, _) =
+            super::resolve_dir_no_network(std::path::Path::new(".")).expect("local dot");
+        assert!(resolved.is_absolute());
+
+        for unc_dot in [
+            std::path::Path::new("\\\\0.0.0.0\\share\\repo").join("."),
+            std::path::PathBuf::from("//0.0.0.0/share/repo/."),
+            std::path::PathBuf::from("\\\\?\\UNC\\0.0.0.0\\share\\repo\\."),
+        ] {
+            let err = super::resolve_abs_dir_no_network(&unc_dot).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         }
     }
 
