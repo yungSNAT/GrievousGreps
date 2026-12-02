@@ -2,16 +2,19 @@
  * Security boundary tests for UNC/symlinked `.trail`, `.claude`, `graft`,
  * `mapDirFor`, `contextDirFor`, `repoWiredForTrail` and `seedGraph` (`R6396`).
  */
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { tmpRepo } from "./helpers.js";
-import { assertNoUncProbes, NETWORK_SAMPLES, plantSymlink, withFsProbes } from "./network-paths-fixtures.js";
+import { assertNoUncProbes, NETWORK_SAMPLES, plantSymlink, withFsProbes, workflowSkill } from "./network-paths-fixtures.js";
 import { repoWiredForTrail } from "../src/brand.js";
 import { mapDirFor } from "../src/context/map-dir.js";
 import { contextDirFor } from "../src/context/node-file.js";
-import { seedGraph } from "../src/graph/seed.js";
+import { mainWorktreeRoot, seedGraph } from "../src/graph/seed.js";
+import { branchGone, gitOf } from "../src/skills/anchors-git.js";
+import { wideGone } from "../src/skills/anchors-wide.js";
 import { existsInside, hasGitEntry } from "../src/util/safe-fs.js";
 
 function setupTrailWorktree(root: string, name: string): { main: string; wt: string } {
@@ -124,4 +127,74 @@ test("seedGraph refuses worktrees whose .trail or .trail/cache is a UNC symlink 
     assertNoUncProbes(probed);
     assert.equal(probed.some((p) => p.includes(".trail")), false, `unexpected .trail probes: ${JSON.stringify(probed)}`);
   });
+});
+
+test("mainWorktreeRoot rejects self-referential commondir and git/wide anchors handle ENOTDIR and UNC cwd", (t) => {
+  const root = tmpRepo("net-trail-edges");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const selfWt = join(root, "self-wt");
+  const gitdir = join(selfWt, "worktrees", "w");
+  mkdirSync(gitdir, { recursive: true });
+  writeFileSync(join(gitdir, "commondir"), "../../.git\n");
+  const dot = join(selfWt, ".git");
+  writeFileSync(dot, "gitdir: ./worktrees/w\n");
+
+  const realLstat = fs.lstatSync;
+  const commondir = join(gitdir, "commondir");
+  let sawCommondir = false;
+  const lstatMock = mock.method(fs, "lstatSync", (p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+    const s = String(p);
+    if (s === commondir) sawCommondir = true;
+    if (sawCommondir && s === dot) return realLstat(selfWt, opts);
+    return realLstat(p, opts);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(mainWorktreeRoot(selfWt), null);
+  } finally {
+    lstatMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  const plainFile = join(root, "plain-file");
+  writeFileSync(plainFile, "x\n");
+  assert.equal(gitOf(join(plainFile, "sub")), null);
+  const eaccesMock = mock.method(fs, "lstatSync", (p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+    if (String(p) === join(plainFile, ".git")) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    return realLstat(p, opts);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(gitOf(plainFile), null);
+  } finally {
+    eaccesMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  const fileRemotesRepo = join(root, "file-remotes");
+  mkdirSync(join(fileRemotesRepo, ".git", "refs", "heads"), { recursive: true });
+  writeFileSync(join(fileRemotesRepo, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(fileRemotesRepo, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/example/r\n');
+  writeFileSync(join(fileRemotesRepo, ".git", "refs", "remotes"), "not-a-dir\n");
+  assert.deepEqual(
+    branchGone(gitOf(fileRemotesRepo)!, { kind: "branch", name: "main", via: "checkout", step: 1, line: "git checkout main" }),
+    { gone: true },
+  );
+
+  const noRemotesRepo = join(root, "no-remotes");
+  mkdirSync(join(noRemotesRepo, ".git", "refs", "heads"), { recursive: true });
+  writeFileSync(join(noRemotesRepo, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(noRemotesRepo, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/example/r\n');
+  assert.deepEqual(
+    branchGone(gitOf(noRemotesRepo)!, { kind: "branch", name: "main", via: "checkout", step: 1, line: "git checkout main" }),
+    { gone: true },
+  );
+
+  const cwdMock = mock.method(process, "cwd", () => "\\\\0.0.0.0\\share");
+  try {
+    assert.deepEqual(wideGone(workflowSkill("s-unc-cwd"), "rel", {}, { scan: false }), []);
+  } finally {
+    cwdMock.mock.restore();
+  }
 });

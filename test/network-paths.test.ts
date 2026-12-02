@@ -2,21 +2,25 @@
  * Security boundary tests for UNC and network paths (`R6396`): path parsing,
  * safe-fs containment, symlink chain resolution, deploy extraction and crate-source.
  */
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { constants, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join, posix, relative, sep, win32 } from "node:path";
 import { tmpRepo, viaShare } from "./helpers.js";
 import { NETWORK_SAMPLES, plantSymlink } from "./network-paths-fixtures.js";
 import { isNetworkPath, isSameShareTarget, containedRelativeParts } from "../src/util/paths.js";
 import {
   copyFileInside,
   linkLeavingRoot,
+  readCommonGitDir,
   readFileInside,
+  readGitDirPointer,
+  readOpenFlags,
   removeFileInside,
   resolveInside,
   resolveInsideReal,
   safeRealpath,
+  splitSteps,
   streamFileInside,
   writeFileInside,
 } from "../src/util/safe-fs.js";
@@ -328,4 +332,86 @@ test("isSameShareTarget handles UNC edge cases and long .. sequences in linear t
   assert.equal(isSameShareTarget("//0.0.0.0/share", `\\\\?\\UNC\\0.0.0.0\\share\\${"a\\..\\".repeat(5_000)}ok`), true);
   assert.equal(isSameShareTarget("//0.0.0.0/share", `//0.0.0.0/share/${"..".repeat(5_000)}/\nx`), true);
   assert.ok(performance.now() - start < 1_000);
+});
+
+test("safe-fs covers UNC segment mismatch, splitSteps roots, readOpenFlags and git metadata edge cases", () => {
+  const root = tmpRepo("net-safefs-cov");
+  try {
+    assert.equal(containedRelativeParts("//0.0.0.0/share/a", "//0.0.0.0/share/b/x"), null);
+    assert.deepEqual(containedRelativeParts("//0.0.0.0/share/A", "//0.0.0.0/share/a/x"), ["x"]);
+
+    assert.equal(readOpenFlags({ O_NOFOLLOW: 4 }), constants.O_RDONLY | 4);
+    assert.equal(readOpenFlags({}), constants.O_RDONLY);
+
+    const expectedAnchor = splitSteps(win32.resolve("C:"), undefined, win32);
+    assert.deepEqual(splitSteps("C:sub\\a", undefined, win32), {
+      root: expectedAnchor.root,
+      parts: [...expectedAnchor.parts, "sub", "a"],
+    });
+    assert.deepEqual(splitSteps("\\sub\\a", "D:\\repo", win32), { root: "D:\\", parts: ["sub", "a"] });
+    assert.deepEqual(splitSteps("/sub/a", undefined, win32), { root: win32.parse(process.cwd()).root, parts: ["sub", "a"] });
+    assert.deepEqual(splitSteps("\\\\?\\C:", undefined, win32), { root: "\\\\?\\C:\\", parts: [] });
+    assert.deepEqual(splitSteps("sub/a", "/repo", posix), { root: null, parts: ["sub", "a"] });
+    assert.deepEqual(splitSteps("/a/b", undefined, posix), { root: "/", parts: ["a", "b"] });
+
+    const subA = join(root, "sub-a");
+    const subB = join(root, "sub-b");
+    const inside = join(subA, "inside.txt");
+    mkdirSync(subA, { recursive: true });
+    mkdirSync(subB, { recursive: true });
+    writeFileSync(inside, "ok\n");
+    assert.equal(resolveInsideReal(subA, realpathSync(subA), inside), realpathSync(inside));
+    assert.equal(resolveInsideReal(subA, realpathSync(subB), inside), null);
+
+    let cwdCalls = 0;
+    const cwdMock = mock.method(process, "cwd", () => {
+      cwdCalls++;
+      return cwdCalls <= 2 || cwdCalls === 3 ? root : "\\\\0.0.0.0\\share";
+    });
+    try {
+      assert.equal(safeRealpath(join("sub-a", "inside.txt")), realpathSync(inside));
+      assert.throws(() => safeRealpath("rel"), /refusing network path/i);
+      assert.throws(() => safeRealpath("rel"), /refusing network path/i);
+    } finally {
+      cwdMock.mock.restore();
+    }
+
+    const bigGit = join(root, "big.git");
+    writeFileSync(bigGit, "x".repeat(5000));
+    assert.equal(readGitDirPointer(join(root, "missing.git"), root), null);
+    assert.equal(readGitDirPointer(bigGit, root), null);
+
+    const emptyCommonDir = join(root, "empty-common");
+    const noCommonDir = join(root, "no-common");
+    mkdirSync(emptyCommonDir, { recursive: true });
+    mkdirSync(noCommonDir, { recursive: true });
+    writeFileSync(join(emptyCommonDir, "commondir"), "   \n");
+    assert.equal(readCommonGitDir(emptyCommonDir, false), realpathSync(emptyCommonDir));
+    assert.equal(readCommonGitDir(emptyCommonDir, true), null);
+    assert.equal(readCommonGitDir(noCommonDir, false), realpathSync(noCommonDir));
+    assert.equal(readCommonGitDir(noCommonDir, true), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("resolveInsideReal enforces allowLeafSymlink and realRoot containment on leaf symlinks", (t) => {
+  const root = tmpRepo("net-safefs-leaf");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sub = join(root, "sub");
+  const inside = join(sub, "inside.txt");
+  const outside = join(root, "outside.txt");
+  mkdirSync(sub, { recursive: true });
+  writeFileSync(inside, "ok\n");
+  writeFileSync(outside, "out\n");
+
+  const linkIn = join(sub, "leaf-in.txt");
+  if (plantSymlink(t, inside, linkIn, "file")) {
+    assert.equal(resolveInsideReal(sub, realpathSync(sub), linkIn, false), null);
+    assert.equal(resolveInsideReal(sub, realpathSync(sub), linkIn, true), realpathSync(inside));
+  }
+  const linkOut = join(sub, "leaf-out.txt");
+  if (plantSymlink(t, outside, linkOut, "file")) {
+    assert.equal(resolveInsideReal(sub, realpathSync(sub), linkOut, true), null);
+  }
 });

@@ -21,11 +21,13 @@
    validator: every path it hands to fs is the one being checked, or one it built. */
 import { type BigIntStats, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
 import { containedRelativeParts, isNetworkPath, isSameShareTarget, normalizeUncPrefix } from "./paths.js";
 
 export const MAX_SYMLINK_HOPS = 16;
 export const MAX_SMALL_READ = 1024 * 1024;
+
+type StepPathApi = Pick<typeof posix, "parse" | "resolve" | "sep">;
 
 /** Whether `target` equals `base` or lies lexically under it. */
 export function isPathInBase(base: string, target: string): boolean {
@@ -33,25 +35,42 @@ export function isPathInBase(base: string, target: string): boolean {
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-function splitSegments(tail: string): string[] {
-  return (sep === "/" ? tail.split("/") : tail.split(/[\\/]+/)).filter((s) => s !== "" && s !== ".");
+function splitSegments(tail: string, pathSep: string): string[] {
+  return (pathSep === "/" ? tail.split("/") : tail.split(/[\\/]+/)).filter((s) => s !== "" && s !== ".");
 }
 
-function splitSteps(p: string, baseDir?: string): { root: string | null; parts: string[] } {
-  const parsedRoot = parse(p).root;
+function splitWinRoot(
+  parsedRoot: string,
+  baseDir: string | undefined,
+  pathApi: StepPathApi,
+): { root: string; parts: string[] } {
+  if (/^[A-Za-z]:$/.test(parsedRoot)) {
+    const anchor = splitSteps(pathApi.resolve(parsedRoot), undefined, pathApi);
+    return { root: anchor.root!, parts: anchor.parts };
+  }
+  const bareRoot = parsedRoot === "\\" || (pathApi.sep === "\\" && parsedRoot === "/");
+  const rawRoot = bareRoot ? pathApi.parse(baseDir ?? process.cwd()).root : parsedRoot;
+  const root = /^\\\\\?\\[A-Za-z]:$/.test(rawRoot) ? `${rawRoot}\\` : rawRoot;
+  return { root, parts: [] };
+}
+
+/** Split `p` into an initial root (resolving drive-relative and bare roots) and normal path segments. */
+export function splitSteps(
+  p: string,
+  baseDir?: string,
+  pathApi: StepPathApi = { parse, resolve, sep },
+): { root: string | null; parts: string[] } {
+  const parsedRoot = pathApi.parse(p).root;
   if (!parsedRoot) {
-    if (baseDir !== undefined) return { root: null, parts: splitSegments(p) };
+    if (baseDir !== undefined) return { root: null, parts: splitSegments(p, pathApi.sep) };
     const cwd = process.cwd();
     if (isNetworkPath(cwd)) throw new Error(`refusing network path: ${cwd}`);
-    const base = splitSteps(cwd);
-    return { root: base.root, parts: [...base.parts, ...splitSegments(p)] };
+    const base = splitSteps(cwd, undefined, pathApi);
+    return { root: base.root, parts: [...base.parts, ...splitSegments(p, pathApi.sep)] };
   }
   const tail = p.slice(parsedRoot.length);
-  const anchor = /^[A-Za-z]:$/.test(parsedRoot) ? splitSteps(resolve(parsedRoot)) : null;
-  const bareRoot = parsedRoot === "\\" || (sep === "\\" && parsedRoot === "/");
-  const rawRoot = anchor ? anchor.root! : bareRoot ? parse(baseDir ?? process.cwd()).root : parsedRoot;
-  const root = /^\\\\\?\\[A-Za-z]:$/.test(rawRoot) ? `${rawRoot}\\` : rawRoot;
-  return { root, parts: [...(anchor?.parts ?? []), ...splitSegments(tail)] };
+  const { root, parts } = splitWinRoot(parsedRoot, baseDir, pathApi);
+  return { root, parts: [...parts, ...splitSegments(tail, pathApi.sep)] };
 }
 
 function stepSymlink(
@@ -151,12 +170,17 @@ export function resolveInsideReal(absRoot: string, realRoot: string, target: str
   }
 }
 
+/** Return `O_RDONLY` combined with `O_NOFOLLOW` when supported by the host `fs.constants`. */
+export function readOpenFlags(fsConstants: Record<string, number | undefined> = constants): number {
+  return constants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+}
+
 /** Read a regular non-symlink UTF-8 file up to `max` bytes, using `O_NOFOLLOW` where supported. */
 export function readSmall(path: string, max = MAX_SMALL_READ): string | null {
   try {
     const st = lstatSync(path);
     if (!st.isFile() || st.size > max) return null;
-    const fd = openSync(path, constants.O_RDONLY | ((constants as Record<string, number>).O_NOFOLLOW | 0));
+    const fd = openSync(path, readOpenFlags());
     try {
       return readFileSync(fd, "utf8");
     } finally {

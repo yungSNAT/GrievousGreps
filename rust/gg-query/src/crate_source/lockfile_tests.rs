@@ -173,6 +173,18 @@ fn contained_canonical_handles_unc_boundaries_and_windows_case() {
     );
     let tmp = tempdir().unwrap();
     assert!(contained_canonical(Path::new("smb://0.0.0.0/share/Cargo.lock"), tmp.path()).is_none());
+    assert!(contained_canonical(Path::new("/a"), Path::new("/a/b")).is_none());
+    {
+        use super::{normalize_lexical, strip_lexical_base};
+
+        let short = normalize_lexical(Path::new("/a")).unwrap();
+        let longer = normalize_lexical(Path::new("/a/b")).unwrap();
+        assert!(strip_lexical_base(&short, &longer).is_none());
+        assert!(
+            strip_lexical_base(&(String::from("c:"), vec![]), &(String::from("d:"), vec![]))
+                .is_none()
+        );
+    }
 
     #[cfg(windows)]
     {
