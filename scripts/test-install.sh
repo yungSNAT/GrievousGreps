@@ -59,9 +59,12 @@ on_test_signal() {
 trap cleanup_test EXIT
 trap on_test_signal HUP INT TERM
 
-run_new_session() {
-	python3 -c 'import subprocess, sys; p = subprocess.run(sys.argv[1:], start_new_session=True); sys.exit(p.returncode)' "$@"
-}
+RUN_NEW_SESSION="$TMPDIR_TEST/run-new-session"
+cat >"$RUN_NEW_SESSION" <<'EOF'
+#!/bin/sh
+exec python3 -c 'import subprocess, sys; p = subprocess.run(sys.argv[1:], start_new_session=True); sys.exit(p.returncode)' "$@"
+EOF
+chmod 755 "$RUN_NEW_SESSION"
 
 FAIL=0
 pass() { printf '  PASS: %s\n' "$1"; }
@@ -1405,7 +1408,7 @@ EOF
 chmod 755 "$MKDIR_S4C_SHIM/mkdir"
 
 if PATH="$MKDIR_S4C_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s4c" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
-	GG_INSTALL_DIR="$S4C_BIN" GG_APP_DIR="$S4C_APP" run_new_session "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s4c.err"; then
+	GG_INSTALL_DIR="$S4C_BIN" GG_APP_DIR="$S4C_APP" "$RUN_NEW_SESSION" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s4c.err"; then
 	fail "S4c process-group SIGTERM during mkdir lock acquisition should exit non-zero"
 elif [ -f "$S4C_HIT" ] && [ -f "$S4C_SURVIVED" ] &&
 	[ ! -e "$S4C_BIN/.grievousgreps-install.lock" ] && [ ! -e "$TMPDIR_TEST/.s4c-app.grievousgreps-install.lock" ] &&
@@ -1441,7 +1444,7 @@ EOF
 chmod 755 "$RM_S4D_SHIM/rm"
 
 if PATH="$RM_S4D_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s4d" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
-	GG_INSTALL_DIR="$S4D_BIN" GG_APP_DIR="$S4D_APP" run_new_session "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s4d.err"; then
+	GG_INSTALL_DIR="$S4D_BIN" GG_APP_DIR="$S4D_APP" "$RUN_NEW_SESSION" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s4d.err"; then
 	fail "S4d process-group SIGINT during release_locks rm should exit non-zero"
 elif [ -f "$S4D_HIT" ] && [ ! -e "$S4D_BIN/.grievousgreps-install.lock" ] &&
 	[ ! -e "$TMPDIR_TEST/.s4d-app.grievousgreps-install.lock" ] &&
@@ -1572,7 +1575,7 @@ EOF
 	chmod 755 "$MV_PG_SHIM/mv"
 
 	if PATH="$MV_PG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-pg-${pg_sig}" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
-		GG_INSTALL_DIR="$PG_BIN" GG_APP_DIR="$PG_APP" run_new_session "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/pg-${pg_sig}.err"; then
+		GG_INSTALL_DIR="$PG_BIN" GG_APP_DIR="$PG_APP" "$RUN_NEW_SESSION" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/pg-${pg_sig}.err"; then
 		fail "process-group SIG${pg_sig} during replacement should exit non-zero"
 	elif [ -f "$PG_HIT" ] && [ "$(cat "$PG_APP/marker")" = "PG_OLD_BUNDLE" ] &&
 		[ "$(cat "$PG_BIN/trail")" = "PG_OLD_TRAIL" ] && [ "$(cat "$PG_BIN/graft")" = "PG_OLD_GRAFT" ] &&

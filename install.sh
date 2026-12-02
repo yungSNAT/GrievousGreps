@@ -167,7 +167,7 @@ EOF
 		str="$1"
 		LOWER_VAL=""
 		case "$str" in
-		*[A-Z]*) ;;
+		*[ABCDEFGHIJKLMNOPQRSTUVWXYZ]*) ;;
 		*)
 			LOWER_VAL="$str"
 			return 0
