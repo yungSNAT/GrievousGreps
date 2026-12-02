@@ -183,6 +183,31 @@ describe("private filesystem helpers", () => {
     assert.deepEqual(readdirSync(dir), []);
   });
 
+  test("withLock leaves a held lock alone when its metadata cannot be read", () => {
+    const path = join(root, "unreadable-lock-metadata");
+    const lock = `${path}.lock`;
+    writeFileSync(lock, "held\n");
+    const realLstatSync = fs.lstatSync;
+    const lstat = mock.method(fs, "lstatSync", (...args: Parameters<typeof realLstatSync>) => {
+      if (args[0] === lock) {
+        throw Object.assign(new Error("simulated failure reading lock metadata"), { code: "EACCES" });
+      }
+      return realLstatSync(...args);
+    });
+
+    try {
+      syncBuiltinESMExports();
+      const result = withLock(path, () => assert.fail("a held lock must not run the callback"), 0);
+      assert.deepEqual(result, { ok: false });
+      assert.equal(lstat.mock.callCount(), 1);
+    } finally {
+      lstat.mock.restore();
+      syncBuiltinESMExports();
+    }
+
+    assert.equal(readFileSync(lock, "utf8"), "held\n");
+  });
+
   test("withLock preserves the callback's result and leaves a lock it cannot verify", () => {
     const path = join(root, "unreadable-lock", "state.txt");
     const lock = `${path}.lock`;
