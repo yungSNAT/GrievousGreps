@@ -27,6 +27,7 @@ REAL_GIT=$(command -v git)
 REAL_HEAD=$(command -v head)
 REAL_MV=$(command -v mv)
 REAL_NODE=$(command -v node)
+REAL_RM=$(command -v rm)
 REAL_UNAME=$(command -v uname)
 REAL_SH=$(command -v sh)
 
@@ -113,6 +114,14 @@ if "$REAL_SH" "$INSTALL_SH" --dir "" >/dev/null 2>&1 || "$REAL_SH" "$INSTALL_SH"
 	fail "empty --dir accepted"
 else
 	pass "empty --dir rejected"
+fi
+
+if GG_APP_DIR="///" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/root-app.err"; then
+	fail "GG_APP_DIR=/// accepted"
+elif grep -q 'bundle directory cannot be /' "$TMPDIR_TEST/root-app.err"; then
+	pass "GG_APP_DIR=/// rejected after trailing-slash strip"
+else
+	fail "GG_APP_DIR=/// unexpected error: $(cat "$TMPDIR_TEST/root-app.err")"
 fi
 
 for bad_ref in . .. -evil; do
@@ -468,7 +477,7 @@ subjectAltName = IP:127.0.0.1
 CNF
 	openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TLS_SECRET" -out "$TLS_CERT" -days 1 -config "$TLS_CNF" >/dev/null 2>&1
 	python3 - "$FIXTURES" "$TLS_PORT_FILE" "$TLS_CERT" "$TLS_SECRET" "$PORT" <<'PY' &
-import http.server, os, socketserver, ssl, sys
+import gzip, http.server, os, socketserver, ssl, subprocess, sys, urllib.parse
 
 root, port_file, cert_path, key_path, http_port = sys.argv[1:6]
 
@@ -476,8 +485,16 @@ class TlsHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def git_env(self):
+        env = os.environ.copy()
+        proto = self.headers.get("Git-Protocol")
+        if proto:
+            env["GIT_PROTOCOL"] = proto
+        return env
+
     def handle_req(self, send_body):
-        p = self.path.lstrip("/")
+        parsed = urllib.parse.urlsplit(self.path)
+        p = parsed.path.lstrip("/")
         if p.startswith("downgrade/"):
             rel = p[len("downgrade/"):]
             self.send_response(302)
@@ -488,6 +505,23 @@ class TlsHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", f"http://127.0.0.1:{http_port}/downgrade-hit/git-info-refs")
             self.end_headers()
+            return
+        if p == "src-origin.git/info/refs" and parsed.query == "service=git-upload-pack":
+            repo_dir = os.path.join(root, "src-origin.git")
+            res = subprocess.run(
+                ["git", "upload-pack", "--stateless-rpc", "--advertise-refs", repo_dir],
+                capture_output=True,
+                env=self.git_env(),
+                check=True,
+            )
+            body = b"001e# service=git-upload-pack\n0000" + res.stdout
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-git-upload-pack-advertisement")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if send_body:
+                self.wfile.write(body)
             return
         fpath = os.path.join(root, p)
         if not os.path.isfile(fpath):
@@ -508,6 +542,31 @@ class TlsHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.handle_req(True)
+
+    def do_POST(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path != "/src-origin.git/git-upload-pack":
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        n = int(self.headers.get("Content-Length", "0"))
+        req_body = self.rfile.read(n)
+        if self.headers.get("Content-Encoding", "").lower() == "gzip":
+            req_body = gzip.decompress(req_body)
+        repo_dir = os.path.join(root, "src-origin.git")
+        res = subprocess.run(
+            ["git", "upload-pack", "--stateless-rpc", repo_dir],
+            input=req_body,
+            capture_output=True,
+            env=self.git_env(),
+            check=True,
+        )
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-git-upload-pack-result")
+        self.send_header("Content-Length", str(len(res.stdout)))
+        self.end_headers()
+        self.wfile.write(res.stdout)
 
 class QuietTLSServer(socketserver.TCPServer):
     def handle_error(self, request, client_address):
@@ -919,8 +978,9 @@ case "\$*" in
 	printf 'p1-start\n' >>"$CONC_LOG"
 	: >"$CONC_BARRIER"
 	"$REAL_MV" "\$@"
+	rc=\$?
 	sleep 1
-	exit \$?
+	exit "\$rc"
 	;;
 *.graft.new*)
 	"$REAL_MV" "\$@"
@@ -972,6 +1032,135 @@ if [ "$CONC_RC1" -eq 0 ] && [ "$CONC_RC2" -eq 0 ] &&
 	pass "concurrent installations serialise cleanly via per-target lock"
 else
 	fail "concurrent install lock failed (rc=$CONC_RC1,$CONC_RC2 order=$CONC_ORDER): $(cat "$TMPDIR_TEST/conc1.err" "$TMPDIR_TEST/conc2.err")"
+fi
+
+KEEP_BIN="$TMPDIR_TEST/keep-bundle-bin"
+KEEP_APP="$TMPDIR_TEST/keep-bundle-app"
+mkdir -p "$KEEP_BIN" "$KEEP_APP"
+printf 'OLD_KEEP_TRAIL\n' >"$KEEP_BIN/trail"
+printf 'OLD_KEEP_GRAFT\n' >"$KEEP_BIN/graft"
+printf 'KEEP_OLD_BUNDLE\n' >"$KEEP_APP/marker"
+chmod 755 "$KEEP_BIN/trail" "$KEEP_BIN/graft"
+KEEP_MV_HIT="$TMPDIR_TEST/keep-mv.hit"
+KEEP_RESTORE_HIT="$TMPDIR_TEST/keep-restore.hit"
+MV_KEEP_APP_SHIM="$SHIM_BASE/mv-keep-app"
+make_curl_shim "$MV_KEEP_APP_SHIM" "tag"
+cat >"$MV_KEEP_APP_SHIM/mv" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "-f" ] && [ "\${2:-}" = "--" ]; then
+	case "\${3:-}" in
+	*.graft.new) : >"$KEEP_MV_HIT"; exit 1 ;;
+	*keep-bundle-app.old.*) : >"$KEEP_RESTORE_HIT"; exit 1 ;;
+	esac
+fi
+exec "$REAL_MV" "\$@"
+EOF
+chmod 755 "$MV_KEEP_APP_SHIM/mv"
+
+if PATH="$MV_KEEP_APP_SHIM:$PATH" HOME="$TMPDIR_TEST/home-keep-app" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$KEEP_BIN" GG_APP_DIR="$KEEP_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/keep-app.err"; then
+	fail "restore_app failure test should have exited non-zero"
+else
+	kept_old_app=$(find "$TMPDIR_TEST" -maxdepth 1 -type d -name 'keep-bundle-app.old.*' | head -n 1)
+	if [ -f "$KEEP_MV_HIT" ] && [ -f "$KEEP_RESTORE_HIT" ] &&
+		grep -q 'old bundle kept at' "$TMPDIR_TEST/keep-app.err" &&
+		[ -n "$kept_old_app" ] && [ "$(cat "$kept_old_app/marker")" = "KEEP_OLD_BUNDLE" ] &&
+		[ "$(cat "$KEEP_BIN/trail")" = "OLD_KEEP_TRAIL" ] && [ "$(cat "$KEEP_BIN/graft")" = "OLD_KEEP_GRAFT" ] &&
+		[ -z "$(find "$TMPDIR_TEST" -maxdepth 1 -name 'keep-bundle-app.new.*')" ] &&
+		[ ! -e "$KEEP_BIN/.grievousgreps-install.lock" ]; then
+		pass "restore_app failure preserves OLD_APP backup whilst cleaning staging and locks"
+	else
+		fail "restore_app failure deleted OLD_APP or leaked state (kept=$kept_old_app): $(cat "$TMPDIR_TEST/keep-app.err")"
+	fi
+fi
+
+HANDOFF_BIN="$TMPDIR_TEST/handoff-bin"
+mkdir -p "$HANDOFF_BIN"
+printf 'HO_OLD\n' >"$HANDOFF_BIN/trail"
+printf 'HO_OLD\n' >"$HANDOFF_BIN/graft"
+chmod 755 "$HANDOFF_BIN/trail" "$HANDOFF_BIN/graft"
+HO_P1_LOCKED="$TMPDIR_TEST/ho-p1.locked"
+HO_RELEASED="$TMPDIR_TEST/ho-p1.released"
+HO_P2_STAGED="$TMPDIR_TEST/ho-p2.staged"
+HO_P1_DONE="$TMPDIR_TEST/ho-p1.done"
+HO_P1_SHIM="$SHIM_BASE/ho-p1"
+HO_P2_SHIM="$SHIM_BASE/ho-p2"
+make_curl_shim "$HO_P1_SHIM" "tag"
+make_curl_shim "$HO_P2_SHIM" "tag"
+cat >"$HO_P1_SHIM/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.trail.new*) : >"$HO_P1_LOCKED" ;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+cat >"$HO_P1_SHIM/rm" <<EOF
+#!/bin/sh
+case "\$*" in
+*.grievousgreps-install.lock*)
+	"$REAL_RM" "\$@"
+	rc=\$?
+	if [ ! -f "$HO_RELEASED" ]; then
+		: >"$HO_RELEASED"
+		hi=0
+		while [ ! -f "$HO_P2_STAGED" ] && [ "\$hi" -lt 150 ]; do
+			sleep 0.1
+			hi=\$((hi + 1))
+		done
+	fi
+	exit "\$rc"
+	;;
+esac
+exec "$REAL_RM" "\$@"
+EOF
+cat >"$HO_P2_SHIM/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.trail.new*)
+	if [ ! -f "$HO_P2_STAGED" ]; then
+		: >"$HO_P2_STAGED"
+		hj=0
+		while [ ! -f "$HO_P1_DONE" ] && [ "\$hj" -lt 150 ]; do
+			sleep 0.1
+			hj=\$((hj + 1))
+		done
+	fi
+	;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+chmod 755 "$HO_P1_SHIM/mv" "$HO_P1_SHIM/rm" "$HO_P2_SHIM/mv"
+
+PATH="$HO_P1_SHIM:$PATH" HOME="$TMPDIR_TEST/home-ho1" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" GG_INSTALL_DIR="$HANDOFF_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >"$TMPDIR_TEST/ho1.out" 2>"$TMPDIR_TEST/ho1.err" &
+HO_P1=$!
+hi=0
+while [ ! -f "$HO_P1_LOCKED" ] && [ "$hi" -lt 100 ]; do
+	sleep 0.1
+	hi=$((hi + 1))
+done
+PATH="$HO_P2_SHIM:$PATH" HOME="$TMPDIR_TEST/home-ho2" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-star-crlf" GG_INSTALL_DIR="$HANDOFF_BIN" \
+	"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/ho2.err" &
+HO_P2=$!
+HO_RC1=0
+HO_RC2=0
+wait "$HO_P1" || HO_RC1=$?
+HO_PRESERVED=0
+if [ -f "$HANDOFF_BIN/.trail.new" ] && [ -f "$HANDOFF_BIN/.trail.old" ] &&
+	[ -f "$HANDOFF_BIN/.graft.new" ] && [ -f "$HANDOFF_BIN/.graft.old" ]; then
+	HO_PRESERVED=1
+fi
+: >"$HO_P1_DONE"
+wait "$HO_P2" || HO_RC2=$?
+if [ "$HO_RC1" -eq 0 ] && [ "$HO_RC2" -eq 0 ] && [ "$HO_PRESERVED" -eq 1 ] &&
+	grep -q 'trail graft gg-index' "$TMPDIR_TEST/ho1.out" &&
+	[ "$("$HANDOFF_BIN/trail" --version)" = "trail 0.28.0+gg.starcrlf" ] &&
+	[ "$("$HANDOFF_BIN/graft" --version)" = "graft 0.28.0+gg.starcrlf" ] &&
+	[ ! -e "$HANDOFF_BIN/.grievousgreps-install.lock" ] &&
+	[ ! -e "$HANDOFF_BIN/.trail.new" ] && [ ! -e "$HANDOFF_BIN/.trail.old" ]; then
+	pass "post-commit EXIT trap skips cleanup and preserves waiting installer .new/.old files"
+else
+	fail "post-commit EXIT trap handoff raced (rc=$HO_RC1,$HO_RC2 preserved=$HO_PRESERVED): $(cat "$TMPDIR_TEST/ho1.err" "$TMPDIR_TEST/ho2.err")"
 fi
 
 echo "==> OS & architecture detection checks"
@@ -1033,6 +1222,7 @@ git -C "$SRC_ORIGIN" config user.name "Test"
 git -C "$SRC_ORIGIN" config user.email "test@example.invalid"
 git -C "$SRC_ORIGIN" add -A
 git -C "$SRC_ORIGIN" -c commit.gpgsign=false commit -q -m "seed"
+git clone --bare -q "$SRC_ORIGIN" "$FIXTURES/src-origin.git"
 
 SRC_BAD_GRAFT="$TMPDIR_TEST/src-bad-graft"
 mkdir -p "$SRC_BAD_GRAFT/bin"
@@ -1058,6 +1248,7 @@ make_git_shim() {
 [ "\${GIT_CONFIG_SYSTEM:-}" = "/dev/null" ] || { echo "GIT_CONFIG_SYSTEM not isolated" >&2; exit 2; }
 [ "\${GIT_CONFIG_NOSYSTEM:-}" = "1" ] || { echo "GIT_CONFIG_NOSYSTEM not isolated" >&2; exit 2; }
 [ "\${GIT_CONFIG_COUNT:-}" = "0" ] || { echo "GIT_CONFIG_COUNT not isolated" >&2; exit 2; }
+[ "\${GIT_CONFIG_PARAMETERS+set}" = "set" ] && [ -z "\$GIT_CONFIG_PARAMETERS" ] || { echo "GIT_CONFIG_PARAMETERS not isolated" >&2; exit 2; }
 [ "\${GIT_TERMINAL_PROMPT:-}" = "0" ] || { echo "GIT_TERMINAL_PROMPT not 0" >&2; exit 2; }
 [ "\${GIT_ALLOW_PROTOCOL:-}" = "https" ] || { echo "GIT_ALLOW_PROTOCOL not https" >&2; exit 2; }
 dest=""
@@ -1177,6 +1368,40 @@ elif [ ! -e "$S2_NPM_HIT" ] && [ ! -e "$TMPDIR_TEST/s2-bin" ] && [ ! -e "$TMPDIR
 	pass "Git config isolation blocks url.*.insteadOf -> file:// before build"
 else
 	fail "url.*.insteadOf -> file:// reached build or wrote target"
+fi
+
+rm -f "$S2_NPM_HIT"
+if GIT_CONFIG_PARAMETERS="'url.https://attacker.example/.insteadOf=https://127.0.0.1:9/' 'url.file://${SRC_ORIGIN}.insteadOf=https://127.0.0.1:9/GrievousGreps.git'" \
+	PATH="$S2_CANARY:$PATH" HOME="$INSTEAD_HOME" \
+	GG_REPO_URL="https://127.0.0.1:9/GrievousGreps.git" \
+	GG_INSTALL_DIR="$TMPDIR_TEST/s2-params-bin" GG_APP_DIR="$TMPDIR_TEST/s2-params-app" \
+	"$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>"$TMPDIR_TEST/s2-params.err"; then
+	fail "GIT_CONFIG_PARAMETERS url.*.insteadOf bypassed Git config isolation"
+elif grep -q '127\.0\.0\.1' "$TMPDIR_TEST/s2-params.err" &&
+	! grep -qi 'attacker\.example' "$TMPDIR_TEST/s2-params.err" &&
+	[ ! -e "$S2_NPM_HIT" ] && [ ! -e "$TMPDIR_TEST/s2-params-bin" ] && [ ! -e "$TMPDIR_TEST/s2-params-app" ]; then
+	pass "real git ignores inherited GIT_CONFIG_PARAMETERS url.*.insteadOf"
+else
+	fail "GIT_CONFIG_PARAMETERS altered git clone target: $(cat "$TMPDIR_TEST/s2-params.err")"
+fi
+
+if [ -n "$TLS_PORT" ]; then
+	REAL_GIT_NPM="$SHIM_BASE/real-git-npm"
+	mkdir -p "$REAL_GIT_NPM"
+	make_npm_shim "$REAL_GIT_NPM"
+	TLS_SRC_BIN="$TMPDIR_TEST/tls-src-bin"
+	TLS_SRC_APP="$TMPDIR_TEST/tls-src-app"
+	if GIT_CONFIG_PARAMETERS="'url.https://attacker.example/.insteadOf=https://github.com/' 'url.https://attacker.example/.insteadOf=https://127.0.0.1:${TLS_PORT}/'" \
+		PATH="$REAL_GIT_NPM:$PATH" HOME="$INSTEAD_HOME" GIT_SSL_CAINFO="$TLS_CERT" \
+		GG_REPO_URL="https://127.0.0.1:${TLS_PORT}/src-origin.git" \
+		GG_INSTALL_DIR="$TLS_SRC_BIN" GG_APP_DIR="$TLS_SRC_APP" \
+		"$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>"$TMPDIR_TEST/tls-src.err" &&
+		[ "$("$TLS_SRC_BIN/trail" --version)" = "trail 0.28.0+gg.source" ] &&
+		[ "$("$TLS_SRC_BIN/graft" --version)" = "graft 0.28.0+gg.source" ]; then
+		pass "real git ignores GIT_CONFIG_PARAMETERS during loopback HTTPS clone"
+	else
+		fail "loopback HTTPS real-git clone failed under GIT_CONFIG_PARAMETERS: $(cat "$TMPDIR_TEST/tls-src.err")"
+	fi
 fi
 
 if [ -n "$TLS_PORT" ]; then

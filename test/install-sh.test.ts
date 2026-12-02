@@ -26,8 +26,17 @@ test("install.sh enforces HTTPS, SHA-256 verification and safe tar inspection", 
   const src = readFileSync(installShPath, "utf8");
   const readme = readFileSync(join(root, "README.md"), "utf8");
   assert.match(src, /^main "\$@"$/m, "install.sh must execute main on its final line");
-  const curlCalls = src.match(/curl -q --proto '=https' --proto-redir '=https' --tlsv1\.2/g) ?? [];
-  assert.ok(curlCalls.length >= 2, "every curl call in install.sh must pass -q first with HTTPS/TLS 1.2 flags");
+  const codeLines = src
+    .split("\n")
+    .filter((line) => !/^\s*#/.test(line))
+    .join("\n");
+  const codeWithoutQuotedProse = codeLines
+    .replace(/'[^']*'|"([^"$`\\]|\\.|\$(?!\())*"/g, "''")
+    .replace(/command -v curl\b/g, "");
+  const allCurlCalls = codeWithoutQuotedProse.match(/\bcurl\b/g) ?? [];
+  const curlCalls = codeLines.match(/(?:^|[!\s;|&(])curl -q --proto '=https' --proto-redir '=https' --tlsv1\.2\b/gm) ?? [];
+  assert.ok(curlCalls.length >= 2, "install.sh must invoke curl with -q and HTTPS/TLS 1.2 flags");
+  assert.equal(curlCalls.length, allCurlCalls.length, "every curl call in install.sh must pass -q first with HTTPS/TLS 1.2 flags");
   const readmeBootstrap = readme.match(/curl -q --proto '=https' --proto-redir '=https' --tlsv1\.2 -fsSL https:\/\/raw\.githubusercontent\.com\/yungSNAT\/GrievousGreps\/main\/install\.sh/g) ?? [];
   assert.equal(readmeBootstrap.length, 2, "both README bootstrap commands must pass -q and HTTPS/TLS 1.2 flags");
   assert.match(src, /GIT_ALLOW_PROTOCOL=https/);

@@ -46,6 +46,8 @@ main() {
 	APP_INSTALLED=""
 	RENAMING=""
 	KEEP_OLD=""
+	KEEP_OLD_APP=""
+	COMMITTED=""
 	BIN_LIST=""
 	STAGE_BIN_DIR=""
 	LOCK_BIN=""
@@ -142,13 +144,13 @@ EOF
 
 	[ -n "$INSTALL_DIR" ] || fail "--dir cannot be empty."
 	[ -n "$APP_DIR" ] || fail "bundle directory cannot be empty."
-	[ "$APP_DIR" != "/" ] || fail "bundle directory cannot be /."
 	while [ "$INSTALL_DIR" != "/" ] && [ "${INSTALL_DIR%/}" != "$INSTALL_DIR" ]; do
 		INSTALL_DIR="${INSTALL_DIR%/}"
 	done
 	while [ "$APP_DIR" != "/" ] && [ "${APP_DIR%/}" != "$APP_DIR" ]; do
 		APP_DIR="${APP_DIR%/}"
 	done
+	[ "$APP_DIR" != "/" ] || fail "bundle directory cannot be /."
 
 	case "$INSTALL_DIR" in -*) INSTALL_DIR="./$INSTALL_DIR" ;; esac
 	case "$APP_DIR" in -*) APP_DIR="./$APP_DIR" ;; esac
@@ -299,11 +301,13 @@ EOF
 		if [ -n "${OLD_APP:-}" ] && [ -d "$OLD_APP" ]; then
 			if [ -d "$APP_DIR" ]; then
 				rm -rf -- "$APP_DIR" || {
+					KEEP_OLD_APP=1
 					printf 'grievousgreps install: old bundle kept at %s\n' "$OLD_APP" >&2
 					return 1
 				}
 			fi
 			if ! mv -f -- "$OLD_APP" "$APP_DIR"; then
+				KEEP_OLD_APP=1
 				printf 'grievousgreps install: old bundle kept at %s\n' "$OLD_APP" >&2
 				return 1
 			fi
@@ -327,7 +331,7 @@ EOF
 		if [ -n "${STAGING_APP:-}" ] && [ -e "$STAGING_APP" ]; then
 			rm -rf -- "$STAGING_APP" || true
 		fi
-		if [ -n "${OLD_APP:-}" ] && [ -e "$OLD_APP" ] && [ -z "${APP_RENAMED:-}" ]; then
+		if [ -n "${OLD_APP:-}" ] && [ -e "$OLD_APP" ] && [ -z "${APP_RENAMED:-}" ] && [ -z "${KEEP_OLD_APP:-}" ]; then
 			rm -rf -- "$OLD_APP" || true
 			OLD_APP=""
 		fi
@@ -344,6 +348,10 @@ EOF
 		APP_RENAMED=""
 		APP_INSTALLED=""
 		clean_staging_and_backups
+		COMMITTED=1
+		BIN_LIST=""
+		STAGING_APP=""
+		OLD_APP=""
 		release_locks
 	}
 
@@ -358,7 +366,9 @@ EOF
 		if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
 			rm -rf -- "$TMP_DIR" || true
 		fi
-		clean_staging_and_backups
+		if [ -z "${COMMITTED:-}" ]; then
+			clean_staging_and_backups
+		fi
 		release_locks
 	}
 
@@ -584,6 +594,7 @@ EOF
 			GIT_CONFIG_SYSTEM=/dev/null \
 			GIT_CONFIG_NOSYSTEM=1 \
 			GIT_CONFIG_COUNT=0 \
+			GIT_CONFIG_PARAMETERS="" \
 			GIT_TERMINAL_PROMPT=0 \
 			GIT_ALLOW_PROTOCOL=https \
 			git clone "$@" </dev/null
@@ -790,8 +801,9 @@ EOF
 
 		install_bins_atomically "$payload"
 		verify_installed_commands || fail "installed commands in $INSTALL_DIR failed verification; previous install restored."
+		installed_bins="$BIN_LIST"
 		commit_install
-		info "Installed $final_ver ($BIN_LIST) in $INSTALL_DIR."
+		info "Installed $final_ver ($installed_bins) in $INSTALL_DIR."
 		print_path_hint
 	}
 
