@@ -21,7 +21,7 @@ import {
 import { dirname, join, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { containedRelativeParts, isNetworkPath, parseUncShare, sameShareParts } from "../util/paths.js";
-import { safeRealpath } from "../util/safe-fs.js";
+import { safeRealpath, safeRealpathAllowSameShare } from "../util/safe-fs.js";
 import { TOML_OPTIONS } from "./cargo-targets.js";
 
 export const MAX_LOCKFILE_BYTES = 16 * 1024 * 1024;
@@ -78,7 +78,7 @@ export function readDirIncremental(
 
 function resolveBoundary(candidate: string, boundary: string): string | null {
   if (!isNetworkPath(boundary)) return safeRealpath(boundary);
-  return parseUncShare(boundary) && sameShareParts(boundary, candidate) ? realpathSync(boundary) : null;
+  return parseUncShare(boundary) && sameShareParts(boundary, candidate) ? safeRealpathAllowSameShare(boundary) : null;
 }
 
 export function containedRealpath(candidate: string, boundary: string): string | null {

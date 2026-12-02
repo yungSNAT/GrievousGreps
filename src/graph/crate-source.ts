@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { isNetworkPath } from "../util/paths.js";
-import { safeRealpath } from "../util/safe-fs.js";
+import { safeRealpathAllowSameShare } from "../util/safe-fs.js";
 import { TOML_OPTIONS } from "./cargo-targets.js";
 import {
   containedRealpath,
@@ -239,7 +239,7 @@ function buildMatchEntry(
 export function resolveCrateSource(opts: CrateSourceOptions): CrateSourceReport {
   validateCrateName(opts.crateName);
   if (opts.version !== undefined) validateVersion(opts.version);
-  const repoCanon = safeRealpath(opts.repo);
+  const repoCanon = safeRealpathAllowSameShare(opts.repo);
   const cargoHome = resolveCargoHome(opts.cargoHome);
   const lockfiles = discoverLockfiles(repoCanon, opts.lockfile);
 

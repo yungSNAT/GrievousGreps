@@ -254,3 +254,52 @@ fn crate_source_rejects_unc_repo_and_missing_cache_dirs() {
     .unwrap_err();
     assert!(unc_err.contains("cannot resolve repo"), "{unc_err}");
 }
+
+#[test]
+fn crate_source_supports_same_share_unc_and_rejects_smb_repo() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let empty_cargo = tmp.path().join("empty_cargo");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&empty_cargo).unwrap();
+    fs::write(
+        repo.join("Cargo.lock"),
+        "[[package]]\nname = \"regdep\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+    )
+    .unwrap();
+
+    let smb_err = resolve_crate_source(&CrateSourceArgs {
+        crate_name: "regdep",
+        repo: Path::new("smb://0.0.0.0/share/repo"),
+        version: None,
+        cargo_home: Some(&empty_cargo),
+        lockfile: None,
+    })
+    .unwrap_err();
+    assert!(smb_err.contains("cannot resolve repo"), "{smb_err}");
+
+    #[cfg(windows)]
+    if let Some(unc_repo) = via_localhost_share(&repo) {
+        let rep = resolve_crate_source(&CrateSourceArgs {
+            crate_name: "regdep",
+            repo: &unc_repo,
+            version: None,
+            cargo_home: Some(&empty_cargo),
+            lockfile: Some(&unc_repo.join("Cargo.lock")),
+        })
+        .unwrap();
+        assert_eq!(rep.matches[0].status, ResolutionStatus::NotCached);
+    }
+}
+
+#[cfg(windows)]
+fn via_localhost_share(p: &Path) -> Option<std::path::PathBuf> {
+    let raw = p.to_string_lossy();
+    let bytes = raw.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
+        return None;
+    }
+    let drive = char::from(bytes[0]).to_ascii_lowercase();
+    let cand = std::path::PathBuf::from(format!("\\\\localhost\\{drive}${}", &raw[2..]));
+    cand.exists().then_some(cand)
+}

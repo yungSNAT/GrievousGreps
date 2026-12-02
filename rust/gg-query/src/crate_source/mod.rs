@@ -6,6 +6,7 @@
 
 mod git;
 mod lockfile;
+mod lockfile_net;
 mod manifest;
 mod toml_scalars;
 mod toml_strings;
@@ -20,8 +21,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 
 use git::resolve_git;
-pub(crate) use lockfile::is_network_path;
 use lockfile::{LockPackage, discover_lockfiles, parse_cargo_lock};
+pub(crate) use lockfile_net::{is_network_path, parse_unc_parts, parse_unc_share};
 use verify::{ResolveOutcome, resolve_path_crate, resolve_registry};
 
 const MAX_RESULTS: usize = 16;
@@ -268,16 +269,49 @@ fn build_match_entry(
     })
 }
 
+fn resolve_repo_canon_with<R, C>(
+    repo: &Path,
+    resolve_dir: R,
+    canon_fn: C,
+) -> Result<PathBuf, String>
+where
+    R: FnOnce(&Path) -> std::io::Result<(PathBuf, bool)>,
+    C: FnOnce(&Path) -> std::io::Result<PathBuf>,
+{
+    let (safe_repo, _) =
+        resolve_dir(repo).map_err(|e| format!("cannot resolve repo {}: {e}", repo.display()))?;
+    let repo_canon =
+        canon_fn(&safe_repo).map_err(|e| format!("cannot resolve repo {}: {e}", repo.display()))?;
+    if let Some((expected, _)) = parse_unc_parts(repo) {
+        let same = parse_unc_parts(&repo_canon).is_some_and(|(actual, _)| actual == expected);
+        if !same {
+            return Err(format!(
+                "cannot resolve repo {}: resolved outside UNC share",
+                repo.display()
+            ));
+        }
+    } else if is_network_path(&repo_canon) {
+        return Err(format!(
+            "cannot resolve repo {}: resolved to network path",
+            repo.display()
+        ));
+    }
+    Ok(repo_canon)
+}
+
+fn resolve_repo_canon(repo: &Path) -> Result<PathBuf, String> {
+    resolve_repo_canon_with(repo, crate::safe_io::resolve_dir_allow_same_share, |p| {
+        fs::canonicalize(p)
+    })
+}
+
 /// Resolve a crate's locked source location(s) from `Cargo.lock`.
 pub fn resolve_crate_source(args: &CrateSourceArgs<'_>) -> Result<CrateSourceReport, String> {
     validate_crate_name(args.crate_name)?;
     if let Some(v) = args.version {
         validate_version(v)?;
     }
-    let (safe_repo, _) = crate::safe_io::resolve_dir_no_network(args.repo)
-        .map_err(|e| format!("cannot resolve repo {}: {e}", args.repo.display()))?;
-    let repo_canon = fs::canonicalize(&safe_repo)
-        .map_err(|e| format!("cannot resolve repo {}: {e}", args.repo.display()))?;
+    let repo_canon = resolve_repo_canon(args.repo)?;
     let cargo_home = resolve_cargo_home(args.cargo_home)?;
     let lockfiles = discover_lockfiles(&repo_canon, args.lockfile)?;
 
@@ -393,4 +427,54 @@ pub fn format_crate_source_text(report: &CrateSourceReport) -> String {
 
 pub fn format_crate_source_json(report: &CrateSourceReport) -> Result<String, String> {
     serde_json::to_string_pretty(report).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_repo_canon_with;
+    use std::cell::Cell;
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn resolve_repo_canon_handles_same_share_and_rejects_cross_share_before_canonicalize() {
+        let calls = Cell::new(0usize);
+        let canon = |p: &Path| {
+            calls.set(calls.get() + 1);
+            Ok(p.to_path_buf())
+        };
+        let ok = resolve_repo_canon_with(
+            Path::new("//host/share/repo"),
+            |p| Ok((p.to_path_buf(), false)),
+            canon,
+        )
+        .unwrap();
+        assert_eq!(ok, PathBuf::from("//host/share/repo"));
+        assert_eq!(calls.get(), 1);
+
+        let escaped = resolve_repo_canon_with(
+            Path::new("//host/share/repo"),
+            |p| Ok((p.to_path_buf(), false)),
+            |_| Ok(PathBuf::from("//evil/share/repo")),
+        )
+        .unwrap_err();
+        assert!(escaped.contains("resolved outside UNC share"));
+
+        let local_to_unc = resolve_repo_canon_with(
+            Path::new("repo"),
+            |p| Ok((p.to_path_buf(), false)),
+            |_| Ok(PathBuf::from("//evil/share/repo")),
+        )
+        .unwrap_err();
+        assert!(local_to_unc.contains("resolved to network path"));
+
+        let pre_err = resolve_repo_canon_with(
+            Path::new("//host/share/cross-link"),
+            |_| Err(io::Error::new(io::ErrorKind::InvalidInput, "cross-share")),
+            canon,
+        )
+        .unwrap_err();
+        assert!(pre_err.contains("cannot resolve repo"));
+        assert_eq!(calls.get(), 1);
+    }
 }

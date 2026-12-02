@@ -37,45 +37,100 @@ fn prepend_steps(queue: &mut VecDeque<WalkStep>, steps: VecDeque<WalkStep>) {
     }
 }
 
-fn follow_symlink_step(
-    next: &Path,
-    cur: &mut PathBuf,
-    queue: &mut VecDeque<WalkStep>,
-    hops: &mut usize,
-    leaf_is_symlink: &mut bool,
-) -> io::Result<()> {
-    if queue.is_empty() {
-        *leaf_is_symlink = true;
+trait WalkFs {
+    fn is_symlink(&self, p: &Path) -> io::Result<bool>;
+    fn read_link(&self, p: &Path) -> io::Result<PathBuf>;
+}
+
+struct RealWalkFs;
+
+impl WalkFs for RealWalkFs {
+    fn is_symlink(&self, p: &Path) -> io::Result<bool> {
+        Ok(fs::symlink_metadata(p)?.file_type().is_symlink())
     }
-    *hops += 1;
-    if *hops > MAX_SYMLINK_HOPS {
+    fn read_link(&self, p: &Path) -> io::Result<PathBuf> {
+        fs::read_link(p)
+    }
+}
+
+struct WalkState {
+    cur: PathBuf,
+    queue: VecDeque<WalkStep>,
+    depth: usize,
+    hops: usize,
+    leaf_is_symlink: bool,
+    share: Option<(String, PathBuf)>,
+}
+
+fn follow_network_symlink(target: &Path, st: &mut WalkState) -> io::Result<()> {
+    let Some((expected_key, share_root)) = &st.share else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "symbolic link loop",
+            "refusing network symbolic link",
         ));
-    }
-    let target = fs::read_link(next)?;
-    if crate::crate_source::is_network_path(&target) {
+    };
+    let Some((target_key, _, rest)) = crate::crate_source::parse_unc_share(target) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing network symbolic link",
+        ));
+    };
+    if &target_key != expected_key {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "refusing network symbolic link",
         ));
     }
-    if target.is_absolute() {
+    st.cur = share_root.clone();
+    st.depth = 0;
+    let steps = rest
+        .into_iter()
+        .map(|s| WalkStep::Normal(OsString::from(s)))
+        .collect();
+    prepend_steps(&mut st.queue, steps);
+    Ok(())
+}
+
+fn follow_symlink_step(next: &Path, st: &mut WalkState, walk_fs: &dyn WalkFs) -> io::Result<()> {
+    if st.queue.is_empty() {
+        st.leaf_is_symlink = true;
+    }
+    st.hops += 1;
+    if st.hops > MAX_SYMLINK_HOPS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "symbolic link loop",
+        ));
+    }
+    let target = walk_fs.read_link(next)?;
+    if crate::crate_source::is_network_path(&target) {
+        return follow_network_symlink(&target, st);
+    }
+    if st.share.is_some()
+        && target
+            .components()
+            .any(|c| matches!(c, Component::Prefix(_) | Component::RootDir))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing network symbolic link",
+        ));
+    }
+    if st.share.is_none() && target.is_absolute() {
         let (root, steps) = split_abs_steps(&target);
-        *cur = root;
-        prepend_steps(queue, steps);
+        st.cur = root;
+        prepend_steps(&mut st.queue, steps);
         return Ok(());
     }
     #[cfg(windows)]
-    if target.has_root() {
-        let (root, steps) = split_abs_steps(&cur.join(&target));
-        *cur = root;
-        prepend_steps(queue, steps);
+    if st.share.is_none() && target.has_root() {
+        let (root, steps) = split_abs_steps(&st.cur.join(&target));
+        st.cur = root;
+        prepend_steps(&mut st.queue, steps);
         return Ok(());
     }
     let (_, steps) = split_abs_steps(&target);
-    prepend_steps(queue, steps);
+    prepend_steps(&mut st.queue, steps);
     Ok(())
 }
 
@@ -89,40 +144,94 @@ fn reject_network_path(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn resolve_abs_dir_no_network(abs: &Path) -> io::Result<(PathBuf, bool)> {
-    reject_network_path(abs)?;
-    let (mut cur, mut queue) = split_abs_steps(abs);
-    let mut hops = 0usize;
-    let mut leaf_is_symlink = false;
-    while let Some(step) = queue.pop_front() {
+fn init_abs_walk(abs: &Path, allow_same_share: bool) -> io::Result<WalkState> {
+    if !crate::crate_source::is_network_path(abs) {
+        let (cur, queue) = split_abs_steps(abs);
+        return Ok(WalkState {
+            cur,
+            queue,
+            depth: 0,
+            hops: 0,
+            leaf_is_symlink: false,
+            share: None,
+        });
+    }
+    if !allow_same_share {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing network path",
+        ));
+    }
+    let Some((key, share_root, rest)) = crate::crate_source::parse_unc_share(abs) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing network path",
+        ));
+    };
+    let queue = rest
+        .into_iter()
+        .map(|s| WalkStep::Normal(OsString::from(s)))
+        .collect();
+    Ok(WalkState {
+        cur: share_root.clone(),
+        queue,
+        depth: 0,
+        hops: 0,
+        leaf_is_symlink: false,
+        share: Some((key, share_root)),
+    })
+}
+
+fn resolve_abs_dir_with(
+    abs: &Path,
+    allow_same_share: bool,
+    walk_fs: &dyn WalkFs,
+) -> io::Result<(PathBuf, bool)> {
+    let mut st = init_abs_walk(abs, allow_same_share)?;
+    while let Some(step) = st.queue.pop_front() {
         match step {
             WalkStep::Parent => {
-                cur.pop();
+                if st.share.is_some() {
+                    let Some(prev) = st.depth.checked_sub(1) else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "refusing network symbolic link",
+                        ));
+                    };
+                    st.depth = prev;
+                }
+                st.cur.pop();
             }
             WalkStep::Normal(seg) => {
-                let next = cur.join(&seg);
-                let meta = fs::symlink_metadata(&next)?;
-                if meta.file_type().is_symlink() {
-                    follow_symlink_step(
-                        &next,
-                        &mut cur,
-                        &mut queue,
-                        &mut hops,
-                        &mut leaf_is_symlink,
-                    )?;
+                let next = st.cur.join(&seg);
+                if walk_fs.is_symlink(&next)? {
+                    follow_symlink_step(&next, &mut st, walk_fs)?;
                 } else {
-                    cur = next;
+                    st.cur = next;
+                    st.depth += 1;
                 }
             }
         }
     }
-    Ok((cur, leaf_is_symlink))
+    Ok((st.cur, st.leaf_is_symlink))
+}
+
+fn resolve_abs_dir(abs: &Path, allow_same_share: bool) -> io::Result<(PathBuf, bool)> {
+    resolve_abs_dir_with(abs, allow_same_share, &RealWalkFs)
 }
 
 pub(crate) fn resolve_dir_no_network(dir: &Path) -> io::Result<(PathBuf, bool)> {
     reject_network_path(dir)?;
     let abs = std::path::absolute(dir)?;
-    resolve_abs_dir_no_network(&abs)
+    resolve_abs_dir(&abs, false)
+}
+
+pub(crate) fn resolve_dir_allow_same_share(dir: &Path) -> io::Result<(PathBuf, bool)> {
+    if crate::crate_source::is_network_path(dir) {
+        return resolve_abs_dir(dir, true);
+    }
+    let abs = std::path::absolute(dir)?;
+    resolve_abs_dir(&abs, true)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,184 +536,5 @@ mod unix {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{anchor_root, open_contained_anchored, read_contained_to_string};
-    use std::fs;
-    use tempfile::tempdir;
-
-    #[test]
-    fn rejects_traversal_and_reads_valid_contained_file() {
-        let tmp = tempdir().expect("tmp");
-        let root = tmp.path().join("ws");
-        fs::create_dir_all(root.join("src")).expect("mkdir");
-        fs::write(root.join("src").join("a.ts"), "export const x = 1;\n").expect("write");
-        fs::write(tmp.path().join("secret.txt"), "top secret\n").expect("secret");
-
-        assert!(read_contained_to_string(&root, "../secret.txt", None).is_none());
-        assert!(read_contained_to_string(&root, "", None).is_none());
-        let body = read_contained_to_string(&root, "src/a.ts", Some(1024)).expect("read");
-        assert!(body.contains("export const x = 1;"));
-        assert!(read_contained_to_string(&root, "src/a.ts", Some(4)).is_none());
-    }
-
-    #[test]
-    fn mismatched_root_anchor_is_rejected() {
-        let tmp = tempdir().expect("tmp");
-        let ws1 = tmp.path().join("ws1");
-        let ws2 = tmp.path().join("ws2");
-        fs::create_dir_all(&ws1).expect("ws1");
-        fs::create_dir_all(&ws2).expect("ws2");
-        fs::write(ws1.join("a.ts"), "1").expect("w1");
-        fs::write(ws2.join("a.ts"), "2").expect("w2");
-
-        let (anchor1, _) = anchor_root(&ws1).expect("anchor1");
-        let (_anchor2, canon2) = anchor_root(&ws2).expect("anchor2");
-        assert!(open_contained_anchored(&canon2, &anchor1, "a.ts", None).is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn rejects_symlinks_and_root_swap_on_unix() {
-        use std::os::unix::fs::symlink;
-
-        let tmp = tempdir().expect("tmp");
-        let outside = tmp.path().join("outside");
-        let root = tmp.path().join("ws");
-        let alt = tmp.path().join("ws-alt");
-        fs::create_dir_all(&outside).expect("out");
-        fs::create_dir_all(root.join("sub")).expect("sub");
-        fs::create_dir_all(&alt).expect("alt");
-        fs::write(outside.join("secret.ts"), "secret").expect("secret");
-        fs::write(root.join("sub").join("ok.ts"), "ok").expect("ok");
-        fs::write(alt.join("pwn.ts"), "pwn").expect("pwn");
-
-        symlink(outside.join("secret.ts"), root.join("leaf-link.ts")).expect("leaf");
-        symlink(&outside, root.join("dir-link")).expect("dir");
-        assert!(read_contained_to_string(&root, "leaf-link.ts", None).is_none());
-        assert!(read_contained_to_string(&root, "dir-link/secret.ts", None).is_none());
-
-        let (anchor, canon_root) = anchor_root(&root).expect("anchor");
-        fs::rename(&root, tmp.path().join("ws-old")).expect("mv1");
-        fs::rename(&alt, &root).expect("mv2");
-        assert!(open_contained_anchored(&canon_root, &anchor, "pwn.ts", None).is_none());
-
-        let fifo_root = tmp.path().join("ws-fifo");
-        fs::create_dir_all(&fifo_root).expect("fifo root");
-        let fifo_path = fifo_root.join("pipe.txt");
-        let status = std::process::Command::new("mkfifo")
-            .arg(&fifo_path)
-            .status()
-            .expect("mkfifo");
-        assert!(status.success());
-        assert!(read_contained_to_string(&fifo_root, "pipe.txt", None).is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn rejects_unc_dotdot_and_cyclic_symlinks_on_unix() {
-        use std::os::unix::fs::symlink;
-
-        let tmp = tempdir().expect("tmp");
-        let real_ws = tmp.path().join("ws");
-        fs::create_dir_all(&real_ws).expect("ws");
-        let unc_root = tmp.path().join("unc-root");
-        symlink("\\\\0.0.0.0\\share\\ws", &unc_root).expect("unc root");
-        assert!(anchor_root(&unc_root).is_err());
-        assert!(anchor_root(&unc_root.join("..").join("ws")).is_err());
-
-        let hop2 = tmp.path().join("hop2");
-        let hop1 = tmp.path().join("hop1");
-        symlink("\\\\0.0.0.0\\share\\ws", &hop2).expect("hop2");
-        symlink("hop2", &hop1).expect("hop1");
-        assert!(anchor_root(&hop1).is_err());
-
-        let via_sub = tmp.path().join("via-sub");
-        symlink(unc_root.join("target"), &via_sub).expect("via_sub");
-        assert!(anchor_root(&via_sub).is_err());
-        assert!(anchor_root(&unc_root.join("target")).is_err());
-
-        let cyc_a = tmp.path().join("cyc-a");
-        let cyc_b = tmp.path().join("cyc-b");
-        symlink(&cyc_b, &cyc_a).expect("cyc_a");
-        symlink(&cyc_a, &cyc_b).expect("cyc_b");
-        assert!(anchor_root(&cyc_a).is_err());
-
-        let dot_link = tmp.path().join("dot-root");
-        symlink("./ws/../ws", &dot_link).expect("dot root");
-        assert!(anchor_root(&dot_link).is_ok());
-        assert!(anchor_root(std::path::Path::new(".")).is_ok());
-    }
-
-    #[test]
-    fn resolve_dir_no_network_rejects_direct_network_inputs() {
-        for bad in [
-            "\\\\0.0.0.0\\share\\repo",
-            "//0.0.0.0/share/repo",
-            "\\\\.\\pipe\\x",
-            "\\??\\UNC\\0.0.0.0\\share\\repo",
-            "smb://0.0.0.0/share/repo",
-            "cifs://0.0.0.0/share/repo",
-            "nfs://0.0.0.0/share/repo",
-            "file://0.0.0.0/share/repo",
-        ] {
-            assert!(super::resolve_dir_no_network(std::path::Path::new(bad)).is_err());
-        }
-    }
-
-    #[test]
-    fn resolve_dir_no_network_handles_relative_dot_and_rejects_unc_abs() {
-        let (resolved, _) =
-            super::resolve_dir_no_network(std::path::Path::new(".")).expect("local dot");
-        assert!(resolved.is_absolute());
-
-        for unc_dot in [
-            std::path::Path::new("\\\\0.0.0.0\\share\\repo").join("."),
-            std::path::PathBuf::from("//0.0.0.0/share/repo/."),
-            std::path::PathBuf::from("\\\\?\\UNC\\0.0.0.0\\share\\repo\\."),
-        ] {
-            let err = super::resolve_abs_dir_no_network(&unc_dot).unwrap_err();
-            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn rejects_junction_and_blocks_anchored_root_rename_on_windows() {
-        use std::process::Command;
-
-        let tmp = tempdir().expect("tmp");
-        let outside = tmp.path().join("outside");
-        let root = tmp.path().join("ws");
-        fs::create_dir_all(&outside).expect("out");
-        fs::create_dir_all(&root).expect("root");
-        fs::write(outside.join("secret.ts"), "secret").expect("secret");
-        fs::write(root.join("ok.ts"), "ok").expect("ok");
-
-        let link = root.join("junc");
-        let st = Command::new("cmd")
-            .arg("/C")
-            .arg("mklink")
-            .arg("/J")
-            .arg(&link)
-            .arg(&outside)
-            .status()
-            .expect("mklink");
-        assert!(st.success());
-        assert!(read_contained_to_string(&root, "junc/secret.ts", None).is_none());
-
-        let (anchor, canon_root) = anchor_root(&root).expect("anchor");
-        assert!(fs::rename(&root, tmp.path().join("ws-moved")).is_err());
-        assert!(open_contained_anchored(&canon_root, &anchor, "ok.ts", None).is_some());
-    }
-
-    #[test]
-    fn rel_components_rejects_drive_prefix_segments() {
-        let tmp = tempdir().expect("tmp");
-        assert!(super::rel_components("sub/D:escape").is_none());
-        assert!(super::rel_components("sub/../D:escape").is_none());
-        assert!(super::rel_components("D:escape").is_none());
-        assert!(read_contained_to_string(tmp.path(), "sub/D:escape", None).is_none());
-        assert!(read_contained_to_string(tmp.path(), "sub/../D:escape", None).is_none());
-        assert!(read_contained_to_string(tmp.path(), "D:escape", None).is_none());
-    }
-}
+#[path = "safe_io_tests.rs"]
+mod tests;

@@ -42,7 +42,14 @@ fn has_drive_prefix(b: &[u8]) -> bool {
 }
 
 fn clean_rel_parts(rel: &str) -> Option<Vec<&str>> {
-    if is_network_path(Path::new(rel)) || rel.starts_with(['/', '\\']) || rel.contains('\0') {
+    #[cfg(windows)]
+    let bad_root = rel.starts_with(['/', '\\']);
+    #[cfg(not(windows))]
+    let bad_root = {
+        let b = rel.as_bytes();
+        rel.starts_with('/') || (b.len() >= 2 && is_sep(b[0]) && is_sep(b[1]))
+    };
+    if is_network_path(Path::new(rel)) || bad_root || rel.contains('\0') {
         return None;
     }
     #[cfg(windows)]
@@ -205,6 +212,7 @@ mod tests {
             "nfs://0.0.0.0/share/a.md",
             "file://0.0.0.0/share/a.md",
             "C:\\Windows\\System32\\a.md",
+            "\\\\?\\C:\\Windows\\win.ini",
             "a\0b.md",
             "sub/../D:escape",
             "D:escape",
@@ -234,8 +242,10 @@ mod tests {
         let root = dir.path().join("root");
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a\\b.md"), "backslash\n").unwrap();
+        std::fs::write(root.join("\\foo.md"), "lead\n").unwrap();
         std::fs::write(root.join("a").join("b.md"), "nested\n").unwrap();
         assert_eq!(slice(&root, "a\\b.md", 1, None).unwrap(), "backslash\n");
+        assert_eq!(slice(&root, "\\foo.md", 1, None).unwrap(), "lead\n");
         assert_eq!(slice(&root, "a/b.md", 1, None).unwrap(), "nested\n");
     }
 }

@@ -19,10 +19,19 @@
  */
 /* eslint-disable security/detect-non-literal-fs-filename -- this module is the path
    validator: every path it hands to fs is the one being checked, or one it built. */
-import { type BigIntStats, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { type BigIntStats, type Stats, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
-import { containedRelativeParts, isNetworkPath, isSameShareTarget, normalizeUncPrefix } from "./paths.js";
+import { containedRelativeParts, isNetworkPath, isSameShareTarget, normalizeUncPrefix, parseUncShare, sameShareParts } from "./paths.js";
+
+/** Non-following stat returning `undefined` on missing entries, `ENOTDIR` or permission errors. */
+export function safeLstat(path: string): Stats | undefined {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
 
 export const MAX_SYMLINK_HOPS = 16;
 export const MAX_SMALL_READ = 1024 * 1024;
@@ -77,32 +86,65 @@ export function splitSteps(
   return { root, parts: [...parts, ...splitSegments(tail, pathApi.sep)] };
 }
 
+function initWalk(
+  targetPath: string,
+  allowSameShare: boolean,
+): { abs: string; cur: string; queue: string[]; shareRoot: string | null } {
+  if (!isNetworkPath(targetPath)) {
+    const abs = resolve(targetPath);
+    if (isNetworkPath(abs)) throw new Error(`refusing network path: ${targetPath}`);
+    const { root, parts } = splitSteps(targetPath);
+    return { abs, cur: root!, queue: parts, shareRoot: null };
+  }
+  if (!allowSameShare) throw new Error(`refusing network path: ${targetPath}`);
+  const parsed = parseUncShare(targetPath);
+  if (!parsed) throw new Error(`refusing network path: ${targetPath}`);
+  const [srv, sh] = normalizeUncPrefix(targetPath.trim()).slice(2).split(/[\\/]/);
+  const shareRoot = `${sep}${sep}${srv}${sep}${sh}`;
+  const abs = parsed.rest.length > 0 ? `${shareRoot}${sep}${parsed.rest.join(sep)}` : shareRoot;
+  return { abs, cur: shareRoot, queue: [...parsed.rest], shareRoot };
+}
+
+function stepUp(cur: string, shareRoot: string | null, abs: string): string {
+  if (!shareRoot) return dirname(cur);
+  if (cur === shareRoot) throw new Error(`refusing network symbolic link: ${abs}`);
+  return cur.slice(0, cur.lastIndexOf(sep));
+}
+
 function stepSymlink(
   next: string,
   abs: string,
   cur: string,
   queue: string[],
   hops: number,
+  shareRoot: string | null,
 ): { cur: string; queue: string[]; hops: number } {
   if (hops + 1 > MAX_SYMLINK_HOPS) {
     throw Object.assign(new Error(`symbolic link loop: ${abs}`), { code: "ELOOP" });
   }
   const rawTarget = readlinkSync(next);
   if (isNetworkPath(rawTarget)) {
-    throw new Error(`refusing network symbolic link: ${abs}`);
+    const sameParts = shareRoot ? sameShareParts(shareRoot, rawTarget) : null;
+    if (!sameParts) throw new Error(`refusing network symbolic link: ${abs}`);
+    return { cur: shareRoot!, queue: [...sameParts, ...queue], hops: hops + 1 };
   }
   const target = splitSteps(normalizeUncPrefix(rawTarget), cur);
-  return {
-    cur: target.root ?? cur,
-    queue: [...target.parts, ...queue],
-    hops: hops + 1,
-  };
+  if (shareRoot && target.root) throw new Error(`refusing network symbolic link: ${abs}`);
+  return { cur: target.root ?? cur, queue: [...target.parts, ...queue], hops: hops + 1 };
 }
 
-function finishRealpath(cur: string, abs: string, onlyIfLeafSymlink: boolean, sawSymlink: boolean): string {
+function finishRealpath(
+  cur: string,
+  abs: string,
+  onlyIfLeafSymlink: boolean,
+  sawSymlink: boolean,
+  shareRoot: string | null,
+): string {
   if (onlyIfLeafSymlink && !sawSymlink) return abs;
   const real = realpathSync(cur);
-  if (isNetworkPath(real)) throw new Error(`refusing network symbolic link: ${abs}`);
+  if (shareRoot ? !sameShareParts(shareRoot, real) : isNetworkPath(real)) {
+    throw new Error(`refusing network symbolic link: ${abs}`);
+  }
   return real;
 }
 
@@ -110,30 +152,32 @@ function finishRealpath(cur: string, abs: string, onlyIfLeafSymlink: boolean, sa
  * Walk symlinks component-by-component up to {@link MAX_SYMLINK_HOPS}, returning
  * the verified realpath alongside whether only a leaf symlink was traversed.
  */
-export function walkSafeRealpath(targetPath: string, onlyIfLeafSymlink = false): { path: string; leafOnly: boolean } {
-  if (isNetworkPath(targetPath)) throw new Error(`refusing network path: ${targetPath}`);
-  const abs = resolve(targetPath);
-  if (isNetworkPath(abs)) throw new Error(`refusing network path: ${targetPath}`);
-  let { root: cur, parts: queue } = splitSteps(targetPath);
+export function walkSafeRealpath(
+  targetPath: string,
+  onlyIfLeafSymlink = false,
+  allowSameShare = false,
+): { path: string; leafOnly: boolean } {
+  const state = initWalk(targetPath, allowSameShare);
+  let { cur, queue } = state;
   let hops = 0;
   let leafOnly = false;
   while (queue.length > 0) {
     const seg = queue.shift()!;
-    if (seg === "..") { cur = dirname(cur!); continue; }
-    const next = join(cur!, seg);
+    if (seg === "..") { cur = stepUp(cur, state.shareRoot, state.abs); continue; }
+    const next = cur.endsWith(sep) ? `${cur}${seg}` : `${cur}${sep}${seg}`;
     const st = lstatSync(next, { throwIfNoEntry: false });
     if (!st) {
-      if (onlyIfLeafSymlink && hops === 0 && queue.length === 0) return { path: abs, leafOnly: false };
-      throw Object.assign(new Error(`broken symbolic link: ${abs}`), { code: "ENOENT" });
+      if (onlyIfLeafSymlink && hops === 0 && queue.length === 0) return { path: state.abs, leafOnly: false };
+      throw Object.assign(new Error(`broken symbolic link: ${state.abs}`), { code: "ENOENT" });
     }
     if (!st.isSymbolicLink()) { cur = next; continue; }
     leafOnly = (hops === 0 || leafOnly) && queue.length === 0;
-    const stepped = stepSymlink(next, abs, cur!, queue, hops);
+    const stepped = stepSymlink(next, state.abs, cur, queue, hops, state.shareRoot);
     cur = stepped.cur;
     queue = stepped.queue;
     hops = stepped.hops;
   }
-  return { path: finishRealpath(cur!, abs, onlyIfLeafSymlink, hops > 0), leafOnly };
+  return { path: finishRealpath(cur, state.abs, onlyIfLeafSymlink, hops > 0, state.shareRoot), leafOnly };
 }
 
 /**
@@ -143,6 +187,11 @@ export function walkSafeRealpath(targetPath: string, onlyIfLeafSymlink = false):
  */
 export function safeRealpath(targetPath: string, onlyIfLeafSymlink = false): string {
   return walkSafeRealpath(targetPath, onlyIfLeafSymlink).path;
+}
+
+/** Variant of {@link safeRealpath} that permits UNC paths and symlinks remaining on the same share. */
+export function safeRealpathAllowSameShare(targetPath: string): string {
+  return walkSafeRealpath(targetPath, false, true).path;
 }
 
 /**
@@ -155,12 +204,7 @@ export function resolveInsideReal(absRoot: string, realRoot: string, target: str
   let cur = absRoot;
   for (const [i, part] of parts.entries()) {
     cur = join(cur, part);
-    let st;
-    try {
-      st = lstatSync(cur, { throwIfNoEntry: false });
-    } catch {
-      return null;
-    }
+    const st = safeLstat(cur);
     if (!st) return null;
     if (i < parts.length - 1) {
       if (st.isSymbolicLink() || !st.isDirectory()) return null;
@@ -218,12 +262,8 @@ function resolvePointerTarget(baseDir: string, target: string, allowMissing = fa
 /** Whether `dir` holds a non-symlink `.git` directory or file. */
 export function hasGitEntry(dir: string): boolean {
   if (!dir || isNetworkPath(dir)) return false;
-  try {
-    const st = lstatSync(join(dir, ".git"), { throwIfNoEntry: false });
-    return Boolean(st && (st.isDirectory() || st.isFile()));
-  } catch {
-    return false;
-  }
+  const st = safeLstat(join(dir, ".git"));
+  return Boolean(st && (st.isDirectory() || st.isFile()));
 }
 
 /** Whether `target` exists inside `base` through real directories and leaf without following symlinks or probing network paths. */
@@ -464,8 +504,8 @@ export function linkLeavingRoot(root: string, path: string): string | null {
   let at = resolve(normalizeUncPrefix(root));
   for (const part of parts) {
     at = join(at, part);
-    const st = lstatSync(at, { throwIfNoEntry: false });
-    if (!st) return null; // nothing there yet, so nothing below it to follow
+    const st = safeLstat(at);
+    if (!st) return null; // nothing there yet (or ENOTDIR/EACCES), so nothing below it to follow
     if (!st.isSymbolicLink()) continue;
     try {
       const real = safeRealpath(at);

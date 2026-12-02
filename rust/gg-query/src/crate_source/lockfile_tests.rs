@@ -218,3 +218,43 @@ fn contained_canonical_handles_windows_case_and_unc_share() {
         Some(vec![std::ffi::OsString::from("Cargo.lock")])
     );
 }
+
+#[test]
+fn canonicalize_boundary_allows_same_share_and_skips_canon_on_cross_share() {
+    use super::canonicalize_boundary_with;
+    use std::cell::Cell;
+    use std::io;
+    use std::path::PathBuf;
+
+    let ok = canonicalize_boundary_with(
+        Path::new("//host/share/repo"),
+        |p| Ok(p.to_path_buf()),
+        |p| Ok(p.to_path_buf()),
+    );
+    assert_eq!(ok, Some(PathBuf::from("//host/share/repo")));
+
+    let cross_canon = canonicalize_boundary_with(
+        Path::new("//host/share/repo"),
+        |p| Ok(p.to_path_buf()),
+        |_| Ok(PathBuf::from("//evil/share/repo")),
+    );
+    assert!(cross_canon.is_none());
+
+    let called = Cell::new(false);
+    let cross_pre = canonicalize_boundary_with(
+        Path::new("//host/share/cross-bound"),
+        |_| Err(io::Error::new(io::ErrorKind::InvalidInput, "cross-share")),
+        |p| {
+            called.set(true);
+            Ok(p.to_path_buf())
+        },
+    );
+    assert!(cross_pre.is_none());
+    assert!(!called.get());
+
+    #[cfg(unix)]
+    {
+        let lex = super::normalize_lexical(Path::new("\\foo.md")).unwrap();
+        assert_eq!(lex.1, vec![std::ffi::OsString::from("\\foo.md")]);
+    }
+}

@@ -3,8 +3,9 @@
  */
 import { findProgram, spawnSync } from "../util/program.js";
 import { lstatSync, readdirSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { readCommonGitDir, readGitDirPointer, walkSafeRealpath } from "../util/safe-fs.js";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isNetworkPath } from "../util/paths.js";
+import { readCommonGitDir, readGitDirPointer, safeLstat, walkSafeRealpath } from "../util/safe-fs.js";
 
 /** Directories that are dependency/build output, never source. */
 export const SKIP_DIRS = new Set([
@@ -162,16 +163,66 @@ export function walkDir(
   return remapWalkPaths(requested, root, files);
 }
 
+const GIT_META_PATHS = ["commondir", "config", "HEAD", "index", "objects", "info", "info/exclude", "objects/info/alternates"];
+
+function isSafeGitMetaDir(gitDir: string): boolean {
+  const safeGitDir = readCommonGitDir(gitDir);
+  if (!safeGitDir) return false;
+  for (const dir of new Set([gitDir, safeGitDir])) {
+    if (GIT_META_PATHS.some((rel) => safeLstat(join(dir, rel))?.isSymbolicLink())) return false;
+  }
+  return true;
+}
+
+/** Verify the nearest ancestor `.git` governing `root` is not a symlink or unsafe pointer. */
+export function hasSafeGitMetadata(root: string): boolean {
+  let cur = resolve(root);
+  while (true) {
+    if (isNetworkPath(cur)) return false;
+    const dot = join(cur, ".git");
+    const st = safeLstat(dot);
+    if (st) {
+      if (st.isDirectory()) return isSafeGitMetaDir(dot);
+      if (!st.isFile()) return false;
+      const gitDir = readGitDirPointer(dot, cur, false);
+      return Boolean(gitDir && isSafeGitMetaDir(gitDir));
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
+/** Prove every directory segment above `rel`'s leaf under `root` is a non-symlink directory. */
+export function hasRealAncestors(root: string, rel: string, dirOk: Map<string, boolean>): boolean {
+  if (!rel || rel.includes("\0") || isNetworkPath(rel) || isAbsolute(rel)) return false;
+  const segs = rel.split(/[\\/]/).filter((s) => s !== "" && s !== ".");
+  if (segs.length === 0 || segs.some((s) => s === ".." || /^[A-Za-z]:/.test(s))) return false;
+  segs.pop();
+  let cur = root;
+  for (const seg of segs) {
+    cur = join(cur, seg);
+    let ok = dirOk.get(cur);
+    if (ok === undefined) {
+      const st = safeLstat(cur);
+      ok = Boolean(st && !st.isSymbolicLink() && st.isDirectory());
+      dirOk.set(cur, ok);
+    }
+    if (!ok) return false;
+  }
+  return true;
+}
+
 function hasSafeChildGit(abs: string): boolean {
-  const dir = lstatSync(abs, { throwIfNoEntry: false });
+  const dir = safeLstat(abs);
   if (!dir || !dir.isDirectory()) return false;
   const dot = join(abs, ".git");
-  const st = lstatSync(dot, { throwIfNoEntry: false });
-  if (st?.isDirectory()) return true;
+  const st = safeLstat(dot);
+  if (st?.isDirectory()) return isSafeGitMetaDir(dot);
   if (!st?.isFile()) return false;
   const gitDir = readGitDirPointer(dot, abs, true);
   if (!gitDir) return false;
-  return !lstatSync(gitDir, { throwIfNoEntry: false }) || readCommonGitDir(gitDir) !== null;
+  return !safeLstat(gitDir) || isSafeGitMetaDir(gitDir);
 }
 
 /** Git's canonical working-tree file set, relative to `dir`. Tracked files are
@@ -184,6 +235,7 @@ function gitVisibleFiles(
   traversal?: { topRoot: string; activeRoots: Set<string>; git: string | null },
 ): string[] | null {
   const root = resolve(dir);
+  if (!hasSafeGitMetadata(root)) return null;
   // The recursive path costs an extra `-t --stage` classification, so take it
   // only when at least one boundary-crossing opt-in is on. With both off the
   // walk is byte-for-byte the historical one.
@@ -254,6 +306,7 @@ function gitVisibleFiles(
     });
   }
 
+  const dirOk = new Map<string, boolean>();
   const out = new Set<string>();
   for (const [rel, entry] of entries) {
     const abs = resolve(root, rel);
@@ -261,6 +314,7 @@ function gitVisibleFiles(
     // mounted at vendor/ or build/ would bypass the parent's skip policy when
     // recursion resets its relative root.
     if (skippedPath(relative(state.topRoot, abs), includes)) continue;
+    if (!hasRealAncestors(root, rel, dirOk)) continue;
 
     const followChild =
       (entry.gitlink && opts.followSubmodules === true) ||
@@ -319,9 +373,10 @@ function gitVisibleFilesShallow(root: string, includes?: ReadonlySet<string>): s
   );
   if (result.status !== 0 || result.error || typeof result.stdout !== "string") return null;
 
+  const dirOk = new Map<string, boolean>();
   const out: string[] = [];
   for (const rel of result.stdout.split("\0")) {
-    if (!rel || skippedPath(rel, includes)) continue;
+    if (!rel || skippedPath(rel, includes) || !hasRealAncestors(root, rel, dirOk)) continue;
     const abs = resolve(root, rel);
     try {
       const stat = lstatSync(abs);
