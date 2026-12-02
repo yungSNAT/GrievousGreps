@@ -218,6 +218,58 @@ fn the_cli_reports_missing_tools_and_repositories() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn the_cli_reports_a_removed_working_directory_before_starting_work() {
+    let f = fixture();
+    let sandbox = tempfile::tempdir().unwrap();
+    let cwd = sandbox.path().join("removed");
+    let cases: [(&[&str], &str); 3] = [
+        (
+            &["run", "--tool", "relative-tool.js"],
+            "benchmark: relative-tool.js:",
+        ),
+        (
+            &[
+                "lsp",
+                "--language",
+                "Python",
+                "--work",
+                "relative-work",
+                "--",
+                "unused-server",
+            ],
+            "benchmark: relative-work:",
+        ),
+        (
+            &["tally-audit"],
+            "tally-audit: cannot read the current directory:",
+        ),
+    ];
+    for (args, expected) in cases {
+        fs::create_dir(&cwd).unwrap();
+        let output = Command::new("sh")
+            .args([
+                "-c",
+                "cd \"$1\" && rmdir \"$1\" || exit 2; shift; exec \"$@\"",
+                "gg-bench",
+            ])
+            .arg(&cwd)
+            .arg(env!("CARGO_BIN_EXE_gg-bench"))
+            .arg("--bench")
+            .arg(&f.bench)
+            .args(args)
+            .env("HOME", sandbox.path())
+            .env("USERPROFILE", sandbox.path())
+            .output()
+            .unwrap();
+        let diagnostics = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {diagnostics}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(diagnostics.starts_with(expected), "{args:?}: {diagnostics}");
+    }
+}
+
 #[test]
 fn the_tool_runs_in_a_scratch_home_with_an_empty_input() {
     let f = fixture();
