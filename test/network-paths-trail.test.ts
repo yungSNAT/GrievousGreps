@@ -15,7 +15,7 @@ import { contextDirFor } from "../src/context/node-file.js";
 import { mainWorktreeRoot, seedGraph } from "../src/graph/seed.js";
 import { canonicalWalkRoot, walkDir } from "../src/ingest/fs.js";
 import { checkoutRoot } from "../src/notes/home.js";
-import { branchGone, gitOf, refOid } from "../src/skills/anchors-git.js";
+import { branchGone, gitOf, refOid, repoBranches } from "../src/skills/anchors-git.js";
 import { headBranch, wideGone } from "../src/skills/anchors-wide.js";
 import { existsInside, hasGitEntry, resolveInsideReal, safeRealpath } from "../src/util/safe-fs.js";
 
@@ -310,4 +310,28 @@ test("resolveInsideReal, hasGitEntry and checkoutRoot handle ENOTDIR and EACCES 
     eaccesMock.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+test("anchors-git handles ENOTDIR on refs/remotes and refs/remotes/<remote>", (t) => {
+  const root = tmpRepo("net-git-enotdir");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const fileRemotes = join(root, "file-remotes");
+  mkdirSync(join(fileRemotes, ".git", "refs", "heads"), { recursive: true });
+  writeFileSync(join(fileRemotes, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(fileRemotes, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/example/r\n');
+  writeFileSync(join(fileRemotes, ".git", "refs", "remotes"), "not-a-dir\n");
+  assert.deepEqual(repoBranches(fileRemotes), new Set());
+
+  const fileOrigin = join(root, "file-origin");
+  mkdirSync(join(fileOrigin, ".git", "refs", "remotes"), { recursive: true });
+  mkdirSync(join(fileOrigin, ".git", "refs", "heads"), { recursive: true });
+  writeFileSync(join(fileOrigin, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(fileOrigin, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/example/r\n');
+  writeFileSync(join(fileOrigin, ".git", "refs", "remotes", "origin"), "not-a-dir\n");
+  assert.deepEqual(repoBranches(fileOrigin), new Set());
+  assert.equal(
+    branchGone(gitOf(fileOrigin)!, { kind: "branch", name: "feat", via: "push", remote: "origin", step: 1 }),
+    null,
+  );
 });
