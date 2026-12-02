@@ -300,7 +300,7 @@ pub fn resolve_crate_source(args: &CrateSourceArgs<'_>) -> Result<CrateSourceRep
     }
     let repo_canon = resolve_repo_canon(args.repo)?;
     let cargo_home = resolve_cargo_home(args.cargo_home)?;
-    let lockfiles = discover_lockfiles(&repo_canon, args.lockfile)?;
+    let lockfiles = discover_lockfiles(args.repo, &repo_canon, args.lockfile)?;
 
     let mut exact_hits: Vec<(LockPackage, PathBuf)> = Vec::new();
     let mut canon_hits: Vec<(LockPackage, PathBuf)> = Vec::new();

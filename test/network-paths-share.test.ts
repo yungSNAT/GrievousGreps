@@ -13,7 +13,13 @@ import { plantSymlink, withFsProbes } from "./network-paths-fixtures.js";
 import { resolveCrateSource } from "../src/graph/crate-source.js";
 import { containedRealpath } from "../src/graph/crate-source-fs.js";
 import { hasRealAncestors, hasSafeGitMetadata, walkDir } from "../src/ingest/fs.js";
-import { joinPreservingRoot, joinPreservingRootWith, resolvePreservingRoot } from "../src/util/paths.js";
+import {
+  containedRelativeParts,
+  joinPreservingRoot,
+  joinPreservingRootWith,
+  resolvePreservingRoot,
+  sameShareParts,
+} from "../src/util/paths.js";
 import {
   linkLeavingRoot,
   readFileInside,
@@ -332,5 +338,50 @@ test("resolveInside and POSIX unmocked //tmp shares enforce same-share containme
     assert.equal(hasSafeGitMetadata(uncRepo), false);
     const res = resolveCrateSource({ crateName: "regdep", repo: uncRepo, cargoHome: emptyCargo });
     assert.equal(res.matches[0]?.status, "not_cached");
+  }
+});
+
+test("sameShareParts and containedRelativeParts preserve POSIX case and literal backslashes", () => {
+  assert.deepEqual(sameShareParts("//host/share/Case", "//host/share/Case/sub/f.ts", "/"), ["sub", "f.ts"]);
+  assert.equal(sameShareParts("//host/share/Case", "//host/share/case/sub/f.ts", "/"), null);
+  assert.deepEqual(sameShareParts("//host/share/Case", "//host/share/case/sub/f.ts", "\\"), ["sub", "f.ts"]);
+  assert.deepEqual(sameShareParts("//host/share", "//host/share/a\\b/c", "/"), ["a\\b", "c"]);
+  assert.deepEqual(sameShareParts("//host/share", "//host/share/a\\..\\evil", "/"), ["a\\..\\evil"]);
+  assert.deepEqual(containedRelativeParts("//host/share/Case", "sub/a\\b", "/"), ["sub", "a\\b"]);
+  assert.deepEqual(containedRelativeParts("/repo", "a\\b/c.ts", "/"), ["a\\b", "c.ts"]);
+  assert.equal(containedRelativeParts("//host/share/a/b", "..", "/"), null);
+  assert.equal(containedRelativeParts("//host/share/Case", "../other/x", "/"), null);
+  assert.equal(containedRelativeParts("//host/share/Case", "../../x", "/"), null);
+  assert.equal(containedRelativeParts("//host/share/Case", "D:escape", "\\"), null);
+  assert.equal(containedRelativeParts("smb://0.0.0.0/share/repo", "ok.txt", "/"), null);
+  assert.deepEqual(containedRelativeParts("//host/share/Case", "sub/..", "/"), []);
+});
+
+test("resolveParentTarget enforces identical validated parent across POSIX case and literal backslashes", (t) => {
+  const root = tmpRepo("net-parent-base");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.throws(() => readFileInside(root, "."), /outside/);
+
+  if (sep === "/") {
+    const posixTmp = mkdtempSync("/tmp/gg-b1c-");
+    t.after(() => rmSync(posixTmp, { recursive: true, force: true }));
+    const repo = join(posixTmp, "repo");
+    const outside = join(posixTmp, "outside");
+    mkdirSync(join(repo, "Case"), { recursive: true });
+    mkdirSync(join(repo, "back\\dir"), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "secret.txt"), "secret\n");
+    if (plantSymlink(t, outside, join(repo, "case"), "dir") && plantSymlink(t, outside, join(repo, "back\\link"), "dir")) {
+      const uncRepo = `//tmp/${basename(posixTmp)}/repo`;
+      assert.throws(() => readFileInside(join(repo, "Case"), join(repo, "case", "secret.txt")), /outside/);
+      assert.throws(() => readFileInside(`${uncRepo}/Case`, `${uncRepo}/case/secret.txt`), /network path/);
+      assert.throws(() => readFileInside(repo, "case/secret.txt"), /symlink/);
+      assert.throws(() => writeFileInside(repo, "back\\link/evil.txt", "bad"), /symlink/);
+      assert.throws(() => readFileInside(uncRepo, `${uncRepo}/back\\link/secret.txt`), /symlink/);
+      assert.equal(writeFileInside(repo, "back\\dir/leaf\\name.txt", "bs\n"), join(repo, "back\\dir", "leaf\\name.txt"));
+      assert.equal(readFileInside(repo, "back\\dir/leaf\\name.txt"), "bs\n");
+      assert.equal(writeFileInside(uncRepo, `${uncRepo}/back\\dir/unc\\leaf.txt`, "ubs\n"), `${uncRepo}/back\\dir/unc\\leaf.txt`);
+      assert.equal(readFileInside(uncRepo, "back\\dir/unc\\leaf.txt"), "ubs\n");
+    }
   }
 });

@@ -297,3 +297,129 @@ fn verify_canon_preserving_share_restores_posix_slash_and_rejects_local_escape()
         assert!(root_share.is_err());
     }
 }
+
+#[test]
+fn discover_lockfiles_handles_aliased_raw_and_canon_boundaries() {
+    use super::discover_lockfiles;
+
+    let tmp = tempdir().unwrap();
+    let real_parent = tmp.path().join("real");
+    let alias_parent = tmp.path().join("alias");
+    let repo_real = real_parent.join("repo");
+    fs::create_dir_all(&repo_real).unwrap();
+    fs::write(repo_real.join("Cargo.lock"), "").unwrap();
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real_parent, &alias_parent).unwrap();
+    #[cfg(windows)]
+    {
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&alias_parent)
+            .arg(&real_parent)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+
+    let raw_repo = alias_parent.join("repo");
+    let canon_repo = fs::canonicalize(&raw_repo).unwrap();
+    fs::create_dir_all(repo_real.join("sub_dir")).unwrap();
+    assert!(discover_lockfiles(&raw_repo, &canon_repo, Some(&raw_repo.join("Cargo.lock"))).is_ok());
+    assert!(
+        discover_lockfiles(&raw_repo, &canon_repo, Some(&canon_repo.join("Cargo.lock"))).is_ok()
+    );
+    assert!(discover_lockfiles(&raw_repo, &canon_repo, Some(&raw_repo.join("sub_dir"))).is_err());
+    assert!(
+        discover_lockfiles(
+            &raw_repo,
+            &canon_repo,
+            Some(&real_parent.join("outside.lock"))
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn contained_canonical_handles_short_alias_prefixes_on_unc_and_rejects_symlinks() {
+    use super::contained_canonical_with;
+    use std::path::PathBuf;
+
+    let (bound, short_lock, long_lock, sym_lock, escape_lock, prefix_mismatch) = if cfg!(windows) {
+        (
+            "\\\\localhost\\c$\\Users\\runneradmin\\repo",
+            "\\\\localhost\\c$\\Users\\RUNNER~1\\repo\\Cargo.lock",
+            "\\\\?\\UNC\\localhost\\c$\\Users\\runneradmin\\repo\\Cargo.lock",
+            "\\\\localhost\\c$\\Users\\sym\\repo\\Cargo.lock",
+            "\\\\localhost\\c$\\Users\\RUNNER~1\\other\\Cargo.lock",
+            "\\\\localhost\\c$\\short\\Cargo.lock",
+        )
+    } else {
+        (
+            "//host/share/Users/runneradmin/repo",
+            "//host/share/Users/RUNNER~1/repo/Cargo.lock",
+            "//host/share/Users/runneradmin/repo/Cargo.lock",
+            "//host/share/Users/sym/repo/Cargo.lock",
+            "//host/share/Users/RUNNER~1/other/Cargo.lock",
+            "//host/share/Cargo.lock",
+        )
+    };
+    let map = |p: &Path| -> PathBuf {
+        let s = p.to_string_lossy().replace("RUNNER~1", "runneradmin");
+        if cfg!(windows) && s.starts_with("\\\\") && !s.starts_with("\\\\?\\") {
+            PathBuf::from(format!("\\\\?\\UNC\\{}", &s[2..]))
+        } else {
+            PathBuf::from(s)
+        }
+    };
+    let ok = contained_canonical_with(
+        Path::new(short_lock),
+        Path::new(bound),
+        |p| Ok(p.to_path_buf()),
+        |p, _| !p.to_string_lossy().contains("sym"),
+        |p| Ok(map(p)),
+    );
+    assert_eq!(ok, Some(PathBuf::from(long_lock)));
+    for bad in [sym_lock, escape_lock, prefix_mismatch] {
+        let res = contained_canonical_with(
+            Path::new(bad),
+            Path::new(bound),
+            |p| Ok(p.to_path_buf()),
+            |p, _| !p.to_string_lossy().contains("sym"),
+            |p| Ok(map(p)),
+        );
+        assert!(res.is_none(), "expected None for {bad}");
+    }
+}
+
+#[test]
+fn contained_canonical_handles_local_short_alias_prefixes() {
+    use super::contained_canonical_with;
+    use std::path::PathBuf;
+
+    let (bound, short_lock, long_lock) = if cfg!(windows) {
+        (
+            "C:\\Users\\runneradmin\\repo",
+            "C:\\Users\\RUNNER~1\\repo\\Cargo.lock",
+            "C:\\Users\\runneradmin\\repo\\Cargo.lock",
+        )
+    } else {
+        (
+            "/Users/runneradmin/repo",
+            "/Users/RUNNER~1/repo/Cargo.lock",
+            "/Users/runneradmin/repo/Cargo.lock",
+        )
+    };
+    let ok = contained_canonical_with(
+        Path::new(short_lock),
+        Path::new(bound),
+        |p| Ok(p.to_path_buf()),
+        |_, _| true,
+        |p| {
+            Ok(PathBuf::from(
+                p.to_string_lossy().replace("RUNNER~1", "runneradmin"),
+            ))
+        },
+    );
+    assert_eq!(ok, Some(PathBuf::from(long_lock)));
+}

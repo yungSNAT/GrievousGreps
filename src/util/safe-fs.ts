@@ -22,7 +22,7 @@
 import { type BigIntStats, type Stats, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
-import { containedRelativeParts, isNetworkPath, isSameShareTarget, joinPreservingRoot, normalizeUncPrefix, parseUncShare, resolvePreservingRoot, sameShareParts, stripTrailingSlashes } from "./paths.js";
+import { containedRelativeParts, isNetworkPath, joinPreservingRoot, normalizeUncPrefix, parseUncShare, resolvePreservingRoot, sameShareParts, stripTrailingSlashes } from "./paths.js";
 
 /** Non-following stat returning `undefined` on ENOENT, `Stats` if present, or `null` on I/O/permission errors. */
 export function statOptional(path: string): Stats | undefined | null {
@@ -271,7 +271,7 @@ export function readSmall(path: string, max = MAX_SMALL_READ): string | null {
   }
 }
 
-function resolvePointerTarget(baseDir: string, target: string, allowMissing = false): string | null {
+export function resolvePointerTarget(baseDir: string, target: string, allowMissing = false): string | null {
   if (!target || isNetworkPath(target)) return null;
   try {
     const raw = isAbsolute(target) ? (sep === "\\" && !/^(?:[A-Za-z]:|[\\/]{2}\?[\\/][A-Za-z]:)/.test(target) ? parse(resolve(baseDir)).root + target.slice(1) : target) : `${baseDir}${sep}${target}`;
@@ -326,19 +326,17 @@ export function readCommonGitDir(gitDir: string, requireFile = false): string | 
   return resolvePointerTarget(safeGitDir, rel);
 }
 
-function resolveParentTarget(base: string, target: string): string {
-  if (isNetworkPath(target) && !isSameShareTarget(base, target)) {
-    throw new Error(`refusing a network path: ${target}`);
+function resolveParentTarget(base: string, target: string): { abs: string; parent: string } {
+  const parts = containedRelativeParts(base, target);
+  if (!parts || parts.length === 0) {
+    const reason = isNetworkPath(target) ? "a network path" : `a path outside ${resolvePreservingRoot(base)}`;
+    throw new Error(`refusing ${reason}: ${target}`);
   }
-  const abs = !isNetworkPath(base)
-    ? resolve(normalizeUncPrefix(base), normalizeUncPrefix(target))
-    : isNetworkPath(target)
-      ? resolvePreservingRoot(target)
-      : isAbsolute(target)
-        ? resolve(normalizeUncPrefix(target))
-        : joinPreservingRoot(resolvePreservingRoot(base), target);
-  resolveInside(base, dirname(abs));
-  return abs;
+  const root = resolvePreservingRoot(base);
+  const parentParts = parts.slice(0, -1);
+  const parentTarget = parentParts.length === 0 ? root : joinPreservingRoot(root, ...parentParts);
+  const parent = resolveInside(base, parentTarget);
+  return { parent, abs: joinPreservingRoot(parent, parts[parts.length - 1]) };
 }
 
 /**
@@ -441,8 +439,8 @@ export function ensureDirInside(base: string, dir: string): string {
  * name is unpredictable, so a committed `<name>.<pid>.tmp` link cannot catch it.
  */
 export function writeFileInside(base: string, path: string, data: string | Uint8Array, opts: { atomic?: boolean } = {}): string {
-  const abs = resolveParentTarget(base, path);
-  mkdirSync(dirname(abs), { recursive: true });
+  const { abs, parent } = resolveParentTarget(base, path);
+  mkdirSync(parent, { recursive: true });
   if (opts.atomic) {
     replaceAtomically(abs, (tmp) => {
       writeFileSync(tmp, data, { flag: "wx" });
@@ -458,8 +456,8 @@ export function writeFileInside(base: string, path: string, data: string | Uint8
  * `fill` writes it in pieces to the open exclusive temp file. */
 // eslint-disable-next-line no-unused-vars -- a parameter name inside a function type
 export function streamFileInside(base: string, path: string, fill: (fd: number) => void): string {
-  const abs = resolveParentTarget(base, path);
-  mkdirSync(dirname(abs), { recursive: true });
+  const { abs, parent } = resolveParentTarget(base, path);
+  mkdirSync(parent, { recursive: true });
   replaceAtomically(abs, (tmp) => {
     const fd = openSync(tmp, "wx");
     try {
@@ -475,8 +473,8 @@ export function streamFileInside(base: string, path: string, fill: (fd: number) 
  * streamed into an exclusive temp file and renamed over the leaf like an atomic
  * {@link writeFileInside}, without holding the whole file in memory. */
 export function copyFileInside(base: string, src: string, dest: string): string {
-  const abs = resolveParentTarget(base, dest);
-  mkdirSync(dirname(abs), { recursive: true });
+  const { abs, parent } = resolveParentTarget(base, dest);
+  mkdirSync(parent, { recursive: true });
   replaceAtomically(abs, (tmp) => {
     copyFileSync(src, tmp, constants.COPYFILE_EXCL);
   });
@@ -501,7 +499,7 @@ function replaceAtomically(abs: string, fill: (tmp: string) => void): void {
  * there — a symlink leaf counts as none and is never read through. Throws, like
  * {@link resolveInside}, when the path escapes `base` or crosses a symlink above. */
 export function readFileInside(base: string, path: string): string | null {
-  const abs = resolveParentTarget(base, path);
+  const { abs } = resolveParentTarget(base, path);
   let st;
   try {
     st = lstatSync(abs);
@@ -515,7 +513,7 @@ export function readFileInside(base: string, path: string): string | null {
 /** Delete the file at `path` inside `base`. A symlink leaf is removed itself
  * (`rm` never follows one); a symlinked directory above it is refused. */
 export function removeFileInside(base: string, path: string): void {
-  const abs = resolveParentTarget(base, path);
+  const { abs } = resolveParentTarget(base, path);
   rmSync(abs, { force: true });
 }
 

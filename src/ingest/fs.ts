@@ -5,7 +5,7 @@ import { findProgram, spawnSync } from "../util/program.js";
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isNetworkPath } from "../util/paths.js";
-import { readCommonGitDir, readGitDirPointer, readSmall, safeLstat, statOptional, walkSafeRealpath } from "../util/safe-fs.js";
+import { isPathInBase, readCommonGitDir, readGitDirPointer, readSmall, resolvePointerTarget, safeLstat, statOptional, walkSafeRealpath } from "../util/safe-fs.js";
 
 /** Directories that are dependency/build output, never source. */
 export const SKIP_DIRS = new Set([
@@ -176,26 +176,71 @@ const GIT_META_PATHS = [
   "info/exclude",
 ];
 
-const GIT_CONFIG_NAMES = new Set(["config", "config.worktree"]);
+const GIT_TEXT_META_NAMES = new Set(["config", "config.worktree", "objects/info/alternates"]);
 
-function hasIncludeDirective(raw: string): boolean {
+const UNSAFE_GIT_CONFIG_KEYS = new Set([
+  "excludesfile",
+  "attributesfile",
+  "hookspath",
+  "fsmonitor",
+  "sshcommand",
+  "askpass",
+  "helper",
+  "external",
+  "worktreeconfig",
+  "objectdirectory",
+]);
+
+function skipConfigSection(line: string, start: number): { unsafe: boolean; next: number } {
+  if (/^include(?:if)?(?=[\s"\]])/i.test(line.slice(start + 1))) return { unsafe: true, next: line.length };
+  let inQuote = false;
+  let esc = false;
+  for (let i = start + 1; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuote) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === "\"") inQuote = false;
+      continue;
+    }
+    if (ch === "\"") inQuote = true;
+    else if (ch === "]") return { unsafe: false, next: i + 1 };
+  }
+  return { unsafe: true, next: line.length };
+}
+
+function hasUnsafeGitConfig(raw: string): boolean {
   for (const line of raw.split(/\r?\n/)) {
-    let inQuote = false;
-    let esc = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (inQuote) {
-        if (esc) esc = false;
-        else if (ch === "\\") esc = true;
-        else if (ch === "\"") inQuote = false;
+    let i = 0;
+    while (i < line.length) {
+      while (i < line.length && (line[i] === " " || line[i] === "\t")) i++;
+      if (i >= line.length || line[i] === "#" || line[i] === ";") break;
+      if (line[i] === "[") {
+        const sec = skipConfigSection(line, i);
+        if (sec.unsafe) return true;
+        i = sec.next;
         continue;
       }
-      if (ch === "#" || ch === ";") break;
-      if (ch === "\"") inQuote = true;
-      else if (ch === "[" && /^include(?:if)?(?=[\s"\]])/i.test(line.slice(i + 1))) return true;
+      const keyStart = i;
+      while (i < line.length && /[A-Za-z0-9-]/.test(line[i])) i++;
+      const key = line.slice(keyStart, i).toLowerCase();
+      if (UNSAFE_GIT_CONFIG_KEYS.has(key) || key.startsWith("alternate")) return true;
+      break;
     }
   }
   return false;
+}
+
+function hasSafeAlternates(gitDir: string, safeGitDir: string, raw: string): boolean {
+  const objDir = join(gitDir, "objects");
+  const bases = new Set([gitDir, safeGitDir]);
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const target = resolvePointerTarget(objDir, trimmed, false);
+    if (!target || ![...bases].some((b) => isPathInBase(b, target))) return false;
+  }
+  return true;
 }
 
 function isSafeGitMetaDir(gitDir: string): boolean {
@@ -206,10 +251,12 @@ function isSafeGitMetaDir(gitDir: string): boolean {
       const entry = join(dir, rel);
       const st = statOptional(entry);
       if (st === null || st?.isSymbolicLink()) return false;
-      if (st && GIT_CONFIG_NAMES.has(rel)) {
+      if (st && GIT_TEXT_META_NAMES.has(rel)) {
         if (!st.isFile()) return false;
         const raw = readSmall(entry);
-        if (raw === null || hasIncludeDirective(raw)) return false;
+        if (raw === null) return false;
+        const bad = rel === "objects/info/alternates" ? !hasSafeAlternates(dir, safeGitDir, raw) : hasUnsafeGitConfig(raw);
+        if (bad) return false;
       }
     }
   }
@@ -269,6 +316,43 @@ function hasSafeChildGit(abs: string): boolean {
   return !safeLstat(gitDir) || isSafeGitMetaDir(gitDir);
 }
 
+const GIT_SAFE_FLAGS = [
+  "-c", "core.excludesFile=",
+  "-c", "core.attributesFile=",
+  "-c", "core.hooksPath=",
+  "-c", "core.fsmonitor=false",
+  "-c", "core.pager=cat",
+  "-c", "diff.external=",
+  "-c", "core.sshCommand=false",
+  "-c", "credential.helper=",
+  "-c", "protocol.allow=never",
+];
+
+const GIT_STRIP_ENV = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_EXTERNAL_DIFF",
+  "GIT_SSH",
+  "GIT_SSH_COMMAND",
+  "GIT_ASKPASS",
+  "GIT_EXEC_PATH",
+];
+
+export function safeGitEnv(baseEnv: NodeJS.ProcessEnv = process.env, isWin = process.platform === "win32"): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  for (const key of GIT_STRIP_ENV) delete env[key];
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GIT_CONFIG_GLOBAL = isWin ? "NUL" : "/dev/null";
+  env.GIT_TERMINAL_PROMPT = "0";
+  return env;
+}
+
 /** Git's canonical working-tree file set, relative to `dir`. Tracked files are
  * deliberately included even when a later ignore rule matches them; `.gitignore`
  * only controls untracked files in Git, and graft follows the same contract. */
@@ -280,17 +364,17 @@ function gitVisibleFiles(
 ): string[] | null {
   const root = resolve(dir);
   if (!hasSafeGitMetadata(root)) return null;
-  // The recursive path costs an extra `-t --stage` classification, so take it
-  // only when at least one boundary-crossing opt-in is on. With both off the
-  // walk is byte-for-byte the historical one.
-  if (opts.followSubmodules !== true && opts.followNestedRepos !== true) {
-    return gitVisibleFilesShallow(root, includes);
-  }
-
   // Git is looked up once, with the top root as the working folder: a child alone would admit a
   // `git` on PATH elsewhere in the top tree.
   const state = traversal ?? { topRoot: root, activeRoots: new Set<string>(), git: findProgram("git", { cwd: root }) };
   if (state.git === null) return null;
+  // The recursive path costs an extra `-t --stage` classification, so take it
+  // only when at least one boundary-crossing opt-in is on. With both off the
+  // walk is byte-for-byte the historical one.
+  if (opts.followSubmodules !== true && opts.followNestedRepos !== true) {
+    return gitVisibleFilesShallow(root, state.git, includes);
+  }
+
   const rootKey = process.platform === "win32" ? root.toLowerCase() : root;
   if (state.activeRoots.has(rootKey)) return [];
   state.activeRoots.add(rootKey);
@@ -299,10 +383,11 @@ function gitVisibleFiles(
   // tracked and untracked files. `-z` keeps either form safe for unusual paths.
   const result = spawnSync(
     state.git,
-    ["ls-files", "-t", "--stage", "--cached", "--others", "--exclude-standard", "-z", "--"],
+    [...GIT_SAFE_FLAGS, "ls-files", "-t", "--stage", "--cached", "--others", "--exclude-standard", "-z", "--"],
     {
       cwd: root,
       encoding: "utf8",
+      env: safeGitEnv(),
       stdio: ["ignore", "pipe", "ignore"],
       maxBuffer: 64 * 1024 * 1024,
       windowsHide: true,
@@ -403,13 +488,14 @@ function gitVisibleFiles(
 /** The historical, non-recursive Git path. Kept separate so the default does
  * exactly the same command, filtering, ordering, and duplicate handling as it
  * did before submodule support existed. */
-function gitVisibleFilesShallow(root: string, includes?: ReadonlySet<string>): string[] | null {
+function gitVisibleFilesShallow(root: string, git: string, includes?: ReadonlySet<string>): string[] | null {
   const result = spawnSync(
-    "git",
-    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--"],
+    git,
+    [...GIT_SAFE_FLAGS, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--"],
     {
       cwd: root,
       encoding: "utf8",
+      env: safeGitEnv(),
       stdio: ["ignore", "pipe", "ignore"],
       maxBuffer: 64 * 1024 * 1024,
       windowsHide: true,

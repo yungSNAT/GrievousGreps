@@ -6,11 +6,11 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 pub(super) use super::lockfile_net::is_network_path;
-#[cfg(test)]
-pub(super) use super::lockfile_net::is_same_share_candidate;
 #[cfg(not(test))]
-use super::lockfile_net::is_same_share_candidate;
-use super::lockfile_net::{NetKind, classify_path, verify_canon_preserving_share};
+use super::lockfile_net::is_same_unc_share;
+use super::lockfile_net::{NetKind, classify_path, parse_unc_share, verify_canon_preserving_share};
+#[cfg(test)]
+pub(super) use super::lockfile_net::{is_same_share_candidate, is_same_unc_share};
 use super::manifest::{ReadFileError, read_bounded_regular_file};
 use super::toml_strings::{parse_basic_string, parse_literal_string, parse_simple_toml_key};
 
@@ -120,7 +120,7 @@ fn resolve_lexical_pair(candidate: &Path, boundary: &Path) -> Option<(PathBuf, P
     };
     match (classify_path(&joined), bound_kind) {
         (NetKind::Local, NetKind::Local) => Some((joined, abs_bound)),
-        (NetKind::UncShare, NetKind::UncShare) if is_same_share_candidate(&joined, &abs_bound) => {
+        (NetKind::UncShare, NetKind::UncShare) if is_same_unc_share(&joined, &abs_bound) => {
             Some((joined, abs_bound))
         }
         _ => None,
@@ -141,56 +141,127 @@ where
     verify_canon_preserving_share(abs_bound, canon, canon_fn).ok()
 }
 
-fn canonicalize_boundary(abs_bound: &Path) -> Option<PathBuf> {
-    canonicalize_boundary_with(
-        abs_bound,
-        |p| crate::safe_io::resolve_dir_allow_same_share(p).map(|(b, _)| b),
-        |p| fs::canonicalize(p),
-    )
+fn cand_prefix_matches_bound_with<M, C>(
+    joined: &Path,
+    cand_norm: &(String, Vec<OsString>),
+    canon_bound: &Path,
+    canon_bound_norm: &(String, Vec<OsString>),
+    is_real_entry: &mut M,
+    canon_fn: &mut C,
+) -> Option<Vec<OsString>>
+where
+    M: FnMut(&Path, bool) -> bool,
+    C: FnMut(&Path) -> std::io::Result<PathBuf>,
+{
+    let prefix_len = canon_bound_norm.1.len();
+    if cand_norm.0 != canon_bound_norm.0 || cand_norm.1.len() < prefix_len {
+        return None;
+    }
+    let (mut cur, skip) = if let Some((_, share_root, _)) = parse_unc_share(joined) {
+        #[cfg(windows)]
+        let s = 0usize;
+        #[cfg(not(windows))]
+        let s = 2usize;
+        (share_root, s)
+    } else {
+        #[cfg(windows)]
+        let root = PathBuf::from(format!("{}\\", cand_norm.0));
+        #[cfg(not(windows))]
+        let root = PathBuf::from("/");
+        (root, 0)
+    };
+    for seg in cand_norm.1.get(skip..prefix_len)? {
+        cur.push(seg);
+        if !is_real_entry(&cur, true) {
+            return None;
+        }
+    }
+    let raw = canon_fn(&cur).ok()?;
+    let verified = verify_canon_preserving_share(canon_bound, raw, &mut *canon_fn).ok()?;
+    (verified == canon_bound).then(|| cand_norm.1[prefix_len..].to_vec())
 }
 
-pub(super) fn contained_canonical(candidate: &Path, boundary: &Path) -> Option<PathBuf> {
+fn is_real_non_symlink(path: &Path, need_dir: bool) -> bool {
+    fs::symlink_metadata(path)
+        .ok()
+        .is_some_and(|m| !m.file_type().is_symlink() && (!need_dir || m.is_dir()))
+}
+
+pub(super) fn contained_canonical_with<R, M, C>(
+    candidate: &Path,
+    boundary: &Path,
+    resolve_dir: R,
+    mut is_real_entry: M,
+    mut canon_fn: C,
+) -> Option<PathBuf>
+where
+    R: FnOnce(&Path) -> std::io::Result<PathBuf>,
+    M: FnMut(&Path, bool) -> bool,
+    C: FnMut(&Path) -> std::io::Result<PathBuf>,
+{
     let (joined, abs_bound) = resolve_lexical_pair(candidate, boundary)?;
-    let canon_bound = canonicalize_boundary(&abs_bound)?;
+    let canon_bound = canonicalize_boundary_with(&abs_bound, resolve_dir, &mut canon_fn)?;
     let cand_norm = normalize_lexical(&joined)?;
     let bound_norm = normalize_lexical(&abs_bound)?;
     let canon_bound_norm = normalize_lexical(&canon_bound)?;
     let rel_parts = strip_lexical_base(&cand_norm, &bound_norm)
-        .or_else(|| strip_lexical_base(&cand_norm, &canon_bound_norm))?;
+        .or_else(|| strip_lexical_base(&cand_norm, &canon_bound_norm))
+        .or_else(|| {
+            cand_prefix_matches_bound_with(
+                &joined,
+                &cand_norm,
+                &canon_bound,
+                &canon_bound_norm,
+                &mut is_real_entry,
+                &mut canon_fn,
+            )
+        })?;
 
     let mut cur = canon_bound.clone();
     for (i, seg) in rel_parts.iter().enumerate() {
         cur.push(seg);
-        let meta = fs::symlink_metadata(&cur).ok()?;
-        if meta.file_type().is_symlink() {
-            return None;
-        }
-        if i + 1 < rel_parts.len() && !meta.is_dir() {
+        if !is_real_entry(&cur, i + 1 < rel_parts.len()) {
             return None;
         }
     }
-    let raw_cand = fs::canonicalize(&cur).ok()?;
-    let canon_cand =
-        verify_canon_preserving_share(&canon_bound, raw_cand, |p| fs::canonicalize(p)).ok()?;
+    let raw_cand = canon_fn(&cur).ok()?;
+    let canon_cand = verify_canon_preserving_share(&canon_bound, raw_cand, canon_fn).ok()?;
     canon_cand.starts_with(&canon_bound).then_some(canon_cand)
 }
 
-pub(super) fn discover_lockfiles(
-    repo_canon: &Path,
-    explicit: Option<&Path>,
-) -> Result<Vec<PathBuf>, String> {
-    if let Some(lf) = explicit {
-        let canon = contained_canonical(lf, repo_canon).ok_or_else(|| {
+pub(super) fn contained_canonical(candidate: &Path, boundary: &Path) -> Option<PathBuf> {
+    contained_canonical_with(
+        candidate,
+        boundary,
+        |p| crate::safe_io::resolve_dir_allow_same_share(p).map(|(b, _)| b),
+        is_real_non_symlink,
+        |p| fs::canonicalize(p),
+    )
+}
+
+fn explicit_lockfile(repo: &Path, repo_canon: &Path, lf: &Path) -> Result<Vec<PathBuf>, String> {
+    let canon = contained_canonical(lf, repo)
+        .or_else(|| contained_canonical(lf, repo_canon))
+        .ok_or_else(|| {
             format!(
                 "lockfile {} is missing or escapes repository root {}",
                 lf.display(),
                 repo_canon.display()
             )
         })?;
-        if !canon.is_file() {
-            return Err(format!("lockfile {} is not a regular file", lf.display()));
-        }
-        return Ok(vec![canon]);
+    if !canon.is_file() {
+        return Err(format!("lockfile {} is not a regular file", lf.display()));
+    }
+    Ok(vec![canon])
+}
+
+pub(super) fn discover_lockfiles(
+    repo: &Path,
+    repo_canon: &Path,
+    explicit: Option<&Path>,
+) -> Result<Vec<PathBuf>, String> {
+    if let Some(lf) = explicit {
+        return explicit_lockfile(repo, repo_canon, lf);
     }
     let root_lock = repo_canon.join("Cargo.lock");
     if let Some(canon) = contained_canonical(&root_lock, repo_canon)

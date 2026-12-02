@@ -93,6 +93,14 @@ pub(crate) fn parse_unc_parts(path: &Path) -> Option<(String, Vec<String>)> {
     parse_unc_share(path).map(|(key, _, rest)| (key, rest))
 }
 
+pub(super) fn is_same_unc_share(candidate: &Path, boundary: &Path) -> bool {
+    let (Some(cand), Some(bound)) = (parse_unc_parts(candidate), parse_unc_parts(boundary)) else {
+        return false;
+    };
+    cand.0 == bound.0
+}
+
+#[cfg(test)]
 pub(super) fn is_same_share_candidate(candidate: &Path, boundary: &Path) -> bool {
     let (Some(cand), Some(bound)) = (parse_unc_parts(candidate), parse_unc_parts(boundary)) else {
         return false;

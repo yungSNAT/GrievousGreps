@@ -11,8 +11,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { join, sep } from "node:path";
 import { tmpRepo } from "./helpers.js";
 import { plantSymlink, withFsProbes } from "./network-paths-fixtures.js";
-import { hasSafeGitMetadata, walkDir } from "../src/ingest/fs.js";
-import { readCommonGitDir, statOptional } from "../src/util/safe-fs.js";
+import { hasSafeGitMetadata, safeGitEnv, walkDir } from "../src/ingest/fs.js";
+import { readCommonGitDir, resolvePointerTarget, statOptional } from "../src/util/safe-fs.js";
 
 function gitOk(cwd: string, args: string[]): void {
   assert.equal(spawnSync("git", args, { cwd, encoding: "utf8" }).status, 0);
@@ -151,4 +151,109 @@ test("hasSafeGitMetadata rejects network paths and mocked UNC cwd before probing
     }
     assert.equal(allProbed.some((p) => p.includes("0.0.0.0")), false);
   });
+});
+
+test("hasSafeGitMetadata rejects unsafe config keys, unclosed sections, and unsafe alternates", (t) => {
+  const root = tmpRepo("net-gitmeta-keys");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = initCleanRepo(root, "repo");
+  const cfgPath = join(repo, ".git", "config");
+  const origCfg = readFileSync(cfgPath, "utf8");
+  const altPath = join(repo, ".git", "objects", "info", "alternates");
+
+  writeFileSync(cfgPath, `${origCfg}\n[remote "origin"]\n\turl = https://example.com/helper/external\n[branch "x\\"\\\\]"]\n\tremote = origin\n`);
+  assert.equal(hasSafeGitMetadata(repo), true);
+
+  for (const bad of [
+    "[core] excludesFile = /evil/ign",
+    "[core]\n\tattributesFile = /evil/attr",
+    "[core]\n\thooksPath = /evil/hooks",
+    "[core]\n\tfsmonitor = /evil/mon",
+    "[core]\n\tsshCommand = ssh",
+    "[core]\n\taskpass = /evil/ask",
+    "[credential]\n\thelper = !cmd",
+    "[diff]\n\texternal = !cmd",
+    "[extensions]\n\tworktreeConfig = true",
+    "[extensions]\n\tobjectDirectory = /evil/obj",
+    "[core]\n\talternateObjectDirectories = /evil/alt",
+    "[unclosed\n\tkey = 1",
+  ]) {
+    writeFileSync(cfgPath, `${origCfg}\n${bad}\n`);
+    assert.equal(hasSafeGitMetadata(repo), false, bad);
+  }
+  writeFileSync(cfgPath, origCfg);
+
+  mkdirSync(join(repo, ".git", "objects", "pack2"), { recursive: true });
+  writeFileSync(altPath, "# comment\n\npack2\n");
+  assert.equal(hasSafeGitMetadata(repo), true);
+  for (const badAlt of ["//0.0.0.0/share/objs\n", "../../outside\n"]) {
+    writeFileSync(altPath, badAlt);
+    assert.equal(hasSafeGitMetadata(repo), false, badAlt);
+  }
+  rmSync(altPath);
+  mkdirSync(altPath);
+  assert.equal(hasSafeGitMetadata(repo), false);
+});
+
+test("walkDir neutralizes core.excludesFile in repo config, GIT_CONFIG_GLOBAL, and GIT_CONFIG_PARAMETERS", (t) => {
+  const root = tmpRepo("net-git-excludes");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = initCleanRepo(root, "repo");
+  const extIgn = join(root, "ext.ignore");
+  writeFileSync(extIgn, "secret_ignored.ts\n");
+  writeFileSync(join(repo, ".gitignore"), "git_ignored.ts\n");
+  writeFileSync(join(repo, "git_ignored.ts"), "export const g = 1;\n");
+  writeFileSync(join(repo, "secret_ignored.ts"), "export const s = 1;\n");
+
+  assert.equal(safeGitEnv({}, true).GIT_CONFIG_GLOBAL, "NUL");
+  assert.equal(safeGitEnv({}, false).GIT_CONFIG_GLOBAL, "/dev/null");
+
+  const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+  const prevParams = process.env.GIT_CONFIG_PARAMETERS;
+  process.env.GIT_CONFIG_GLOBAL = extIgn;
+  process.env.GIT_CONFIG_PARAMETERS = `'core.excludesFile=${extIgn.replaceAll("\\", "/")}'`;
+  try {
+    assert.equal(hasSafeGitMetadata(repo), true);
+    for (const opts of [{}, { followSubmodules: true }]) {
+      const files = walkDir(repo, undefined, opts);
+      assert.equal(files.some((f) => f.endsWith("secret_ignored.ts")), true);
+      assert.equal(files.some((f) => f.endsWith("git_ignored.ts")), false);
+    }
+  } finally {
+    if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    if (prevParams === undefined) delete process.env.GIT_CONFIG_PARAMETERS;
+    else process.env.GIT_CONFIG_PARAMETERS = prevParams;
+  }
+
+  gitOk(repo, ["config", "core.excludesFile", extIgn]);
+  assert.equal(hasSafeGitMetadata(repo), false);
+  assert.equal(walkDir(repo).some((f) => f.endsWith("secret_ignored.ts")), true);
+});
+
+test("walkDir falls back when git is absent from PATH and alternates stay worktree-scoped", (t) => {
+  const root = tmpRepo("net-gitmeta-fallback");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = initCleanRepo(root, "repo");
+  const prevPath = process.env.PATH;
+  const prevPathWin = process.env.Path;
+  process.env.PATH = root;
+  process.env.Path = root;
+  try {
+    assert.equal(walkDir(repo, undefined, { followSubmodules: true }).some((f) => f.endsWith("ok.ts")), true);
+  } finally {
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
+    if (prevPathWin === undefined) delete process.env.Path;
+    else process.env.Path = prevPathWin;
+  }
+
+  assert.equal(resolvePointerTarget(repo, "ok.ts", false), null);
+  const wt = join(root, "wt");
+  gitOk(repo, ["worktree", "add", "-q", wt]);
+  const wtGitDir = join(repo, ".git", "worktrees", "wt");
+  mkdirSync(join(wtGitDir, "objects", "info"), { recursive: true });
+  mkdirSync(join(repo, ".git", "objects", "shared"), { recursive: true });
+  writeFileSync(join(wtGitDir, "objects", "info", "alternates"), "../../../objects/shared\n");
+  assert.equal(hasSafeGitMetadata(wt), true);
 });

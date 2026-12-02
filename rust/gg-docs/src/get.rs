@@ -242,7 +242,8 @@ mod tests {
         let root = dir.path().join("root");
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a\\b.md"), "backslash\n").unwrap();
-        std::fs::write(root.join("\\foo.md"), "lead\n").unwrap();
+        let lead = format!("{}/\\foo.md", root.display());
+        std::fs::write(&lead, "lead\n").unwrap();
         std::fs::write(root.join("a").join("b.md"), "nested\n").unwrap();
         assert_eq!(slice(&root, "a\\b.md", 1, None).unwrap(), "backslash\n");
         assert_eq!(slice(&root, "\\foo.md", 1, None).unwrap(), "lead\n");

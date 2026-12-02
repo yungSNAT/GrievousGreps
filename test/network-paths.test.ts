@@ -336,7 +336,8 @@ test("isSameShareTarget handles UNC edge cases and long .. sequences in linear t
 
 test("safe-fs covers UNC segment mismatch, splitSteps roots and readOpenFlags", () => {
   assert.equal(containedRelativeParts("//0.0.0.0/share/a", "//0.0.0.0/share/b/x"), null);
-  assert.deepEqual(containedRelativeParts("//0.0.0.0/share/A", "//0.0.0.0/share/a/x"), ["x"]);
+  assert.deepEqual(containedRelativeParts("//0.0.0.0/share/A", "//0.0.0.0/share/a/x", "\\"), ["x"]);
+  assert.equal(containedRelativeParts("//0.0.0.0/share/A", "//0.0.0.0/share/a/x", "/"), null);
   assert.equal(readOpenFlags({ O_NOFOLLOW: 4 }), constants.O_RDONLY | 4);
   assert.equal(readOpenFlags({}), constants.O_RDONLY);
 

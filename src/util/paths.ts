@@ -23,7 +23,7 @@
  * on posix, which is what guarantees an existing Mac/Linux graph is byte-identical
  * across this change.
  */
-import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 
 /** Platform separators → `/`. Identity on posix. */
 export function toPosixPath(p: string): string {
@@ -94,12 +94,23 @@ export function normalizeUncPrefix(p: string): string {
   return /^[\\/]{2}\?[\\/]unc[\\/]/i.test(p) ? `//${p.slice(8).replaceAll("\\", "/")}` : p;
 }
 
-export function parseUncShare(p: string): { share: string; rest: string[] } | null {
-  const norm = p.trim().replaceAll("\\", "/");
+function isWinStyleUnc(t: string, pathSep: string): boolean {
+  return pathSep === "\\"
+    || t.startsWith("\\\\")
+    || t.startsWith("\\/")
+    || t.startsWith("/\\")
+    || /^[\\/]{2}\?[\\/]unc[\\/]/i.test(t);
+}
+
+const BAD_UNC_SEG = new Set(["", ".", ".."]);
+
+export function parseUncShare(p: string, pathSep: string = sep): { share: string; rest: string[] } | null {
+  const t = p.trim();
+  const norm = isWinStyleUnc(t, pathSep) ? normalizeUncPrefix(t).replaceAll("\\", "/") : t;
   if (!norm.startsWith("//")) return null;
-  const body = norm.slice(0, 8).toLowerCase() === "//?/unc/" ? norm.slice(8) : norm.slice(2);
-  const [server, share, ...tail] = body.split("/");
-  if (!server || !share || server === "." || server === ".." || server === "?" || share === "." || share === "..") return null;
+  const body = norm.slice(2);
+  const [server = "", share = "", ...tail] = body.split("/");
+  if (BAD_UNC_SEG.has(server) || server === "?" || BAD_UNC_SEG.has(share)) return null;
   const rest: string[] = [];
   for (const seg of tail) {
     if (!seg || seg === ".") continue;
@@ -113,11 +124,14 @@ export function parseUncShare(p: string): { share: string; rest: string[] } | nu
   return { share: `${server.toLowerCase()}/${share.toLowerCase()}`, rest };
 }
 
-export function sameShareParts(base: string, target: string): string[] | null {
-  const b = parseUncShare(base);
-  const t = parseUncShare(target);
+export function sameShareParts(base: string, target: string, pathSep: string = sep): string[] | null {
+  const b = parseUncShare(base, pathSep);
+  const t = parseUncShare(target, pathSep);
   if (!b || !t || b.share !== t.share || t.rest.length < b.rest.length) return null;
-  if (!b.rest.every((seg, i) => t.rest[i].toLowerCase() === seg.toLowerCase())) return null;
+  const eq = pathSep === "\\"
+    ? (a: string, c: string) => a.toLowerCase() === c.toLowerCase()
+    : (a: string, c: string) => a === c;
+  if (!b.rest.every((seg, i) => eq(t.rest[i], seg))) return null;
   return t.rest.slice(b.rest.length);
 }
 
@@ -129,9 +143,11 @@ export function isSameShareTarget(base: string, target: string): boolean {
 const DEFAULT_JOIN_API: Pick<typeof posix, "join" | "sep"> = { join, sep };
 
 function splitUncPrefix(base: string, pathSep: string): { root: string; rest: string[] } | null {
-  const unc = parseUncShare(base);
+  const unc = parseUncShare(base, pathSep);
   if (!unc) return null;
-  const [srv, sh] = normalizeUncPrefix(base.trim()).slice(2).split(/[\\/]/);
+  const t = base.trim();
+  const norm = isWinStyleUnc(t, pathSep) ? normalizeUncPrefix(t).replaceAll("\\", "/") : t;
+  const [srv, sh] = norm.slice(2).split("/");
   return { root: `${pathSep}${pathSep}${srv}${pathSep}${sh}`, rest: unc.rest };
 }
 
@@ -160,17 +176,42 @@ export function resolvePreservingRoot(base: string): string {
   return unc.rest.length > 0 ? `${unc.root}${sep}${unc.rest.join(sep)}` : unc.root;
 }
 
+function relativePartsUnderShare(baseRest: string[], target: string, pathSep: string): string[] | null {
+  const pathMod = pathSep === "\\" ? win32 : posix;
+  if (pathMod.isAbsolute(target) || (pathSep === "\\" && /^[A-Za-z]:/.test(target))) return null;
+  const segs = (pathSep === "\\" ? target.split(/[\\/]+/) : target.split("/")).filter((s) => s !== "" && s !== ".");
+  const cur = [...baseRest];
+  for (const seg of segs) {
+    if (seg === "..") {
+      if (cur.length === 0) return null;
+      cur.pop();
+    } else {
+      cur.push(seg);
+    }
+  }
+  if (cur.length < baseRest.length) return null;
+  const eq = pathSep === "\\"
+    ? (a: string, c: string) => a.toLowerCase() === c.toLowerCase()
+    : (a: string, c: string) => a === c;
+  if (!baseRest.every((seg, i) => eq(cur[i], seg))) return null;
+  return cur.slice(baseRest.length);
+}
+
 /**
  * Lexical path segments from `base` to `target`, or null when `target` is a
  * disallowed network target, contains a null byte or escapes `base`. Checks UNC
  * shares lexically first so POSIX `resolve("//server/share")` cannot collapse `//`.
  */
-export function containedRelativeParts(base: string, target: string): string[] | null {
+export function containedRelativeParts(base: string, target: string, pathSep: string = sep): string[] | null {
   if (!base || !target || base.includes("\0") || target.includes("\0")) return null;
-  if (isNetworkPath(target)) return sameShareParts(base, target);
-  if (isNetworkPath(base) && isAbsolute(target)) return null;
-  const root = resolve(normalizeUncPrefix(base));
-  const rel = relative(root, resolve(root, normalizeUncPrefix(target)));
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
-  return rel === "" ? [] : rel.split(sep);
+  if (isNetworkPath(target)) return sameShareParts(base, target, pathSep);
+  if (isNetworkPath(base)) {
+    const b = parseUncShare(base, pathSep);
+    return b ? relativePartsUnderShare(b.rest, target, pathSep) : null;
+  }
+  const pathMod = pathSep === "\\" ? win32 : posix;
+  const root = pathMod.resolve(normalizeUncPrefix(base));
+  const rel = pathMod.relative(root, pathMod.resolve(root, normalizeUncPrefix(target)));
+  if (rel === ".." || rel.startsWith(`..${pathSep}`) || pathMod.isAbsolute(rel)) return null;
+  return rel === "" ? [] : rel.split(pathSep);
 }
