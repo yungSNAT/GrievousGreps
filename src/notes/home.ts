@@ -34,7 +34,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { readCommonGitDir, readGitDirPointer, readSmall } from "../util/safe-fs.js";
+import { isNetworkPath } from "../util/paths.js";
+import { readCommonGitDir, readGitDirPointer, readSmall, safeRealpath } from "../util/safe-fs.js";
 import { readJson, writeJsonAtomic } from "../util/state.js";
 import { readBranchCache } from "./branches.js";
 import { hasRepoTrail, learningFiles, learningsDir } from "./repo-trail.js";
@@ -56,12 +57,17 @@ export function shownPath(p: string): string {
 /* reading git without git                                                    */
 /* -------------------------------------------------------------------------- */
 
+function hasGitEntry(dir: string): boolean {
+  const st = lstatSync(join(dir, ".git"), { throwIfNoEntry: false });
+  return Boolean(st && (st.isDirectory() || st.isFile()));
+}
+
 /** The nearest folder at or above `start` holding a `.git` (folder or file), or null outside git. */
 export function checkoutRoot(start: string): string | null {
+  if (!start || isNetworkPath(start)) return null;
   let dir = resolve(start);
   for (;;) {
-    const st = lstatSync(join(dir, ".git"), { throwIfNoEntry: false });
-    if (st && !st.isSymbolicLink()) return dir;
+    if (hasGitEntry(dir)) return dir;
     const up = dirname(dir);
     if (up === dir) return null;
     dir = up;
@@ -85,7 +91,10 @@ function gitDirs(checkout: string): GitDirs | null {
   const dot = join(checkout, ".git");
   try {
     const st = lstatSync(dot);
-    if (st.isDirectory()) return { gitDir: dot, commonDir: dot };
+    if (st.isDirectory()) {
+      const safe = safeRealpath(dot);
+      return { gitDir: safe, commonDir: safe };
+    }
     if (!st.isFile()) return null;
     const gitDir = readGitDirPointer(dot, checkout);
     const commonDir = gitDir ? readCommonGitDir(gitDir) : null;
@@ -232,7 +241,7 @@ export function repoPlace(start: string, env: NodeJS.ProcessEnv = process.env): 
   const dirs = top ? gitDirs(top) : null;
   const cfg = dirs ? readSmall(join(dirs.commonDir, "config")) : null;
   const url = cfg === null ? null : remoteUrl(cfg);
-  const checkout = top ?? resolve(start);
+  const checkout = top ?? (isNetworkPath(start) ? start : resolve(start));
   const fresh = (url && keyFromRemote(url)) || pathKey(top ? mainCheckout(top, dirs) : checkout);
   const key = existsSync(keyDir(home, fresh)) ? fresh : (readIndex(home).aliases[fresh] ?? fresh);
   return { checkout, git: top !== null, key, dir: keyDir(home, key) };
@@ -352,6 +361,7 @@ const MAX_CHILDREN = 64;
 
 /** The git checkouts directly inside a folder that isn't one: a workspace's repos. */
 export function childCheckouts(dir: string): string[] {
+  if (!dir || isNetworkPath(dir)) return [];
   let names: string[];
   try {
     names = readdirSync(dir, { withFileTypes: true })
@@ -363,7 +373,7 @@ export function childCheckouts(dir: string): string[] {
   }
   return names
     .map((n) => join(dir, n))
-    .filter((d) => existsSync(join(d, ".git")))
+    .filter(hasGitEntry)
     .slice(0, MAX_CHILDREN);
 }
 
@@ -374,7 +384,7 @@ export function childCheckouts(dir: string): string[] {
  */
 export function notePlaces(dir: string, env: NodeJS.ProcessEnv = process.env): RepoPlace[] {
   const here = repoPlace(dir, env);
-  const places = [here, ...(here.git ? [] : childCheckouts(here.checkout).map((c) => repoPlace(c, env)))];
+  const places = [here, ...(here.git || isNetworkPath(dir) ? [] : childCheckouts(here.checkout).map((c) => repoPlace(c, env)))];
   const seen = new Set<string>();
   return places.filter((p) => !seen.has(p.key) && seen.add(p.key));
 }

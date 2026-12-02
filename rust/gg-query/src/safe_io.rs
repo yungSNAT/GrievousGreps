@@ -37,6 +37,48 @@ fn prepend_steps(queue: &mut VecDeque<WalkStep>, steps: VecDeque<WalkStep>) {
     }
 }
 
+fn follow_symlink_step(
+    next: &Path,
+    cur: &mut PathBuf,
+    queue: &mut VecDeque<WalkStep>,
+    hops: &mut usize,
+    leaf_is_symlink: &mut bool,
+) -> io::Result<()> {
+    if queue.is_empty() {
+        *leaf_is_symlink = true;
+    }
+    *hops += 1;
+    if *hops > MAX_SYMLINK_HOPS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "symbolic link loop",
+        ));
+    }
+    let target = fs::read_link(next)?;
+    if crate::crate_source::is_network_path(&target) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing network symbolic link",
+        ));
+    }
+    if target.is_absolute() {
+        let (root, steps) = split_abs_steps(&target);
+        *cur = root;
+        prepend_steps(queue, steps);
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if target.has_root() {
+        let (root, steps) = split_abs_steps(&cur.join(&target));
+        *cur = root;
+        prepend_steps(queue, steps);
+        return Ok(());
+    }
+    let (_, steps) = split_abs_steps(&target);
+    prepend_steps(queue, steps);
+    Ok(())
+}
+
 pub(crate) fn resolve_dir_no_network(dir: &Path) -> io::Result<(PathBuf, bool)> {
     if crate::crate_source::is_network_path(dir) {
         return Err(io::Error::new(
@@ -44,11 +86,7 @@ pub(crate) fn resolve_dir_no_network(dir: &Path) -> io::Result<(PathBuf, bool)> 
             "refusing network path",
         ));
     }
-    let abs = if dir.is_absolute() {
-        dir.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(dir)
-    };
+    let abs = std::path::absolute(dir)?;
     let (mut cur, mut queue) = split_abs_steps(&abs);
     let mut hops = 0usize;
     let mut leaf_is_symlink = false;
@@ -60,41 +98,16 @@ pub(crate) fn resolve_dir_no_network(dir: &Path) -> io::Result<(PathBuf, bool)> 
             WalkStep::Normal(seg) => {
                 let next = cur.join(&seg);
                 let meta = fs::symlink_metadata(&next)?;
-                if !meta.file_type().is_symlink() {
-                    cur = next;
-                    continue;
-                }
-                if queue.is_empty() {
-                    leaf_is_symlink = true;
-                }
-                hops += 1;
-                if hops > MAX_SYMLINK_HOPS {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "symbolic link loop",
-                    ));
-                }
-                let target = fs::read_link(&next)?;
-                if crate::crate_source::is_network_path(&target) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "refusing network symbolic link",
-                    ));
-                }
-                if target.is_absolute() {
-                    let (root, steps) = split_abs_steps(&target);
-                    cur = root;
-                    prepend_steps(&mut queue, steps);
+                if meta.file_type().is_symlink() {
+                    follow_symlink_step(
+                        &next,
+                        &mut cur,
+                        &mut queue,
+                        &mut hops,
+                        &mut leaf_is_symlink,
+                    )?;
                 } else {
-                    #[cfg(windows)]
-                    if target.has_root() {
-                        let (root, steps) = split_abs_steps(&cur.join(&target));
-                        cur = root;
-                        prepend_steps(&mut queue, steps);
-                        continue;
-                    }
-                    let (_, steps) = split_abs_steps(&target);
-                    prepend_steps(&mut queue, steps);
+                    cur = next;
                 }
             }
         }
@@ -451,27 +464,6 @@ mod tests {
 
         symlink(outside.join("secret.ts"), root.join("leaf-link.ts")).expect("leaf");
         symlink(&outside, root.join("dir-link")).expect("dir");
-        let unc_root = tmp.path().join("unc-root");
-        symlink("\\\\0.0.0.0\\share\\ws", &unc_root).expect("unc root");
-        assert!(anchor_root(&unc_root).is_err());
-        let hop2 = tmp.path().join("hop2");
-        let hop1 = tmp.path().join("hop1");
-        symlink("\\\\0.0.0.0\\share\\ws", &hop2).expect("hop2");
-        symlink("hop2", &hop1).expect("hop1");
-        assert!(anchor_root(&hop1).is_err());
-        let via_sub = tmp.path().join("via-sub");
-        symlink(unc_root.join("target"), &via_sub).expect("via_sub");
-        assert!(anchor_root(&via_sub).is_err());
-        assert!(anchor_root(&unc_root.join("target")).is_err());
-        let cyc_a = tmp.path().join("cyc-a");
-        let cyc_b = tmp.path().join("cyc-b");
-        symlink(&cyc_b, &cyc_a).expect("cyc_a");
-        symlink(&cyc_a, &cyc_b).expect("cyc_b");
-        assert!(anchor_root(&cyc_a).is_err());
-        let dot_link = tmp.path().join("dot-root");
-        symlink("./ws/../ws", &dot_link).expect("dot root");
-        assert!(anchor_root(&dot_link).is_ok());
-        assert!(anchor_root(std::path::Path::new(".")).is_ok());
         assert!(read_contained_to_string(&root, "leaf-link.ts", None).is_none());
         assert!(read_contained_to_string(&root, "dir-link/secret.ts", None).is_none());
 
@@ -489,6 +481,58 @@ mod tests {
             .expect("mkfifo");
         assert!(status.success());
         assert!(read_contained_to_string(&fifo_root, "pipe.txt", None).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_unc_dotdot_and_cyclic_symlinks_on_unix() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempdir().expect("tmp");
+        let real_ws = tmp.path().join("ws");
+        fs::create_dir_all(&real_ws).expect("ws");
+        let unc_root = tmp.path().join("unc-root");
+        symlink("\\\\0.0.0.0\\share\\ws", &unc_root).expect("unc root");
+        assert!(anchor_root(&unc_root).is_err());
+        assert!(anchor_root(&unc_root.join("..").join("ws")).is_err());
+
+        let hop2 = tmp.path().join("hop2");
+        let hop1 = tmp.path().join("hop1");
+        symlink("\\\\0.0.0.0\\share\\ws", &hop2).expect("hop2");
+        symlink("hop2", &hop1).expect("hop1");
+        assert!(anchor_root(&hop1).is_err());
+
+        let via_sub = tmp.path().join("via-sub");
+        symlink(unc_root.join("target"), &via_sub).expect("via_sub");
+        assert!(anchor_root(&via_sub).is_err());
+        assert!(anchor_root(&unc_root.join("target")).is_err());
+
+        let cyc_a = tmp.path().join("cyc-a");
+        let cyc_b = tmp.path().join("cyc-b");
+        symlink(&cyc_b, &cyc_a).expect("cyc_a");
+        symlink(&cyc_a, &cyc_b).expect("cyc_b");
+        assert!(anchor_root(&cyc_a).is_err());
+
+        let dot_link = tmp.path().join("dot-root");
+        symlink("./ws/../ws", &dot_link).expect("dot root");
+        assert!(anchor_root(&dot_link).is_ok());
+        assert!(anchor_root(std::path::Path::new(".")).is_ok());
+    }
+
+    #[test]
+    fn resolve_dir_no_network_rejects_direct_network_inputs() {
+        for bad in [
+            "\\\\0.0.0.0\\share\\repo",
+            "//0.0.0.0/share/repo",
+            "\\\\.\\pipe\\x",
+            "\\??\\UNC\\0.0.0.0\\share\\repo",
+            "smb://0.0.0.0/share/repo",
+            "cifs://0.0.0.0/share/repo",
+            "nfs://0.0.0.0/share/repo",
+            "file://0.0.0.0/share/repo",
+        ] {
+            assert!(super::resolve_dir_no_network(std::path::Path::new(bad)).is_err());
+        }
     }
 
     #[cfg(windows)]

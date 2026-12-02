@@ -7,29 +7,28 @@ use gg_query::crate_source::{CrateSourceArgs, ResolutionStatus, resolve_crate_so
 use gg_query::freshness::probe_query_index;
 use tempfile::tempdir;
 
-#[test]
-fn crate_source_refuses_explicit_network_lockfile_and_unc_gitdir() {
-    let tmp = tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    fs::create_dir_all(&repo).unwrap();
+fn write_git_dep_fixture(repo: &Path, rev_dir: &Path, gitdir_line: &str) {
+    fs::create_dir_all(repo).unwrap();
+    fs::create_dir_all(rev_dir).unwrap();
     fs::write(
         repo.join("Cargo.lock"),
         "[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\nsource = \"git+https://github.com/example/dep#0123456789abcdef0123456789abcdef01234567\"\n",
     )
     .unwrap();
+    fs::write(rev_dir.join(".git"), gitdir_line).unwrap();
+}
 
+#[test]
+fn crate_source_refuses_explicit_network_lockfile_and_unc_gitdir() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
     let cargo_home = tmp.path().join("cargo");
     let rev_dir = cargo_home
         .join("git")
         .join("checkouts")
         .join("dep-abc")
         .join("0123456");
-    fs::create_dir_all(&rev_dir).unwrap();
-    fs::write(
-        rev_dir.join(".git"),
-        "gitdir: \\\\0.0.0.0\\share\\dep\\.git\n",
-    )
-    .unwrap();
+    write_git_dep_fixture(&repo, &rev_dir, "gitdir: \\\\0.0.0.0\\share\\dep\\.git\n");
 
     for net_lf in [
         "\\\\0.0.0.0\\share\\Cargo.lock",
@@ -59,7 +58,19 @@ fn crate_source_refuses_explicit_network_lockfile_and_unc_gitdir() {
     })
     .unwrap();
     assert_eq!(report.matches[0].status, ResolutionStatus::NotCached);
+}
 
+#[test]
+fn crate_source_allows_valid_relative_gitdir_and_explicit_lockfile() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let cargo_home = tmp.path().join("cargo");
+    let rev_dir = cargo_home
+        .join("git")
+        .join("checkouts")
+        .join("dep-abc")
+        .join("0123456");
+    write_git_dep_fixture(&repo, &rev_dir, "gitdir: ../../valid-git\n");
     let valid_git = cargo_home.join("git").join("valid-git");
     fs::create_dir_all(&valid_git).unwrap();
     fs::write(
@@ -67,7 +78,6 @@ fn crate_source_refuses_explicit_network_lockfile_and_unc_gitdir() {
         "0123456789abcdef0123456789abcdef01234567\n",
     )
     .unwrap();
-    fs::write(rev_dir.join(".git"), "gitdir: ../../valid-git\n").unwrap();
     let explicit_ok = resolve_crate_source(&CrateSourceArgs {
         crate_name: "dep",
         repo: &repo,
@@ -77,6 +87,25 @@ fn crate_source_refuses_explicit_network_lockfile_and_unc_gitdir() {
     })
     .unwrap();
     assert_eq!(explicit_ok.matches[0].status, ResolutionStatus::NotCached);
+}
+
+fn plant_dir_link(outside: &Path, link: &Path, unc_target: &str) {
+    #[cfg(unix)]
+    {
+        let _ = outside;
+        std::os::unix::fs::symlink(unc_target, link).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let _ = unc_target;
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(outside)
+            .status()
+            .expect("mklink");
+        assert!(st.success());
+    }
 }
 
 #[test]
@@ -90,43 +119,18 @@ fn crate_source_refuses_intermediate_directory_symlinks_on_lockfile_and_git_ref(
         .join("dep-abc")
         .join("0123456");
     let git_dir = cargo_home.join("git").join("db");
-    fs::create_dir_all(&repo).unwrap();
     fs::create_dir_all(git_dir.join("refs").join("heads")).unwrap();
-    fs::create_dir_all(&rev_dir).unwrap();
-    fs::write(
-        repo.join("Cargo.lock"),
-        "[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\nsource = \"git+https://github.com/example/dep#0123456789abcdef0123456789abcdef01234567\"\n",
-    )
-    .unwrap();
+    write_git_dep_fixture(&repo, &rev_dir, "gitdir: ../../db\n");
     fs::write(git_dir.join("HEAD"), "ref: refs/heads/symdir/main\n").unwrap();
-    fs::write(rev_dir.join(".git"), "gitdir: ../../db\n").unwrap();
 
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\sub", repo.join("symdir")).unwrap();
-        std::os::unix::fs::symlink(
-            "\\\\0.0.0.0\\share\\heads",
-            git_dir.join("refs").join("heads").join("symdir"),
-        )
-        .unwrap();
-    }
-    #[cfg(windows)]
-    {
-        let outside = tmp.path().join("outside");
-        fs::create_dir_all(&outside).unwrap();
-        for (link, target) in [
-            (repo.join("symdir"), &outside),
-            (git_dir.join("refs").join("heads").join("symdir"), &outside),
-        ] {
-            let st = std::process::Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(&link)
-                .arg(target)
-                .status()
-                .expect("mklink");
-            assert!(st.success());
-        }
-    }
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    plant_dir_link(&outside, &repo.join("symdir"), "\\\\0.0.0.0\\share\\sub");
+    plant_dir_link(
+        &outside,
+        &git_dir.join("refs").join("heads").join("symdir"),
+        "\\\\0.0.0.0\\share\\heads",
+    );
 
     let err = resolve_crate_source(&CrateSourceArgs {
         crate_name: "dep",

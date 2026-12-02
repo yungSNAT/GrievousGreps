@@ -36,11 +36,10 @@
  */
 import { existsSync, lstatSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { isNetworkPath } from "../util/paths.js";
 import { ASK_INDEX_FILE } from "../ask/index-file.js";
 import { VECTORS_FILE } from "../ask/vectors.js";
 import { CACHE_DIR, assertRealContextDir, contextDirFor } from "../context/node-file.js";
-import { copyFileInside, ensureDirInside, readGitDirPointer, readSmall, resolveInside } from "../util/safe-fs.js";
+import { copyFileInside, ensureDirInside, readCommonGitDir, readGitDirPointer, resolveInside, safeRealpath } from "../util/safe-fs.js";
 import { EXTRACT_CACHE_PREFIX } from "./extract-cache.js";
 import { FINGERPRINT_PREFIX } from "./fingerprint.js";
 import { GRAPH_DIR, wiringPath } from "./write.js";
@@ -70,16 +69,15 @@ export function seedDisabled(): boolean {
  */
 export function mainWorktreeRoot(root: string): string | null {
   try {
-    const dot = join(root, ".git");
+    const realRoot = safeRealpath(root);
+    const dot = join(realRoot, ".git");
     if (!lstatSync(dot).isFile()) return null;
-    const gitdir = readGitDirPointer(dot, root);
+    const gitdir = readGitDirPointer(dot, realRoot);
     if (!gitdir || basename(dirname(gitdir)) !== "worktrees") return null;
-    const rel = readSmall(join(gitdir, "commondir"), 4096)?.trim();
-    if (!rel || isNetworkPath(rel)) return null;
-    const common = resolve(gitdir, rel);
-    if (basename(common) !== ".git" || !statSync(common).isDirectory()) return null;
+    const common = readCommonGitDir(gitdir, true);
+    if (!common || basename(common) !== ".git" || !lstatSync(common).isDirectory()) return null;
     const main = dirname(common);
-    if (resolve(main) === resolve(root)) return null;
+    if (main === realRoot) return null;
     return main;
   } catch {
     // No `.git` at all, an unreadable one, a `commondir` that doesn't exist: all of

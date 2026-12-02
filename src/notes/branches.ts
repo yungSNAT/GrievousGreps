@@ -16,9 +16,10 @@
  * and so does one whose pull request was closed.
  */
 import { execFileSync, spawn } from "../util/program.js";
-import { lstatSync, readdirSync, statSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { readCommonGitDir, readGitDirPointer } from "../util/safe-fs.js";
+import { isNetworkPath } from "../util/paths.js";
+import { readCommonGitDir, readGitDirPointer, safeRealpath } from "../util/safe-fs.js";
 import { brand } from "../brand.js";
 import { graftCliPath } from "../claude/paths.js";
 import { cacheDir, readJson, writeJsonAtomic } from "../util/state.js";
@@ -245,10 +246,11 @@ export function refreshBranches(
 
 /** The checkout's shared git dir: `.git`, or for a linked worktree the main one's. Read, never spawned. */
 function commonGitDir(repo: string): string | null {
+  if (!repo || isNetworkPath(repo)) return null;
   const dot = join(repo, ".git");
   try {
     const st = lstatSync(dot);
-    if (st.isDirectory()) return dot;
+    if (st.isDirectory()) return safeRealpath(dot);
     if (!st.isFile()) return null;
     const gitDir = readGitDirPointer(dot, repo);
     return gitDir ? readCommonGitDir(gitDir) : null;
@@ -269,14 +271,19 @@ export function refsStamp(repo: string): string {
   let newest = 0;
   const walk = (p: string, depth: number) => {
     try {
-      const st = statSync(p);
+      const st = lstatSync(p);
+      if (st.isSymbolicLink()) return;
       newest = Math.max(newest, st.mtimeMs);
       if (st.isDirectory() && depth < 6) for (const e of readdirSync(p)) walk(join(p, e), depth + 1);
     } catch {
       /* gone, or never there */
     }
   };
-  walk(join(dir, "refs", "remotes"), 0);
+  try {
+    if (lstatSync(join(dir, "refs")).isDirectory()) walk(join(dir, "refs", "remotes"), 0);
+  } catch {
+    /* no refs */
+  }
   for (const f of ["packed-refs", "FETCH_HEAD"]) walk(join(dir, f), 6);
   return String(Math.round(newest));
 }

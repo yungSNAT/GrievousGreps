@@ -120,10 +120,10 @@ export interface WalkOptions {
  * raise after git fails. Internal symlink policy is not decided here.
  */
 export function canonicalWalkRoot(dir: string): string {
+  const real = safeRealpath(dir, true);
   const abs = resolve(dir);
-  const real = safeRealpath(abs, true);
   if (real === abs) return abs;
-  return statSync(real, { throwIfNoEntry: false })?.isDirectory() ? real : abs;
+  return lstatSync(real, { throwIfNoEntry: false })?.isDirectory() ? real : abs;
 }
 
 function escapedCanonical(canonical: string, abs: string): boolean {
@@ -157,8 +157,8 @@ export function walkDir(
   includes?: ReadonlySet<string>,
   opts: WalkOptions = {},
 ): string[] {
+  const root = canonicalWalkRoot(dir);
   const requested = resolve(dir);
-  const root = canonicalWalkRoot(requested);
   const files = gitVisibleFiles(root, includes, opts) ?? walkFilesystem(root, includes);
   return remapWalkPaths(requested, root, files);
 }

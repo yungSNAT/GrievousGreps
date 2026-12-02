@@ -34,7 +34,7 @@ fn network_path_detection_handles_local_verbatim_and_unc_variants() {
 }
 
 #[test]
-fn contained_canonical_rejects_network_escapes_and_intermediate_symlinks() {
+fn contained_canonical_rejects_network_shares_and_escapes() {
     let tmp = tempdir().unwrap();
     let bound = tmp.path();
     fs::write(bound.join("regular"), "not a dir").unwrap();
@@ -61,6 +61,27 @@ fn contained_canonical_rejects_network_escapes_and_intermediate_symlinks() {
         )
         .is_none()
     );
+    assert!(contained_canonical(Path::new("Cargo.lock"), Path::new("smb://0.0.0.0/share")).is_none());
+    assert!(contained_canonical(Path::new("../outside/Cargo.lock"), bound).is_none());
+    assert!(contained_canonical(Path::new("/outside/Cargo.lock"), bound).is_none());
+    assert!(
+        contained_canonical(
+            Path::new("\\\\?\\GlobalRoot\\share\\Cargo.lock"),
+            Path::new("\\\\?\\GlobalRoot\\share"),
+        )
+        .is_none()
+    );
+    assert!(contained_canonical(Path::new("..\\outside\\Cargo.lock"), bound).is_none());
+    assert!(contained_canonical(Path::new("D:\\outside\\Cargo.lock"), bound).is_none());
+    assert!(contained_canonical(&bound.join("regular").join("Cargo.lock"), bound).is_none());
+    assert!(contained_canonical(Path::new("missing.lock"), bound).is_none());
+}
+
+#[test]
+fn contained_canonical_and_share_checks_handle_symlinks_and_relative_boundaries() {
+    let tmp = tempdir().unwrap();
+    let bound = tmp.path();
+
     assert!(is_same_share_candidate(
         Path::new("//0.0.0.0/share/repo/Cargo.lock"),
         Path::new("\\\\?\\UNC\\0.0.0.0\\share\\./repo"),
@@ -81,19 +102,18 @@ fn contained_canonical_rejects_network_escapes_and_intermediate_symlinks() {
         Path::new("\\\\.\\pipe\\x"),
         Path::new("\\\\.\\pipe"),
     ));
-    assert!(contained_canonical(Path::new("../outside/Cargo.lock"), bound).is_none());
-    assert!(contained_canonical(Path::new("/outside/Cargo.lock"), bound).is_none());
-    assert!(
-        contained_canonical(
-            Path::new("\\\\?\\GlobalRoot\\share\\Cargo.lock"),
-            Path::new("\\\\?\\GlobalRoot\\share"),
-        )
-        .is_none()
-    );
-    assert!(contained_canonical(Path::new("..\\outside\\Cargo.lock"), bound).is_none());
-    assert!(contained_canonical(Path::new("D:\\outside\\Cargo.lock"), bound).is_none());
-    assert!(contained_canonical(&bound.join("regular").join("Cargo.lock"), bound).is_none());
-    assert!(contained_canonical(Path::new("missing.lock"), bound).is_none());
+
+    if Path::new("Cargo.toml").is_file() {
+        assert!(contained_canonical(Path::new("Cargo.toml"), Path::new(".")).is_some());
+        if let Some(name) = std::env::current_dir()
+            .ok()
+            .and_then(|d| d.file_name().map(|n| n.to_os_string()))
+        {
+            let parent_rel = Path::new("..").join(name);
+            assert!(contained_canonical(Path::new("Cargo.toml"), &parent_rel).is_some());
+        }
+    }
+    assert!(contained_canonical(Path::new("\\outside\\Cargo.lock"), Path::new("repo")).is_none());
 
     #[cfg(unix)]
     {
@@ -108,10 +128,7 @@ fn contained_canonical_rejects_network_escapes_and_intermediate_symlinks() {
 }
 
 #[test]
-fn unc_parsing_and_relative_containment_handle_case_and_mixed_slashes() {
-    let tmp = tempdir().unwrap();
-    let bound = tmp.path();
-
+fn unc_parsing_rejects_malformed_shares() {
     assert!(is_same_share_candidate(
         Path::new("\\\\?\\UNC\\HOST\\Share\\Repo\\Sub\\Cargo.lock"),
         Path::new("//host/share/repo/sub"),
@@ -135,6 +152,10 @@ fn unc_parsing_and_relative_containment_handle_case_and_mixed_slashes() {
             "expected invalid UNC self: {bad_unc}"
         );
     }
+}
+
+#[test]
+fn contained_canonical_handles_unc_boundaries_and_windows_case() {
     assert!(
         contained_canonical(
             Path::new("../other/Cargo.lock"),
@@ -149,18 +170,21 @@ fn unc_parsing_and_relative_containment_handle_case_and_mixed_slashes() {
         )
         .is_none()
     );
-    assert!(contained_canonical(Path::new("smb://0.0.0.0/share/Cargo.lock"), bound).is_none());
+    let tmp = tempdir().unwrap();
+    assert!(
+        contained_canonical(Path::new("smb://0.0.0.0/share/Cargo.lock"), tmp.path()).is_none()
+    );
 
     #[cfg(windows)]
     {
         use super::{normalize_lexical, strip_lexical_base};
 
-        let sub = bound.join("CaseSub");
+        let sub = tmp.path().join("CaseSub");
         fs::create_dir_all(&sub).unwrap();
         let lock = sub.join("Cargo.lock");
         fs::write(&lock, "").unwrap();
         let upper_lock = Path::new(&lock.to_string_lossy().to_ascii_uppercase()).to_path_buf();
-        assert!(contained_canonical(&upper_lock, bound).is_some());
+        assert!(contained_canonical(&upper_lock, tmp.path()).is_some());
 
         let unc_bound = normalize_lexical(Path::new("//HOST/Share/Repo")).unwrap();
         let unc_cand =

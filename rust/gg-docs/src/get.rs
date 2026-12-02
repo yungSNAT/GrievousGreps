@@ -3,38 +3,46 @@
 use std::fs;
 use std::path::Path;
 
+fn is_sep(b: u8) -> bool {
+    matches!(b, b'/' | b'\\')
+}
+
+fn is_local_verbatim(b: &[u8]) -> bool {
+    matches!(
+        b,
+        [_, _, b'?', s, drive, b':', ..]
+            if is_sep(*s) && drive.is_ascii_alphabetic() && b.get(6).is_none_or(|&c| is_sep(c))
+    )
+}
+
+fn has_net_scheme(b: &[u8]) -> bool {
+    if ["smb://", "cifs://", "nfs://"]
+        .iter()
+        .any(|p| b.len() >= p.len() && b[..p.len()].eq_ignore_ascii_case(p.as_bytes()))
+    {
+        return true;
+    }
+    b.len() >= 7 && b[..7].eq_ignore_ascii_case(b"file://") && b.get(7).is_none_or(|&c| !is_sep(c))
+}
+
 pub(crate) fn is_network_path(path: &Path) -> bool {
     let raw = path.to_string_lossy();
     let b = raw.trim().as_bytes();
-    let sep = |c: u8| matches!(c, b'/' | b'\\');
-    if b.len() >= 2 && sep(b[0]) && sep(b[1]) {
-        return !(b.len() >= 6
-            && b[2] == b'?'
-            && sep(b[3])
-            && b[4].is_ascii_alphabetic()
-            && b[5] == b':'
-            && (b.len() == 6 || sep(b[6])));
+    if b.len() >= 2 && is_sep(b[0]) && is_sep(b[1]) {
+        return !is_local_verbatim(b);
     }
-    if b.len() >= 4 && sep(b[0]) && b[1] == b'?' && b[2] == b'?' && sep(b[3]) {
+    if matches!(b, [s0, b'?', b'?', s3, ..] if is_sep(*s0) && is_sep(*s3)) {
         return true;
     }
-    ["smb://", "cifs://", "nfs://"]
-        .iter()
-        .any(|p| b.len() >= p.len() && b[..p.len()].eq_ignore_ascii_case(p.as_bytes()))
-        || (b.len() >= 7
-            && b[..7].eq_ignore_ascii_case(b"file://")
-            && b.get(7).is_none_or(|&c| !sep(c)))
+    has_net_scheme(b)
 }
 
-fn resolve_contained(root: &Path, rel: &str) -> Result<std::path::PathBuf, String> {
-    let root = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let shown = || crate::index::shown(&root);
-    let outside = || format!("{rel}: outside {}", shown());
+fn clean_rel_parts(rel: &str) -> Option<Vec<&str>> {
     let has_drive_or_root = rel.starts_with(['/', '\\'])
         || (rel.as_bytes().get(1) == Some(&b':')
             && rel.as_bytes().first().is_some_and(u8::is_ascii_alphabetic));
     if is_network_path(Path::new(rel)) || has_drive_or_root || rel.contains('\0') {
-        return Err(outside());
+        return None;
     }
     let mut parts = Vec::new();
     for seg in rel.split(['/', '\\']) {
@@ -42,16 +50,19 @@ fn resolve_contained(root: &Path, rel: &str) -> Result<std::path::PathBuf, Strin
             continue;
         }
         if seg == ".." {
-            if parts.pop().is_none() {
-                return Err(outside());
-            }
+            parts.pop()?;
         } else {
             parts.push(seg);
         }
     }
-    if parts.is_empty() {
-        return Err(outside());
-    }
+    (!parts.is_empty()).then_some(parts)
+}
+
+fn resolve_contained(root: &Path, rel: &str) -> Result<std::path::PathBuf, String> {
+    let root = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let shown = || crate::index::shown(&root);
+    let outside = || format!("{rel}: outside {}", shown());
+    let parts = clean_rel_parts(rel).ok_or_else(outside)?;
     let mut cur = root.clone();
     for seg in parts {
         cur.push(seg);
@@ -61,8 +72,7 @@ fn resolve_contained(root: &Path, rel: &str) -> Result<std::path::PathBuf, Strin
         }
     }
     let full = fs::canonicalize(&cur).map_err(|e| format!("{rel}: {e}"))?;
-    let ok = full.starts_with(&root);
-    ok.then_some(full).ok_or_else(outside)
+    full.starts_with(&root).then_some(full).ok_or_else(outside)
 }
 
 /// Lines `from` (1-based) onwards of `rel` under `root`, at most `count` of them when given.

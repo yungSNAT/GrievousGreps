@@ -132,10 +132,10 @@ fn prefix_norm(prefix: std::path::PrefixComponent<'_>) -> String {
         .as_os_str()
         .to_string_lossy()
         .to_ascii_lowercase()
-        .replace('/', r"\");
-    if let Some(rest) = raw.strip_prefix(r"\\?\unc\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        .replace('/', "\\");
+    if let Some(rest) = raw.strip_prefix("\\\\?\\unc\\") {
+        format!("\\\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix("\\\\?\\") {
         rest.to_string()
     } else {
         raw
@@ -181,21 +181,41 @@ fn strip_lexical_base(
     same.then(|| cand.1[bound.1.len()..].to_vec())
 }
 
-pub(super) fn contained_canonical(candidate: &Path, boundary: &Path) -> Option<PathBuf> {
-    let joined = if !is_network_path(candidate) && candidate.is_relative() && !candidate.has_root()
-    {
-        boundary.join(candidate)
+fn is_plain_relative(path: &Path) -> bool {
+    !is_network_path(path)
+        && path.is_relative()
+        && !path.has_root()
+        && !matches!(path.components().next(), Some(Component::Prefix(_)))
+}
+
+fn resolve_lexical_pair(candidate: &Path, boundary: &Path) -> Option<(PathBuf, PathBuf)> {
+    let bound_kind = classify_path(boundary);
+    let abs_bound = match bound_kind {
+        NetKind::Local => std::path::absolute(boundary).ok()?,
+        NetKind::UncShare => boundary.to_path_buf(),
+        NetKind::OtherNetwork => return None,
+    };
+    let joined = if is_plain_relative(candidate) {
+        abs_bound.join(candidate)
+    } else if matches!(classify_path(candidate), NetKind::Local) {
+        std::path::absolute(candidate).ok()?
     } else {
         candidate.to_path_buf()
     };
-    match (classify_path(&joined), classify_path(boundary)) {
-        (NetKind::Local, NetKind::Local) => {}
-        (NetKind::UncShare, NetKind::UncShare) if is_same_share_candidate(&joined, boundary) => {}
-        _ => return None,
+    match (classify_path(&joined), bound_kind) {
+        (NetKind::Local, NetKind::Local) => Some((joined, abs_bound)),
+        (NetKind::UncShare, NetKind::UncShare) if is_same_share_candidate(&joined, &abs_bound) => {
+            Some((joined, abs_bound))
+        }
+        _ => None,
     }
-    let canon_bound = fs::canonicalize(boundary).ok()?;
+}
+
+pub(super) fn contained_canonical(candidate: &Path, boundary: &Path) -> Option<PathBuf> {
+    let (joined, abs_bound) = resolve_lexical_pair(candidate, boundary)?;
+    let canon_bound = fs::canonicalize(&abs_bound).ok()?;
     let cand_norm = normalize_lexical(&joined)?;
-    let bound_norm = normalize_lexical(boundary)?;
+    let bound_norm = normalize_lexical(&abs_bound)?;
     let canon_bound_norm = normalize_lexical(&canon_bound)?;
     let rel_parts = strip_lexical_base(&cand_norm, &bound_norm)
         .or_else(|| strip_lexical_base(&cand_norm, &canon_bound_norm))?;

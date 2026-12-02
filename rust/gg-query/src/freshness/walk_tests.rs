@@ -108,23 +108,35 @@ fn canonical_walk_root_rejects_network_and_unc_symlink_targets() {
     use super::canonical_walk_root;
     use std::path::Path;
     let tmp = tempdir().expect("tmp");
+    let real_dir = tmp.path().join("real-repo");
+    fs::create_dir_all(&real_dir).expect("mkdir real");
     let link = tmp.path().join("unc-root");
     std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\repo", &link).expect("symlink");
     assert_eq!(canonical_walk_root(&link), None);
     assert!(WalkContext::open(&link).is_none());
-    assert_eq!(
-        canonical_walk_root(Path::new("\\\\0.0.0.0\\share\\repo")),
-        None
-    );
-    assert!(WalkContext::open(Path::new("\\\\0.0.0.0\\share\\repo")).is_none());
+    assert_eq!(canonical_walk_root(&link.join("..").join("real-repo")), None);
+    for bad in [
+        "\\\\0.0.0.0\\share\\repo",
+        "//0.0.0.0/share/repo",
+        "\\\\.\\pipe\\x",
+        "smb://0.0.0.0/share/repo",
+    ] {
+        assert_eq!(canonical_walk_root(Path::new(bad)), None);
+        assert!(WalkContext::open(Path::new(bad)).is_none());
+    }
+}
 
+#[cfg(unix)]
+#[test]
+fn canonical_walk_root_rejects_multihop_cycles_and_resolves_local_dir_links() {
+    use super::canonical_walk_root;
+    let tmp = tempdir().expect("tmp");
     let hop1 = tmp.path().join("hop1");
     let hop2 = tmp.path().join("hop2");
     std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\hop", &hop2).expect("hop2");
     std::os::unix::fs::symlink("hop2", &hop1).expect("hop1");
     assert_eq!(canonical_walk_root(&hop1), None);
 
-    // Leaf/root symlink pointing through an intermediate directory symlink to UNC
     let sub_unc = tmp.path().join("sub-unc");
     let via_sub = tmp.path().join("via-sub");
     std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\evil", &sub_unc).expect("sub_unc");

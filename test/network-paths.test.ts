@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { tmpRepo, viaShare } from "./helpers.js";
 import { NETWORK_SAMPLES, plantSymlink } from "./network-paths-fixtures.js";
 import { isNetworkPath, isSameShareTarget, containedRelativeParts } from "../src/util/paths.js";
@@ -16,18 +16,19 @@ import {
   removeFileInside,
   resolveInside,
   resolveInsideReal,
+  safeRealpath,
   streamFileInside,
   writeFileInside,
 } from "../src/util/safe-fs.js";
-import { canonicalWalkRoot } from "../src/ingest/fs.js";
+import { canonicalWalkRoot, walkDir } from "../src/ingest/fs.js";
 import { extractDeploy, under } from "../src/graph/deploy.js";
 import { containedRealpath } from "../src/graph/crate-source-fs.js";
 import { resolveCrateSource } from "../src/graph/crate-source.js";
 import { indexFreshness } from "../src/context/check.js";
 import { fileReader } from "../src/blast/evidence.js";
 
-test("safe-fs refuses UNC, mixed-slash, device and network-URL targets", (t) => {
-  const repo = tmpRepo("net-safefs");
+test("safe-fs parses UNC share targets and containment cleanly", (t) => {
+  const repo = tmpRepo("net-safefs-parse");
   t.after(() => rmSync(repo, { recursive: true, force: true }));
 
   assert.equal(isNetworkPath("\\\\?\\C:\\repo\\a.ts"), false);
@@ -59,7 +60,11 @@ test("safe-fs refuses UNC, mixed-slash, device and network-URL targets", (t) => 
   assert.equal(containedRelativeParts("\\\\?\\UNC\\0.0.0.0\\share\\repo", "../../evil.txt"), null);
   assert.deepEqual(containedRelativeParts("\\\\?\\C:\\repo", "ok.txt"), ["ok.txt"]);
   assert.equal(resolveInsideReal(join(repo, "missing"), realpathSync(repo), join(repo, "missing")), null);
+});
 
+test("safe-fs refuses UNC, mixed-slash, device and network-URL targets", (t) => {
+  const repo = tmpRepo("net-safefs");
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
   for (const sample of NETWORK_SAMPLES) {
     assert.equal(isNetworkPath(sample), true, `isNetworkPath: ${sample}`);
     assert.throws(() => resolveInside(repo, sample), /network path/i, `resolveInside: ${sample}`);
@@ -69,7 +74,6 @@ test("safe-fs refuses UNC, mixed-slash, device and network-URL targets", (t) => 
     assert.throws(() => copyFileInside(repo, join(repo, "ok.txt"), sample), /network path/i, `copyFileInside: ${sample}`);
     assert.throws(() => removeFileInside(repo, sample), /network path/i, `removeFileInside: ${sample}`);
   }
-
   writeFileSync(join(repo, "ok.txt"), "ok\n");
   const shared = viaShare(repo);
   if (shared) {
@@ -81,32 +85,29 @@ test("safe-fs refuses UNC, mixed-slash, device and network-URL targets", (t) => 
 test("linkLeavingRoot and canonicalWalkRoot refuse multi-hop and intermediate-dir UNC symlinks", (t) => {
   const repo = tmpRepo("net-symlinks");
   t.after(() => rmSync(repo, { recursive: true, force: true }));
-
   assert.equal(linkLeavingRoot(repo, "../outside.ts"), null);
   assert.equal(linkLeavingRoot(repo, "\\\\0.0.0.0\\share\\evil.ts"), null);
   assert.equal(linkLeavingRoot(join(repo, "no-such-root"), "a.ts"), null);
-
   const link = join(repo, "share-link");
   if (!plantSymlink(t, "\\\\0.0.0.0\\share\\evil", link, "dir")) return;
   assert.equal(linkLeavingRoot(repo, join("share-link", "a.ts")), link);
   assert.throws(() => canonicalWalkRoot(link), /network symbolic link/i);
-
-  // (a) 2-hop symlink chain: hop1 -> hop2 -> \\0.0.0.0\share\evil
   const hop2 = join(repo, "hop2");
   const hop1 = join(repo, "hop1");
   if (!plantSymlink(t, "\\\\0.0.0.0\\share\\evil", hop2, "dir")) return;
   if (!plantSymlink(t, "hop2", hop1, "dir")) return;
   assert.equal(linkLeavingRoot(repo, join("hop1", "a.ts")), hop1);
   assert.throws(() => canonicalWalkRoot(hop1), /network symbolic link/i);
-
-  // (b) Leaf/root symlink pointing through an intermediate directory symlink to UNC
   const viaSub = join(repo, "via-sub");
   if (!plantSymlink(t, join("share-link", "target"), viaSub, "dir")) return;
   assert.equal(linkLeavingRoot(repo, join("via-sub", "a.ts")), viaSub);
   assert.throws(() => canonicalWalkRoot(viaSub), /network symbolic link/i);
   assert.throws(() => canonicalWalkRoot(join(repo, "share-link", "target")), /network symbolic link/i);
+});
 
-  // Local symlinks with '.', '..', loops, missing targets, and non-directory targets
+test("canonicalWalkRoot handles local dot/parent links, loops, and broken links", (t) => {
+  const repo = tmpRepo("net-local-symlinks");
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
   const realDir = join(repo, "real-dir");
   const regular = join(repo, "regular.txt");
   mkdirSync(realDir, { recursive: true });
@@ -132,6 +133,46 @@ test("linkLeavingRoot and canonicalWalkRoot refuse multi-hop and intermediate-di
   assert.throws(() => canonicalWalkRoot(cycA), /symbolic link loop/i);
   assert.equal(linkLeavingRoot(repo, "dot-link"), null);
   assert.equal(linkLeavingRoot(repo, "cyc-a"), cycA);
+});
+
+test("safeRealpath, canonicalWalkRoot and walkDir refuse direct network paths, unc_sym/.. and broken dir links", (t) => {
+  const repo = tmpRepo("net-walkroot");
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const realDir = join(repo, "real-dir");
+  mkdirSync(realDir, { recursive: true });
+  writeFileSync(join(realDir, "ok.ts"), "export const ok = 1;\n");
+
+  for (const sample of [...NETWORK_SAMPLES, "\\\\0.0.0.0\\share", "//0.0.0.0/share"]) {
+    assert.throws(() => safeRealpath(sample), /network path/i, `safeRealpath: ${sample}`);
+    assert.throws(() => safeRealpath(sample, true), /network path/i, `safeRealpath(leaf): ${sample}`);
+    assert.throws(() => canonicalWalkRoot(sample), /network path/i, `canonicalWalkRoot: ${sample}`);
+    assert.throws(() => walkDir(sample), /network path/i, `walkDir: ${sample}`);
+  }
+  assert.throws(() => safeRealpath(join(repo, "absent-dir")), /ENOENT|broken symbolic link/i);
+  const rawAbsentDot = `${repo}${sep}absent-dir${sep}..${sep}real-dir`;
+  assert.throws(() => canonicalWalkRoot(rawAbsentDot), /ENOENT|broken symbolic link/i);
+  assert.ok(safeRealpath(relative(process.cwd(), realDir)).endsWith("real-dir"));
+
+  if (plantSymlink(t, "\\\\0.0.0.0\\share\\evil", join(repo, "unc-sym"), "dir")) {
+    const rawUncDot = `${repo}${sep}unc-sym${sep}..${sep}real-dir`;
+    assert.throws(() => safeRealpath(rawUncDot), /network symbolic link/i);
+    assert.throws(() => canonicalWalkRoot(rawUncDot), /network symbolic link/i);
+    assert.throws(() => walkDir(rawUncDot), /network symbolic link/i);
+    if (plantSymlink(t, "unc-sym/../real-dir", join(repo, "via-dotdot"), "dir")) {
+      assert.throws(() => safeRealpath(join(repo, "via-dotdot")), /network symbolic link/i);
+      assert.throws(() => canonicalWalkRoot(join(repo, "via-dotdot")), /network symbolic link/i);
+    }
+  }
+  if (plantSymlink(t, join(repo, "missing-dir"), join(repo, "broken-dir"), "dir")) {
+    assert.throws(() => canonicalWalkRoot(join(repo, "broken-dir", "target")), /broken symbolic link/i);
+  }
+  if (sep === "/") {
+    const slashDir = join(repo, "dir\\with\\bs");
+    mkdirSync(slashDir, { recursive: true });
+    if (plantSymlink(t, "dir\\with\\bs", join(repo, "bs-link"), "dir")) {
+      assert.equal(safeRealpath(join(repo, "bs-link")), realpathSync(slashDir));
+    }
+  }
 });
 
 test("deploy under() and extractDeploy reject UNC, mixed-slash, device, drive and ./UNC escapes", () => {
@@ -177,51 +218,39 @@ test("deploy under() and extractDeploy reject UNC, mixed-slash, device, drive an
   assert.equal(compose.refs.some((r) => r.to === "mount" || r.to === "build"), false);
 });
 
-test("indexFreshness and fileReader refuse outside and network paths", (t) => {
+test("indexFreshness refuses outside and network paths", (t) => {
   const root = tmpRepo("net-context");
   t.after(() => rmSync(root, { recursive: true, force: true }));
-
   const repo = join(root, "repo");
   const contextDir = join(repo, "graft");
   mkdirSync(join(repo, "src"), { recursive: true });
   mkdirSync(contextDir, { recursive: true });
   writeFileSync(join(repo, "src", "ok.ts"), "export const ok = 1;\n");
   writeFileSync(join(root, "outside.ts"), "secret\n");
-  writeFileSync(
-    join(contextDir, "manifest.json"),
-    JSON.stringify({
-      version: 1,
-      model: "test",
-      repoDigest: "0",
-      files: [
-        { path: "src/ok.ts", hash: "a" },
-        { path: ".", hash: "dot" },
-        { path: "missing.ts", hash: "m" },
-        { path: "../outside.ts", hash: "b" },
-        { path: "\\\\0.0.0.0\\share\\evil.ts", hash: "c" },
-      ],
-      nodes: [],
-    }),
-  );
+  const writeMan = (files: Array<{ path: string; hash: string }>) =>
+    writeFileSync(join(contextDir, "manifest.json"), JSON.stringify({ version: 1, model: "t", repoDigest: "0", files, nodes: [] }));
 
+  writeMan([
+    { path: "src/ok.ts", hash: "a" },
+    { path: ".", hash: "dot" },
+    { path: "missing.ts", hash: "m" },
+    { path: "../outside.ts", hash: "b" },
+    { path: "\\\\0.0.0.0\\share\\evil.ts", hash: "c" },
+  ]);
   assert.deepEqual(indexFreshness(repo, { contextDir }), { missing: 4, total: 5 });
   if (plantSymlink(t, "\\\\0.0.0.0\\share\\evil", join(repo, "symdir"), "dir")) {
-    writeFileSync(
-      join(contextDir, "manifest.json"),
-      JSON.stringify({
-        version: 1,
-        model: "test",
-        repoDigest: "0",
-        files: [
-          { path: "src/ok.ts", hash: "a" },
-          { path: "symdir/evil.ts", hash: "s" },
-        ],
-        nodes: [],
-      }),
-    );
+    writeMan([{ path: "src/ok.ts", hash: "a" }, { path: "symdir/evil.ts", hash: "s" }]);
     assert.deepEqual(indexFreshness(repo, { contextDir }), { missing: 1, total: 2 });
   }
+});
 
+test("fileReader refuses outside and network paths", (t) => {
+  const root = tmpRepo("net-filereader");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  mkdirSync(join(repo, "src"), { recursive: true });
+  writeFileSync(join(repo, "src", "ok.ts"), "export const ok = 1;\n");
+  writeFileSync(join(root, "outside.ts"), "secret\n");
   const read = fileReader(repo);
   assert.deepEqual(read("src/ok.ts"), ["export const ok = 1;", ""]);
   assert.equal(read("../outside.ts"), null);

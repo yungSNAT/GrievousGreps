@@ -33,11 +33,55 @@ export function isPathInBase(base: string, target: string): boolean {
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-function splitAbsolute(p: string): { root: string; parts: string[] } {
-  const abs = resolve(normalizeUncPrefix(p));
-  const { root } = parse(abs);
-  const tail = abs.slice(root.length);
-  return { root, parts: tail ? tail.split(/[\\/]+/).filter(Boolean) : [] };
+function splitSegments(tail: string): string[] {
+  return (sep === "/" ? tail.split("/") : tail.split(/[\\/]+/)).filter((s) => s !== "" && s !== ".");
+}
+
+function splitSteps(p: string, baseDir?: string): { root: string | null; parts: string[] } {
+  const parsedRoot = parse(p).root;
+  if (!parsedRoot) {
+    if (baseDir !== undefined) return { root: null, parts: splitSegments(p) };
+    const cwd = process.cwd();
+    if (isNetworkPath(cwd)) throw new Error(`refusing network path: ${cwd}`);
+    const base = splitSteps(cwd);
+    return { root: base.root, parts: [...base.parts, ...splitSegments(p)] };
+  }
+  const tail = p.slice(parsedRoot.length);
+  const anchor = /^[A-Za-z]:$/.test(parsedRoot) ? splitSteps(resolve(parsedRoot)) : null;
+  const bareRoot = parsedRoot === "\\" || (sep === "\\" && parsedRoot === "/");
+  const rawRoot = anchor ? anchor.root! : bareRoot ? parse(baseDir ?? process.cwd()).root : parsedRoot;
+  const root = /^\\\\\?\\[A-Za-z]:$/.test(rawRoot) ? `${rawRoot}\\` : rawRoot;
+  return { root, parts: [...(anchor?.parts ?? []), ...splitSegments(tail)] };
+}
+
+function stepSymlink(
+  next: string,
+  abs: string,
+  cur: string,
+  queue: string[],
+  hops: number,
+): { cur: string; queue: string[]; added: number; hops: number } {
+  if (hops + 1 > MAX_SYMLINK_HOPS) {
+    throw Object.assign(new Error(`symbolic link loop: ${abs}`), { code: "ELOOP" });
+  }
+  const rawTarget = readlinkSync(next);
+  if (isNetworkPath(rawTarget)) {
+    throw new Error(`refusing network symbolic link: ${abs}`);
+  }
+  const target = splitSteps(normalizeUncPrefix(rawTarget), cur);
+  return {
+    cur: target.root ?? cur,
+    queue: [...target.parts, ...queue],
+    added: target.parts.length,
+    hops: hops + 1,
+  };
+}
+
+function finishRealpath(cur: string, abs: string, onlyIfLeafSymlink: boolean, leafIsSymlink: boolean): string {
+  if (onlyIfLeafSymlink && !leafIsSymlink) return abs;
+  const real = realpathSync(cur);
+  if (isNetworkPath(real)) throw new Error(`refusing network symbolic link: ${abs}`);
+  return real;
 }
 
 /**
@@ -46,46 +90,33 @@ function splitAbsolute(p: string): { root: string; parts: string[] } {
  * before ever calling `realpathSync`.
  */
 export function safeRealpath(targetPath: string, onlyIfLeafSymlink = false): string {
+  if (isNetworkPath(targetPath)) throw new Error(`refusing network path: ${targetPath}`);
   const abs = resolve(targetPath);
-  let { root: cur, parts: queue } = splitAbsolute(abs);
+  if (isNetworkPath(abs)) throw new Error(`refusing network path: ${targetPath}`);
+  let { root: cur, parts: queue } = splitSteps(targetPath);
   let hops = 0;
   let leafIsSymlink = false;
+  let fromLink = 0;
   while (queue.length > 0) {
     const seg = queue.shift()!;
-    if (seg === ".") continue;
-    if (seg === "..") {
-      cur = dirname(cur);
-      continue;
-    }
-    const next = join(cur, seg);
+    const inLink = fromLink > 0;
+    if (inLink) fromLink--;
+    if (seg === "..") { cur = dirname(cur!); continue; }
+    const next = join(cur!, seg);
     const st = lstatSync(next, { throwIfNoEntry: false });
     if (!st) {
-      if (onlyIfLeafSymlink && !leafIsSymlink) return abs;
+      if (onlyIfLeafSymlink && !leafIsSymlink && !inLink && queue.length === 0) return abs;
       throw Object.assign(new Error(`broken symbolic link: ${abs}`), { code: "ENOENT" });
     }
-    if (!st.isSymbolicLink()) {
-      cur = next;
-      continue;
-    }
+    if (!st.isSymbolicLink()) { cur = next; continue; }
     if (queue.length === 0) leafIsSymlink = true;
-    if (++hops > MAX_SYMLINK_HOPS) {
-      throw Object.assign(new Error(`symbolic link loop: ${abs}`), { code: "ELOOP" });
-    }
-    const rawTarget = readlinkSync(next);
-    if (isNetworkPath(rawTarget)) {
-      throw new Error(`refusing network symbolic link: ${abs}`);
-    }
-    const normTarget = normalizeUncPrefix(rawTarget);
-    if (isAbsolute(normTarget)) {
-      const split = splitAbsolute(resolve(cur, normTarget));
-      cur = split.root;
-      queue = [...split.parts, ...queue];
-    } else {
-      queue = [...normTarget.split(/[\\/]+/).filter(Boolean), ...queue];
-    }
+    const stepped = stepSymlink(next, abs, cur!, queue, hops);
+    cur = stepped.cur;
+    queue = stepped.queue;
+    hops = stepped.hops;
+    fromLink += stepped.added;
   }
-  if (onlyIfLeafSymlink && !leafIsSymlink) return abs;
-  return realpathSync(cur);
+  return finishRealpath(cur!, abs, onlyIfLeafSymlink, leafIsSymlink);
 }
 
 /**
@@ -136,25 +167,37 @@ export function readSmall(path: string, max = MAX_SMALL_READ): string | null {
   }
 }
 
+function resolvePointerTarget(baseDir: string, target: string): string | null {
+  if (!target || isNetworkPath(target)) return null;
+  try {
+    const raw = isAbsolute(target) ? (sep === "\\" && !/^[A-Za-z]:/.test(target) ? parse(resolve(baseDir)).root + target.slice(1) : target) : `${baseDir}${sep}${target}`;
+    const real = safeRealpath(raw);
+    return lstatSync(real).isDirectory() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Parse a `.git` file's `gitdir:` target in linear time, refusing symlinks and network targets. */
 export function readGitDirPointer(dotGitPath: string, baseDir: string): string | null {
   const raw = readSmall(dotGitPath, 4096);
   if (raw === null) return null;
   const line = raw.split(/\r?\n/).find((l) => l.startsWith("gitdir:"));
   const target = line?.slice("gitdir:".length).trim();
-  if (!target || isNetworkPath(target)) return null;
-  return resolve(baseDir, target);
+  return target ? resolvePointerTarget(baseDir, target) : null;
 }
 
 /** Resolve `<gitDir>/commondir`, falling back to `gitDir` when absent and returning null on symlinks or network targets. */
-export function readCommonGitDir(gitDir: string): string | null {
-  const path = join(gitDir, "commondir");
-  if (!lstatSync(path, { throwIfNoEntry: false })) return gitDir;
+export function readCommonGitDir(gitDir: string, requireFile = false): string | null {
+  const safeGitDir = resolvePointerTarget(gitDir, ".");
+  if (!safeGitDir) return null;
+  const path = join(safeGitDir, "commondir");
+  if (!lstatSync(path, { throwIfNoEntry: false })) return requireFile ? null : safeGitDir;
   const raw = readSmall(path, 4096);
   if (raw === null) return null;
   const rel = raw.trim();
-  if (!rel) return gitDir;
-  return isNetworkPath(rel) ? null : resolve(gitDir, rel);
+  if (!rel) return requireFile ? null : safeGitDir;
+  return resolvePointerTarget(safeGitDir, rel);
 }
 
 function resolveParentTarget(base: string, target: string): string {
