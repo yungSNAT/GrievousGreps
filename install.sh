@@ -811,7 +811,10 @@ EOF
 			if [ -z "$d_stage" ] || [ -L "$d_stage" ] || [ ! -d "$d_stage" ]; then
 				parent_dir_of "$d_lock"
 				d_stage_tmpl="${PARENT_DIR%/}/.gg-rel.XXXXXX"
-				d_stage=$(run_shielded mktemp -d "$d_stage_tmpl") || return 1
+				d_stage=$(
+					trap '' HUP INT TERM
+					exec mktemp -d "$d_stage_tmpl"
+				) || return 1
 				if [ -z "$d_stage" ] || [ -L "$d_stage" ] || [ ! -d "$d_stage" ]; then
 					return 1
 				fi
@@ -863,7 +866,10 @@ EOF
 			set_lock_slot "$slot" ""
 			return 0
 		fi
-		if lock_pid=$(run_shielded cat -- "$lock_dir/pid" 2>/dev/null); then
+		if lock_pid=$(
+			trap '' HUP INT TERM
+			exec cat -- "$lock_dir/pid" 2>/dev/null
+		); then
 			if [ -n "$lock_pid" ] && [ "$lock_pid" != "$$" ]; then
 				set_lock_slot "$slot" ""
 				return 0
@@ -885,7 +891,10 @@ EOF
 			set_lock_slot "$slot" ""
 			return 0
 		fi
-		if lock_pid=$(run_shielded cat -- "$lock_dir/pid" 2>/dev/null); then
+		if lock_pid=$(
+			trap '' HUP INT TERM
+			exec cat -- "$lock_dir/pid" 2>/dev/null
+		); then
 			if [ -n "$lock_pid" ] && [ "$lock_pid" != "$$" ]; then
 				set_lock_slot "$slot" ""
 				return 0
@@ -1009,8 +1018,10 @@ EOF
 		stage_tmpl="${parent_dir%/}/.gg-rel.XXXXXX"
 		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
 		stage_dir=""
-		if ! stage_dir=$(run_shielded mktemp -d "$stage_tmpl" 2>/dev/null) ||
-			[ -z "$stage_dir" ] || [ -L "$stage_dir" ] || [ ! -d "$stage_dir" ]; then
+		if ! stage_dir=$(
+			trap '' HUP INT TERM
+			exec mktemp -d "$stage_tmpl" 2>/dev/null
+		) || [ -z "$stage_dir" ] || [ -L "$stage_dir" ] || [ ! -d "$stage_dir" ]; then
 			SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
 			flush_pending_signal
 			fail "could not reserve lock staging directory in $parent_dir; nothing was installed."
@@ -1171,7 +1182,7 @@ EOF
 		app_parent="$PARENT_DIR"
 		mkdir -p -- "$app_parent" "$INSTALL_DIR" || fail "could not create install directories; nothing was installed."
 		acquire_lock bin "$INSTALL_DIR/.grievousgreps-install.lock"
-		app_base=$(basename -- "$APP_DIR")
+		app_base="${APP_DIR##*/}"
 		app_lock="${app_parent%/}/.${app_base}.grievousgreps-install.lock"
 		if [ "$app_lock" != "$LOCK_BIN" ]; then
 			acquire_lock app "$app_lock"

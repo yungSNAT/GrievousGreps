@@ -2971,6 +2971,8 @@ printf 'S23B_OLD_BUNDLE\n' >"$S23B_APP/marker"
 chmod 755 "$S23B_BIN/trail" "$S23B_BIN/graft"
 S23B_MK1="$TMPDIR_TEST/s23b-mk1.hit"
 S23B_MK2="$TMPDIR_TEST/s23b-mk2.hit"
+S23B_MK_LOG="$TMPDIR_TEST/s23b-mk.log"
+S23B_MK_EXTRA="$TMPDIR_TEST/s23b-mk.extra"
 S23B_BIN_LOCKED="$TMPDIR_TEST/s23b-bin.locked"
 S23B_APP_LOCKED="$TMPDIR_TEST/s23b-app.locked"
 S23B_SHIM="$SHIM_BASE/s23b-shim"
@@ -2979,6 +2981,7 @@ cat >"$S23B_SHIM/mktemp" <<EOF
 #!/bin/sh
 case "\$*" in
 *.gg-rel.XXXXXX*)
+	printf '1\n' >>"$S23B_MK_LOG"
 	if [ ! -f "$S23B_MK1" ]; then
 		: >"$S23B_MK1"
 		exec "$REAL_MKTEMP" "\$@"
@@ -2987,6 +2990,9 @@ case "\$*" in
 	exit 1
 	;;
 esac
+if [ -f "$S23B_MK1" ]; then
+	: >"$S23B_MK_EXTRA"
+fi
 exec "$REAL_MKTEMP" "\$@"
 EOF
 cat >"$S23B_SHIM/mkdir" <<EOF
@@ -3006,7 +3012,9 @@ chmod 755 "$S23B_SHIM/mktemp" "$S23B_SHIM/mkdir"
 if PATH="$S23B_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s23b" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
 	GG_INSTALL_DIR="$S23B_BIN" GG_APP_DIR="$S23B_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s23b.err"; then
 	fail "S23b simulated mktemp failure on LOCK_APP should exit non-zero"
-elif [ -f "$S23B_MK1" ] && [ -f "$S23B_MK2" ] && [ -f "$S23B_BIN_LOCKED" ] && [ ! -e "$S23B_APP_LOCKED" ] &&
+elif [ -f "$S23B_MK1" ] && [ -f "$S23B_MK2" ] && [ -f "$S23B_MK_LOG" ] &&
+	[ "$(wc -l <"$S23B_MK_LOG")" -eq 2 ] && [ ! -e "$S23B_MK_EXTRA" ] &&
+	[ -f "$S23B_BIN_LOCKED" ] && [ ! -e "$S23B_APP_LOCKED" ] &&
 	grep -q 'could not reserve lock staging directory' "$TMPDIR_TEST/s23b.err" &&
 	[ -z "$(find "$S23B_ROOT" \( -name '*.grievousgreps-install.lock*' -o -name '.gg-rel.*' \))" ] &&
 	[ "$(cat "$S23B_BIN/trail")" = "S23B_OLD_TRAIL" ] && [ "$(cat "$S23B_APP/marker")" = "S23B_OLD_BUNDLE" ] &&
@@ -3023,6 +3031,8 @@ S23B2_BIN="$S23B2_ROOT/bin"
 mkdir -p "$S23B2_BIN"
 S23B2_MK1="$TMPDIR_TEST/s23b2-mk1.hit"
 S23B2_MK2="$TMPDIR_TEST/s23b2-mk2.hit"
+S23B2_MK_LOG="$TMPDIR_TEST/s23b2-mk.log"
+S23B2_MK_EXTRA="$TMPDIR_TEST/s23b2-mk.extra"
 S23B2_MKDIR_HIT="$TMPDIR_TEST/s23b2-mkdir.hit"
 S23B2_SHIM="$SHIM_BASE/s23b2-shim"
 make_curl_shim "$S23B2_SHIM" "tag"
@@ -3030,6 +3040,7 @@ cat >"$S23B2_SHIM/mktemp" <<EOF
 #!/bin/sh
 case "\$*" in
 *.gg-rel.XXXXXX*)
+	printf '1\n' >>"$S23B2_MK_LOG"
 	if [ ! -f "$S23B2_MK1" ]; then
 		: >"$S23B2_MK1"
 		exec "$REAL_MKTEMP" "\$@"
@@ -3038,6 +3049,9 @@ case "\$*" in
 	exit 1
 	;;
 esac
+if [ -f "$S23B2_MK1" ]; then
+	: >"$S23B2_MK_EXTRA"
+fi
 exec "$REAL_MKTEMP" "\$@"
 EOF
 cat >"$S23B2_SHIM/mkdir" <<EOF
@@ -3063,7 +3077,9 @@ chmod 755 "$S23B2_SHIM/mktemp" "$S23B2_SHIM/mkdir"
 if PATH="$S23B2_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s23b2" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
 	GG_INSTALL_DIR="$S23B2_BIN" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s23b2.err"; then
 	fail "S23b2 PID-write failure should exit non-zero"
-elif [ -f "$S23B2_MK1" ] && [ ! -e "$S23B2_MK2" ] && [ -f "$S23B2_MKDIR_HIT" ] &&
+elif [ -f "$S23B2_MK1" ] && [ ! -e "$S23B2_MK2" ] && [ -f "$S23B2_MK_LOG" ] &&
+	[ "$(wc -l <"$S23B2_MK_LOG")" -eq 1 ] && [ ! -e "$S23B2_MK_EXTRA" ] &&
+	[ -f "$S23B2_MKDIR_HIT" ] &&
 	grep -q 'could not record lock ownership' "$TMPDIR_TEST/s23b2.err" &&
 	[ -z "$(find "$S23B2_ROOT" \( -name '*.grievousgreps-install.lock*' -o -name '.gg-rel.*' \))" ] &&
 	PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s23b2-next" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
@@ -3141,6 +3157,137 @@ if [ "$S23C_TO_OK" -eq 1 ] && [ -n "$S23C_WHILE_STAGE" ] && [ "$S23C_SIG_RC" -ne
 else
 	fail "S23c foreign lock waiter leaked stage or disturbed foreign lock (to=$S23C_TO_OK while=$S23C_WHILE_STAGE rc=$S23C_SIG_RC): $(cat "$TMPDIR_TEST/s23c-to.err" "$TMPDIR_TEST/s23c-sig.err" 2>/dev/null || true)"
 fi
+
+# S25: process-group SIGTERM during mktemp inside $() does not kill outer $() or orphan .gg-rel.*
+for s25_kind in sh dash bash-posix; do
+	case "$s25_kind" in
+	sh) s25_cmd="$REAL_SH" ;;
+	dash)
+		command -v dash >/dev/null 2>&1 || continue
+		s25_cmd=$(command -v dash)
+		;;
+	bash-posix)
+		command -v bash >/dev/null 2>&1 || continue
+		s25_cmd=$(command -v bash)
+		;;
+	esac
+
+	S25A_BIN="$TMPDIR_TEST/s25a-${s25_kind}-bin"
+	mkdir -p "$S25A_BIN"
+	S25A_HIT="$TMPDIR_TEST/s25a-${s25_kind}.hit"
+	S25A_SHIM_DONE="$TMPDIR_TEST/s25a-${s25_kind}.done"
+	S25A_STAGE_FILE="$TMPDIR_TEST/s25a-${s25_kind}.stage"
+	S25A_SHIM="$SHIM_BASE/s25a-${s25_kind}"
+	make_curl_shim "$S25A_SHIM" "tag"
+	cat >"$S25A_SHIM/mktemp" <<EOF
+#!/bin/sh
+case "\$*" in
+*.gg-rel.XXXXXX*)
+	if [ ! -f "$S25A_HIT" ]; then
+		: >"$S25A_HIT"
+		s25_dir=\$("$REAL_MKTEMP" "\$@") || exit 1
+		printf '%s\n' "\$s25_dir" >"$S25A_STAGE_FILE"
+		kill -TERM 0
+		"$REAL_SLEEP" 0.2
+		printf '%s\n' "\$s25_dir"
+		: >"$S25A_SHIM_DONE"
+		exit 0
+	fi
+	;;
+esac
+exec "$REAL_MKTEMP" "\$@"
+EOF
+	chmod 755 "$S25A_SHIM/mktemp"
+
+	s25a_rc=0
+	if [ "$s25_kind" = "bash-posix" ]; then
+		PATH="$S25A_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s25a-${s25_kind}" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+			GG_INSTALL_DIR="$S25A_BIN" "$RUN_NEW_SESSION" "$s25_cmd" --posix "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s25a-${s25_kind}.err" || s25a_rc=$?
+	else
+		PATH="$S25A_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s25a-${s25_kind}" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+			GG_INSTALL_DIR="$S25A_BIN" "$RUN_NEW_SESSION" "$s25_cmd" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s25a-${s25_kind}.err" || s25a_rc=$?
+	fi
+	s25a_stage=$(cat "$S25A_STAGE_FILE" 2>/dev/null || true)
+	if [ "$s25a_rc" -ne 0 ] && [ -f "$S25A_HIT" ] && [ -f "$S25A_SHIM_DONE" ] &&
+		[ -n "$s25a_stage" ] && [ ! -e "$s25a_stage" ] &&
+		[ -z "$(find "$S25A_BIN" -maxdepth 1 \( -name '*.grievousgreps-install.lock*' -o -name '.gg-rel.*' \))" ]; then
+		pass "S25a ($s25_kind) process-group SIGTERM during acquire_lock mktemp completes \$() and cleans .gg-rel.*"
+	else
+		fail "S25a ($s25_kind) process-group SIGTERM orphaned .gg-rel.* or failed (rc=$s25a_rc stage=$s25a_stage): $(cat "$TMPDIR_TEST/s25a-${s25_kind}.err" 2>/dev/null || true)"
+	fi
+
+	S25B_BIN="$TMPDIR_TEST/s25b-${s25_kind}-bin"
+	mkdir -p "$S25B_BIN"
+	S25B_HIT="$TMPDIR_TEST/s25b-${s25_kind}.hit"
+	S25B_SHIM_DONE="$TMPDIR_TEST/s25b-${s25_kind}.done"
+	S25B_STAGE1_FILE="$TMPDIR_TEST/s25b-${s25_kind}.stage1"
+	S25B_STAGE2_FILE="$TMPDIR_TEST/s25b-${s25_kind}.stage2"
+	S25B_MK_LOG="$TMPDIR_TEST/s25b-${s25_kind}.mklog"
+	S25B_MV_HIT="$TMPDIR_TEST/s25b-${s25_kind}.mv"
+	S25B_SHIM="$SHIM_BASE/s25b-${s25_kind}"
+	make_curl_shim "$S25B_SHIM" "tag"
+	cat >"$S25B_SHIM/mktemp" <<EOF
+#!/bin/sh
+case "\$*" in
+*.gg-rel.XXXXXX*)
+	printf '1\n' >>"$S25B_MK_LOG"
+	if [ ! -f "$S25B_STAGE1_FILE" ]; then
+		s25_d1=\$("$REAL_MKTEMP" "\$@") || exit 1
+		printf '%s\n' "\$s25_d1" >"$S25B_STAGE1_FILE"
+		printf '%s\n' "\$s25_d1"
+		exit 0
+	fi
+	if [ ! -f "$S25B_HIT" ]; then
+		: >"$S25B_HIT"
+		s25_d2=\$("$REAL_MKTEMP" "\$@") || exit 1
+		printf '%s\n' "\$s25_d2" >"$S25B_STAGE2_FILE"
+		kill -TERM 0
+		"$REAL_SLEEP" 0.2
+		printf '%s\n' "\$s25_d2"
+		: >"$S25B_SHIM_DONE"
+		exit 0
+	fi
+	;;
+esac
+exec "$REAL_MKTEMP" "\$@"
+EOF
+	cat >"$S25B_SHIM/mv" <<EOF
+#!/bin/sh
+"$REAL_MV" "\$@"
+rc=\$?
+case "\$*" in
+*.trail.new*)
+	if [ "\$rc" -eq 0 ] && [ ! -f "$S25B_MV_HIT" ]; then
+		: >"$S25B_MV_HIT"
+		s25_old_stage=\$(cat "$S25B_STAGE1_FILE" 2>/dev/null || true)
+		if [ -n "\$s25_old_stage" ]; then
+			"$REAL_RM" -rf -- "\$s25_old_stage"
+		fi
+	fi
+	;;
+esac
+exit "\$rc"
+EOF
+	chmod 755 "$S25B_SHIM/mktemp" "$S25B_SHIM/mv"
+
+	s25b_rc=0
+	if [ "$s25_kind" = "bash-posix" ]; then
+		PATH="$S25B_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s25b-${s25_kind}" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+			GG_INSTALL_DIR="$S25B_BIN" "$RUN_NEW_SESSION" "$s25_cmd" --posix "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s25b-${s25_kind}.err" || s25b_rc=$?
+	else
+		PATH="$S25B_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s25b-${s25_kind}" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+			GG_INSTALL_DIR="$S25B_BIN" "$RUN_NEW_SESSION" "$s25_cmd" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s25b-${s25_kind}.err" || s25b_rc=$?
+	fi
+	s25b_stage2=$(cat "$S25B_STAGE2_FILE" 2>/dev/null || true)
+	if [ "$s25b_rc" -ne 0 ] && [ -f "$S25B_HIT" ] && [ -f "$S25B_SHIM_DONE" ] && [ -f "$S25B_MV_HIT" ] &&
+		[ -f "$S25B_MK_LOG" ] && [ "$(wc -l <"$S25B_MK_LOG")" -eq 2 ] &&
+		[ -n "$s25b_stage2" ] && [ ! -e "$s25b_stage2" ] &&
+		[ -z "$(find "$S25B_BIN" -maxdepth 1 \( -name '*.grievousgreps-install.lock*' -o -name '.gg-rel.*' \))" ]; then
+		pass "S25b ($s25_kind) process-group SIGTERM during detach_and_remove_lock mktemp completes \$() and cleans .gg-rel.*"
+	else
+		fail "S25b ($s25_kind) process-group SIGTERM orphaned .gg-rel.* or failed (rc=$s25b_rc stage2=$s25b_stage2): $(cat "$TMPDIR_TEST/s25b-${s25_kind}.err" 2>/dev/null || true)"
+	fi
+done
 
 # S13: refuse directory, directory symlink and FIFO destinations without blocking or mutating external dirs; preserve broken symlinks
 S13A_BIN="$TMPDIR_TEST/s13a-bin"
