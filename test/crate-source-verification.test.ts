@@ -111,8 +111,15 @@ test("crate-source verifies a separate Git directory and reports duplicate check
   writeFileSync(manifest, manifestText);
   lock(`git+https://catalog.example.invalid/render?branch=stable#${sha}`);
 
+  const pointer = join(checkout, ".git");
+  writeFileSync(pointer, " ".repeat(4097));
+  const oversized = lookup();
+  assert.equal(oversized.status, "budget_exhausted");
+  assert.match(oversized.hint ?? "", /exceeds 4096 byte safety cap/);
+  assert.equal(oversized.path, undefined);
+
   for (const directory of [relative(checkout, gitDir), gitDir]) {
-    writeFileSync(join(checkout, ".git"), `gitdir: ${directory}\n`);
+    writeFileSync(pointer, `gitdir: ${directory}\n`);
     const verified = lookup();
     assert.equal(verified.status, "found");
     assert.equal(verified.path, realpathSync(checkout));
