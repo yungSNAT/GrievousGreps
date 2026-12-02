@@ -1,5 +1,7 @@
-import type { TestContext } from "node:test";
-import { symlinkSync } from "node:fs";
+import { mock, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import fs, { symlinkSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import type { ParsedSkill } from "../src/skills/types.js";
 
 export const NETWORK_SAMPLES = [
@@ -42,4 +44,36 @@ export function workflowSkill(trail = "s-000001"): ParsedSkill {
     params: [],
     hash: "sha256:x",
   };
+}
+
+export function withFsProbes(body: (probed: string[]) => void): void {
+  const real = {
+    existsSync: fs.existsSync,
+    statSync: fs.statSync,
+    readFileSync: fs.readFileSync,
+  };
+  const probed: string[] = [];
+  const mocks = [
+    mock.method(fs, "existsSync", (p: fs.PathLike) => { probed.push(String(p)); return real.existsSync(p); }),
+    mock.method(fs, "statSync", (p: fs.PathLike, opts?: fs.StatSyncOptions) => { probed.push(String(p)); return real.statSync(p, opts); }),
+    mock.method(fs, "readFileSync", ((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (typeof p !== "number") probed.push(String(p));
+      return (real.readFileSync as (...a: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.readFileSync),
+  ];
+  try {
+    syncBuiltinESMExports();
+    body(probed);
+  } finally {
+    for (const m of mocks) m.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
+
+export function assertNoUncProbes(probed: string[]): void {
+  assert.equal(
+    probed.some((p) => p.includes("0.0.0.0") || p.startsWith("\\\\") || p.startsWith("//")),
+    false,
+    `unexpected UNC probes: ${JSON.stringify(probed)}`,
+  );
 }
