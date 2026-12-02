@@ -49,10 +49,14 @@ main() {
 	KEEP_OLD_APP=""
 	COMMITTED=""
 	BIN_LIST=""
+	BINS_REPLACED=""
 	STAGE_BIN_DIR=""
 	LOCK_BIN=""
 	LOCK_APP=""
 	LOCK_TIMEOUT=30
+	SIGNAL_DEFER=0
+	PENDING_SIGNAL=""
+	IN_CLEANUP=0
 	BASE_URL=""
 	RELEASE_FOUND=0
 	final_ver=""
@@ -154,6 +158,93 @@ EOF
 
 	case "$INSTALL_DIR" in -*) INSTALL_DIR="./$INSTALL_DIR" ;; esac
 	case "$APP_DIR" in -*) APP_DIR="./$APP_DIR" ;; esac
+
+	resolve_physical_path() {
+		p="$1"
+		while [ "${p#//}" != "$p" ]; do
+			p="/${p#//}"
+		done
+		while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do
+			p="${p%/}"
+		done
+		case "$p" in
+		/*) ;;
+		*)
+			cur=$(pwd -P) || return 1
+			if [ "$cur" = "/" ]; then
+				p="/$p"
+			else
+				p="$cur/$p"
+			fi
+			;;
+		esac
+		if [ -d "$p" ]; then
+			if resolved=$(unset CDPATH; cd -- "$p" 2>/dev/null && pwd -P); then
+				printf '%s\n' "$resolved"
+				return 0
+			fi
+		fi
+		probe="$p"
+		suffix=""
+		while [ "$probe" != "/" ] && [ -n "$probe" ]; do
+			if [ -d "$probe" ]; then
+				if resolved=$(unset CDPATH; cd -- "$probe" 2>/dev/null && pwd -P); then
+					case "$suffix" in
+					*/.. | */../*) return 1 ;;
+					esac
+					if [ "$resolved" = "/" ]; then
+						printf '/%s\n' "${suffix#/}"
+					elif [ -n "$suffix" ]; then
+						printf '%s%s\n' "$resolved" "$suffix"
+					else
+						printf '%s\n' "$resolved"
+					fi
+					return 0
+				fi
+			fi
+			base="${probe##*/}"
+			parent="${probe%/*}"
+			while [ "$parent" != "/" ] && [ "${parent%/}" != "$parent" ]; do
+				parent="${parent%/}"
+			done
+			[ -n "$parent" ] || parent="/"
+			if [ "$base" != "." ]; then
+				suffix="/$base$suffix"
+			fi
+			[ "$parent" != "$probe" ] || break
+			probe="$parent"
+		done
+		case "$suffix" in
+		*/.. | */../*) return 1 ;;
+		esac
+		if [ -n "$suffix" ]; then
+			printf '%s\n' "$suffix"
+		else
+			printf '/\n'
+		fi
+	}
+
+	check_non_overlapping_dirs() {
+		if [ "$INSTALL_DIR" = "$APP_DIR" ]; then
+			fail "GG_INSTALL_DIR and GG_APP_DIR cannot be the same directory ($INSTALL_DIR)."
+		fi
+		case "$APP_DIR/" in
+		"$INSTALL_DIR/"*)
+			fail "GG_APP_DIR ($APP_DIR) cannot be inside GG_INSTALL_DIR ($INSTALL_DIR)."
+			;;
+		esac
+		case "$INSTALL_DIR/" in
+		"$APP_DIR/"*)
+			fail "GG_INSTALL_DIR ($INSTALL_DIR) cannot be inside GG_APP_DIR ($APP_DIR)."
+			;;
+		esac
+	}
+
+	INSTALL_DIR=$(resolve_physical_path "$INSTALL_DIR") || fail "could not resolve install directory: $INSTALL_DIR"
+	APP_DIR=$(resolve_physical_path "$APP_DIR") || fail "could not resolve bundle directory: $APP_DIR"
+	[ "$APP_DIR" != "/" ] || fail "bundle directory cannot be /."
+	[ "$INSTALL_DIR" != "/" ] || fail "install directory cannot be /."
+	check_non_overlapping_dirs
 
 	detect_platform() {
 		raw_os=$(uname -s)
@@ -272,8 +363,11 @@ EOF
 		fi
 
 		if [ -x "$INSTALL_DIR/trail" ]; then
-			installed_ver=$("$INSTALL_DIR/trail" --version </dev/null 2>/dev/null | head -n 1 || true)
-			info "Existing install at $INSTALL_DIR/trail: ${installed_ver:-unreadable}"
+			info "Existing install found at $INSTALL_DIR/trail"
+		elif [ -e "$INSTALL_DIR/trail" ] || [ -L "$INSTALL_DIR/trail" ]; then
+			info "Existing entry at $INSTALL_DIR/trail (not executable)"
+		elif other_trail=$(command -v trail 2>/dev/null); then
+			info "Target install directory: $INSTALL_DIR (not yet installed; PATH has $other_trail)"
 		else
 			info "Target install directory: $INSTALL_DIR (not yet installed)"
 		fi
@@ -282,22 +376,24 @@ EOF
 
 	restore_bins() {
 		for bin in $BIN_LIST; do
-			if [ -f "$INSTALL_DIR/.$bin.old" ]; then
-				if [ -f "$INSTALL_DIR/$bin" ] && cmp -s "$INSTALL_DIR/.$bin.old" "$INSTALL_DIR/$bin"; then
-					continue
-				fi
+			if [ -e "$INSTALL_DIR/.$bin.old" ] || [ -L "$INSTALL_DIR/.$bin.old" ]; then
 				if ! mv -f -- "$INSTALL_DIR/.$bin.old" "$INSTALL_DIR/$bin"; then
 					KEEP_OLD=1
 					printf 'grievousgreps install: old %s kept at %s\n' "$bin" "$INSTALL_DIR/.$bin.old" >&2
 				fi
-			elif [ -n "${STAGE_BIN_DIR:-}" ] && [ -f "$STAGE_BIN_DIR/$bin" ] && [ -f "$INSTALL_DIR/$bin" ] && cmp -s "$INSTALL_DIR/$bin" "$STAGE_BIN_DIR/$bin"; then
-				rm -f -- "$INSTALL_DIR/$bin"
+			else
+				case " ${BINS_REPLACED:-} " in
+				*" $bin "*)
+					rm -f -- "$INSTALL_DIR/$bin" || true
+					;;
+				esac
 			fi
 		done
+		BINS_REPLACED=""
 	}
 
 	restore_app() {
-		[ -n "${APP_RENAMED:-}" ] || return 0
+		[ -n "${APP_RENAMED:-}${APP_INSTALLED:-}" ] || return 0
 		if [ -n "${OLD_APP:-}" ] && [ -d "$OLD_APP" ]; then
 			if [ -d "$APP_DIR" ]; then
 				rm -rf -- "$APP_DIR" || {
@@ -306,34 +402,73 @@ EOF
 					return 1
 				}
 			fi
-			if ! mv -f -- "$OLD_APP" "$APP_DIR"; then
-				KEEP_OLD_APP=1
-				printf 'grievousgreps install: old bundle kept at %s\n' "$OLD_APP" >&2
-				return 1
+			if mv -f -- "$OLD_APP" "$APP_DIR"; then
+				APP_INSTALLED=""
+				APP_RENAMED=""
+				OLD_APP=""
+				return 0
 			fi
+			KEEP_OLD_APP=1
+			printf 'grievousgreps install: old bundle kept at %s\n' "$OLD_APP" >&2
+			return 1
 		elif [ -n "${APP_INSTALLED:-}" ] && [ -d "$APP_DIR" ]; then
 			rm -rf -- "$APP_DIR" || true
+		fi
+		APP_INSTALLED=""
+		APP_RENAMED=""
+	}
+
+	flush_pending_signal() {
+		if [ "${SIGNAL_DEFER:-0}" -eq 0 ] && [ -n "${PENDING_SIGNAL:-}" ]; then
+			PENDING_SIGNAL=""
+			if [ "${IN_CLEANUP:-0}" -eq 0 ]; then
+				trap '' HUP INT TERM
+				trap - EXIT
+				cleanup
+				exit 1
+			fi
+		fi
+	}
+
+	rollback_install() {
+		[ -n "${RENAMING:-}" ] || return 0
+		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
+		RENAMING=""
+		restore_bins || true
+		restore_app || true
+		APP_INSTALLED=""
+		APP_RENAMED=""
+		SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+		if [ "${IN_CLEANUP:-0}" -eq 0 ]; then
+			flush_pending_signal
 		fi
 	}
 
 	release_locks() {
-		old_lock="${LOCK_APP:-}"
-		LOCK_APP=""
-		if [ -n "$old_lock" ] && [ -d "$old_lock" ]; then
-			rm -rf -- "$old_lock" || true
+		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
+		if [ -n "${LOCK_APP:-}" ]; then
+			if [ -d "$LOCK_APP" ]; then
+				rm -rf -- "$LOCK_APP" || true
+			fi
+			LOCK_APP=""
 		fi
-		old_lock="${LOCK_BIN:-}"
-		LOCK_BIN=""
-		if [ -n "$old_lock" ] && [ -d "$old_lock" ]; then
-			rm -rf -- "$old_lock" || true
+		if [ -n "${LOCK_BIN:-}" ]; then
+			if [ -d "$LOCK_BIN" ]; then
+				rm -rf -- "$LOCK_BIN" || true
+			fi
+			LOCK_BIN=""
+		fi
+		SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+		if [ "${IN_CLEANUP:-0}" -eq 0 ]; then
+			flush_pending_signal
 		fi
 	}
 
 	clean_staging_and_backups() {
-		if [ -n "${STAGING_APP:-}" ] && [ -e "$STAGING_APP" ]; then
+		if [ -n "${STAGING_APP:-}" ] && { [ -e "$STAGING_APP" ] || [ -L "$STAGING_APP" ]; }; then
 			rm -rf -- "$STAGING_APP" || true
 		fi
-		if [ -n "${OLD_APP:-}" ] && [ -e "$OLD_APP" ] && [ -z "${APP_RENAMED:-}" ] && [ -z "${KEEP_OLD_APP:-}" ]; then
+		if [ -n "${OLD_APP:-}" ] && { [ -e "$OLD_APP" ] || [ -L "$OLD_APP" ]; } && [ -z "${APP_RENAMED:-}" ] && [ -z "${KEEP_OLD_APP:-}" ]; then
 			rm -rf -- "$OLD_APP" || true
 			OLD_APP=""
 		fi
@@ -346,24 +481,28 @@ EOF
 	}
 
 	commit_install() {
+		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
 		RENAMING=""
 		APP_RENAMED=""
 		APP_INSTALLED=""
+		BINS_REPLACED=""
 		clean_staging_and_backups
 		COMMITTED=1
 		BIN_LIST=""
 		STAGING_APP=""
 		OLD_APP=""
 		release_locks
+		SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+		flush_pending_signal
 	}
 
 	cleanup() {
+		[ "${IN_CLEANUP:-0}" -eq 0 ] || return 0
+		IN_CLEANUP=1
+		trap '' HUP INT TERM
+		trap - EXIT
 		if [ -n "${RENAMING:-}" ]; then
-			RENAMING=""
-			restore_bins || true
-			restore_app || true
-			APP_RENAMED=""
-			APP_INSTALLED=""
+			rollback_install
 		fi
 		if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
 			rm -rf -- "$TMP_DIR" || true
@@ -375,7 +514,16 @@ EOF
 	}
 
 	on_signal() {
-		trap - EXIT HUP INT TERM
+		sig="${1:-TERM}"
+		if [ "${IN_CLEANUP:-0}" -eq 1 ]; then
+			return 0
+		fi
+		if [ "${SIGNAL_DEFER:-0}" -gt 0 ]; then
+			PENDING_SIGNAL="$sig"
+			return 0
+		fi
+		trap '' HUP INT TERM
+		trap - EXIT
 		cleanup
 		exit 1
 	}
@@ -384,7 +532,9 @@ EOF
 		if [ -z "$TMP_DIR" ]; then
 			TMP_DIR=$(mktemp -d)
 			trap cleanup EXIT
-			trap on_signal HUP INT TERM
+			trap 'on_signal HUP' HUP
+			trap 'on_signal INT' INT
+			trap 'on_signal TERM' TERM
 		fi
 	}
 
@@ -397,7 +547,20 @@ EOF
 		[ -w "$parent_dir" ] || fail "cannot write lock in $parent_dir; nothing was installed."
 		ticks=0
 		max_ticks=$((LOCK_TIMEOUT * 10))
-		while ! mkdir -- "$lock_dir" 2>/dev/null; do
+		while :; do
+			SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
+			if mkdir -- "$lock_dir" 2>/dev/null; then
+				case "$slot" in
+				bin) LOCK_BIN="$lock_dir" ;;
+				app) LOCK_APP="$lock_dir" ;;
+				esac
+				printf '%s\n' "$$" >"$lock_dir/pid" 2>/dev/null || true
+				SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+				flush_pending_signal
+				break
+			fi
+			SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+			flush_pending_signal
 			if [ "$ticks" -ge "$max_ticks" ]; then
 				fail "timed out waiting for active install lock $lock_dir."
 			fi
@@ -407,11 +570,6 @@ EOF
 			}
 			ticks=$((ticks + 1))
 		done
-		case "$slot" in
-		bin) LOCK_BIN="$lock_dir" ;;
-		app) LOCK_APP="$lock_dir" ;;
-		esac
-		printf '%s\n' "$$" >"$lock_dir/pid" 2>/dev/null || true
 	}
 
 	fetch_status() {
@@ -462,6 +620,37 @@ EOF
 		} >"$dest"
 	}
 
+	stage_bins() {
+		for bin in $BIN_LIST; do
+			rm -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/.$bin.old"
+			cp -- "$STAGE_BIN_DIR/$bin" "$INSTALL_DIR/.$bin.new" || fail "could not write to $INSTALL_DIR; nothing was installed."
+			chmod 755 "$INSTALL_DIR/.$bin.new"
+		done
+	}
+
+	swap_bins() {
+		for bin in $BIN_LIST; do
+			if [ -e "$INSTALL_DIR/$bin" ] || [ -L "$INSTALL_DIR/$bin" ]; then
+				mv -f -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" || {
+					rollback_install
+					fail "could not keep backup of $INSTALL_DIR/$bin; nothing was installed."
+				}
+			fi
+		done
+		for bin in $BIN_LIST; do
+			SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
+			BINS_REPLACED="$BINS_REPLACED $bin"
+			if ! mv -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/$bin"; then
+				SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+				flush_pending_signal
+				rollback_install
+				fail "could not replace binaries in $INSTALL_DIR; previous install restored."
+			fi
+			SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+			flush_pending_signal
+		done
+	}
+
 	install_bins_atomically() {
 		stage_bin_dir="$1"
 		staged_bins="$2"
@@ -469,27 +658,9 @@ EOF
 		acquire_lock bin "$INSTALL_DIR/.grievousgreps-install.lock"
 		STAGE_BIN_DIR="$stage_bin_dir"
 		BIN_LIST="$staged_bins"
-		for bin in $BIN_LIST; do
-			rm -f -- "$INSTALL_DIR/.$bin.new"
-			cp -- "$STAGE_BIN_DIR/$bin" "$INSTALL_DIR/.$bin.new" || fail "could not write to $INSTALL_DIR; nothing was installed."
-			chmod 755 "$INSTALL_DIR/.$bin.new"
-			rm -f -- "$INSTALL_DIR/.$bin.old"
-			if [ -f "$INSTALL_DIR/$bin" ]; then
-				ln -f -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" 2>/dev/null ||
-					cp -p -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" ||
-					fail "could not keep backup of $INSTALL_DIR/$bin; nothing was installed."
-			fi
-		done
-
+		stage_bins
 		RENAMING=1
-		for bin in $BIN_LIST; do
-			mv -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/$bin" || {
-				restore_bins || true
-				restore_app || true
-				RENAMING=""
-				fail "could not replace binaries in $INSTALL_DIR; previous install restored."
-			}
-		done
+		swap_bins
 	}
 
 	install_bundle_and_wrappers() {
@@ -514,46 +685,35 @@ EOF
 		write_wrapper "$STAGE_BIN_DIR/trail" "$APP_DIR/dist/bin/trail.js"
 		write_wrapper "$STAGE_BIN_DIR/graft" "$APP_DIR/dist/bin/graft.js"
 
-		for bin in $BIN_LIST; do
-			rm -f -- "$INSTALL_DIR/.$bin.new"
-			cp -- "$STAGE_BIN_DIR/$bin" "$INSTALL_DIR/.$bin.new" || fail "could not write to $INSTALL_DIR; nothing was installed."
-			chmod 755 "$INSTALL_DIR/.$bin.new"
-			rm -f -- "$INSTALL_DIR/.$bin.old"
-			if [ -f "$INSTALL_DIR/$bin" ]; then
-				ln -f -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" 2>/dev/null ||
-					cp -p -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old" ||
-					fail "could not keep backup of $INSTALL_DIR/$bin; nothing was installed."
-			fi
-		done
+		stage_bins
 
 		RENAMING=1
-		APP_RENAMED=1
 		if [ -d "$APP_DIR" ]; then
-			mv -f -- "$APP_DIR" "$OLD_APP" || {
+			SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
+			APP_RENAMED=1
+			if ! mv -f -- "$APP_DIR" "$OLD_APP"; then
 				APP_RENAMED=""
 				RENAMING=""
+				SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+				flush_pending_signal
 				fail "could not replace existing bundle at $APP_DIR; nothing was installed."
-			}
+			fi
+			SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+			flush_pending_signal
 		fi
+		SIGNAL_DEFER=$((SIGNAL_DEFER + 1))
 		APP_INSTALLED=1
 		if ! mv -f -- "$STAGING_APP" "$APP_DIR"; then
 			APP_INSTALLED=""
-			restore_app || true
-			APP_RENAMED=""
-			RENAMING=""
+			SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+			flush_pending_signal
+			rollback_install
 			fail "could not move new bundle into $APP_DIR; previous install restored."
 		fi
+		SIGNAL_DEFER=$((SIGNAL_DEFER - 1))
+		flush_pending_signal
 
-		for bin in $BIN_LIST; do
-			mv -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/$bin" || {
-				restore_bins || true
-				restore_app || true
-				APP_RENAMED=""
-				APP_INSTALLED=""
-				RENAMING=""
-				fail "could not replace binaries in $INSTALL_DIR; previous install restored."
-			}
-		done
+		swap_bins
 	}
 
 	verify_staged_bundle() {
@@ -578,31 +738,34 @@ EOF
 		tag="$1"
 		label="$2"
 		case "$tag" in
-		"" | . | .. | -*) fail "$label: $tag" ;;
+		"" | . | .. | -* | *[!A-Za-z0-9._+-]*)
+			fail "$label: $tag"
+			;;
 		esac
-		printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9._+-]+$' || fail "$label: $tag"
 	}
 
 	validate_source_ref() {
 		ref="$1"
 		label="$2"
 		case "$ref" in
-		"" | . | .. | -* | /* | */ | *..* | *//* | *./* | */.* | *.lock)
+		"" | . | .. | -* | /* | */ | *..* | *//* | *./* | */.* | *.lock | *.lock/* | *[!A-Za-z0-9._+/-]*)
 			fail "$label: $ref"
 			;;
 		esac
-		printf '%s' "$ref" | grep -Eq '^[A-Za-z0-9._+/-]+$' || fail "$label: $ref"
 	}
 
 	run_git_clone() {
-		GIT_CONFIG_GLOBAL=/dev/null \
-			GIT_CONFIG_SYSTEM=/dev/null \
-			GIT_CONFIG_NOSYSTEM=1 \
-			GIT_CONFIG_COUNT=0 \
-			GIT_CONFIG_PARAMETERS="" \
-			GIT_TERMINAL_PROMPT=0 \
-			GIT_ALLOW_PROTOCOL=https \
-			git clone "$@" </dev/null
+		(
+			unset GIT_SSL_NO_VERIFY || true
+			GIT_CONFIG_GLOBAL=/dev/null \
+				GIT_CONFIG_SYSTEM=/dev/null \
+				GIT_CONFIG_NOSYSTEM=1 \
+				GIT_CONFIG_COUNT=0 \
+				GIT_CONFIG_PARAMETERS="" \
+				GIT_TERMINAL_PROMPT=0 \
+				GIT_ALLOW_PROTOCOL=https \
+				git -c http.sslVerify=true clone "$@" </dev/null
+		)
 	}
 
 	install_from_source() {
@@ -791,6 +954,7 @@ EOF
 		[ -f "$payload/trail" ] && [ -f "$payload/graft" ] ||
 			fail "release archive is missing trail and graft executables; nothing was installed."
 		staged_bins="trail graft"
+		# gg-bench (rust/gg-bench) is the dev benchmark runner/scorer, not a user CLI binary.
 		for extra in gg-docs gg-index gg-query; do
 			if [ -f "$payload/$extra" ]; then
 				staged_bins="$staged_bins $extra"

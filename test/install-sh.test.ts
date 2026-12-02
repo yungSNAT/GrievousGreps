@@ -40,6 +40,8 @@ test("install.sh enforces HTTPS, SHA-256 verification and safe tar inspection", 
   const readmeBootstrap = readme.match(/curl -q --proto '=https' --proto-redir '=https' --tlsv1\.2 -fsSL https:\/\/raw\.githubusercontent\.com\/yungSNAT\/GrievousGreps\/main\/install\.sh/g) ?? [];
   assert.equal(readmeBootstrap.length, 2, "both README bootstrap commands must pass -q and HTTPS/TLS 1.2 flags");
   assert.match(src, /GIT_ALLOW_PROTOCOL=https/);
+  assert.match(src, /unset GIT_SSL_NO_VERIFY/);
+  assert.match(src, /git -c http\.sslVerify=true clone/);
   assert.match(src, /length\(found\) == 64 && found ~ \/\^\[0-9a-f\]\+\$\//);
   assert.match(src, /tar -tzf "\$archive" <\/dev\/null >"\$tar_list"/);
   assert.match(src, /tar -tvzf "\$archive" <\/dev\/null >"\$tar_verbose"/);

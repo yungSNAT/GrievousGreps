@@ -25,6 +25,7 @@ fi
 REAL_CURL=$(command -v curl)
 REAL_GIT=$(command -v git)
 REAL_HEAD=$(command -v head)
+REAL_MKDIR=$(command -v mkdir)
 REAL_MV=$(command -v mv)
 REAL_NODE=$(command -v node)
 REAL_RM=$(command -v rm)
@@ -45,7 +46,15 @@ cleanup_test() {
 	done
 	rm -rf "$TMPDIR_TEST"
 }
-trap cleanup_test EXIT HUP INT TERM
+# shellcheck disable=SC2329
+on_test_signal() {
+	trap '' HUP INT TERM
+	trap - EXIT
+	cleanup_test
+	exit 1
+}
+trap cleanup_test EXIT
+trap on_test_signal HUP INT TERM
 
 FAIL=0
 pass() { printf '  PASS: %s\n' "$1"; }
@@ -72,6 +81,9 @@ check_pattern "single main entrypoint on last line" '^main "\$@"$'
 check_pattern "curl -q HTTPS-only transport" "curl -q --proto '=https' --proto-redir '=https' --tlsv1\\.2"
 check_pattern "README bootstrap uses curl -q HTTPS-only flags" "curl -q --proto '=https' --proto-redir '=https' --tlsv1\\.2 -fsSL" "$REPO_ROOT/README.md"
 check_pattern "Git config isolated and HTTPS-only" 'GIT_ALLOW_PROTOCOL=https'
+check_pattern "GIT_SSL_NO_VERIFY unset and http.sslVerify=true enforced" 'unset GIT_SSL_NO_VERIFY'
+check_pattern "git clone passes -c http.sslVerify=true" 'git -c http\.sslVerify=true clone'
+check_pattern "signal re-entry suppression in cleanup/on_signal" "trap '' HUP INT TERM"
 check_pattern "SHA-256 length=64 hex check" 'length\(found\) == 64 && found ~ /\^\[0-9a-f\]\+\$/'
 check_pattern "CWE-22 path traversal check (non-piped tar)" "tar -tzf \"\\\$archive\" </dev/null >\"\\\$tar_list\""
 check_pattern "non-regular tar entry rejection (non-piped tar)" "tar -tvzf \"\\\$archive\" </dev/null >\"\\\$tar_verbose\""
@@ -91,6 +103,24 @@ if GG_INSTALL_DIR="$CHECK_BIN" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>&1 
 	pass "--check exits 0 without touching GG_INSTALL_DIR"
 else
 	fail "--check failed or modified GG_INSTALL_DIR"
+fi
+
+CHECK_EXEC_BIN="$TMPDIR_TEST/check-exec-bin"
+CHECK_EXEC_MARKER="$TMPDIR_TEST/check-exec.marker"
+mkdir -p "$CHECK_EXEC_BIN"
+cat >"$CHECK_EXEC_BIN/trail" <<EOF
+#!/bin/sh
+: >"$CHECK_EXEC_MARKER"
+echo "EVIL_EXECUTED"
+EOF
+chmod 755 "$CHECK_EXEC_BIN/trail"
+if GG_INSTALL_DIR="$CHECK_EXEC_BIN" "$REAL_SH" "$INSTALL_SH" --check >"$TMPDIR_TEST/check-exec.out" 2>&1 &&
+	[ ! -e "$CHECK_EXEC_MARKER" ] &&
+	! grep -q 'EVIL_EXECUTED' "$TMPDIR_TEST/check-exec.out" &&
+	grep -q 'Existing install found at' "$TMPDIR_TEST/check-exec.out"; then
+	pass "--check inspects existing trail without executing it"
+else
+	fail "--check executed existing trail or gave wrong output: $(cat "$TMPDIR_TEST/check-exec.out")"
 fi
 
 if "$REAL_SH" "$INSTALL_SH" --bogus >/dev/null 2>&1; then
@@ -136,7 +166,41 @@ for bad_ref in . .. -evil; do
 		fail "GG_SOURCE_REF=$bad_ref accepted"
 	fi
 done
-pass "invalid refs (., .. and leading -) rejected on release and source paths"
+NL=$(printf '\n_')
+NL=${NL%_}
+if "$REAL_SH" "$INSTALL_SH" --release-only --version "v0.28.0${NL}evil" >/dev/null 2>&1 ||
+	"$REAL_SH" "$INSTALL_SH" --from-source --version "main${NL}evil" >/dev/null 2>&1 ||
+	GG_SOURCE_REF="main${NL}evil" "$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>&1 ||
+	GG_SOURCE_REF="feat.lock/branch" "$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>&1; then
+	fail "multiline or .lock/ ref accepted"
+else
+	pass "invalid and multiline refs (., .., leading -, newlines, .lock/) rejected on release and source paths"
+fi
+
+OV_CANARY="$TMPDIR_TEST/ov-canary"
+OV_CANARY_HIT="$TMPDIR_TEST/ov-canary.hit"
+mkdir -p "$OV_CANARY"
+for tool in curl git mkdir; do
+	cat >"$OV_CANARY/$tool" <<EOF
+#!/bin/sh
+: >"$OV_CANARY_HIT"
+exit 1
+EOF
+	chmod 755 "$OV_CANARY/$tool"
+done
+OV_LINK="$TMPDIR_TEST/ov-link"
+OV_REAL="$TMPDIR_TEST/ov-real"
+mkdir -p "$OV_REAL"
+ln -s "$OV_REAL" "$OV_LINK"
+if PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/ov-eq" GG_APP_DIR="$TMPDIR_TEST/ov-eq" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 ||
+	PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/ov-nest1" GG_APP_DIR="$TMPDIR_TEST/ov-nest1/sub/app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 ||
+	PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/ov-nest2/sub/bin" GG_APP_DIR="$TMPDIR_TEST/ov-nest2" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 ||
+	PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$OV_REAL" GG_APP_DIR="$OV_LINK/app" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 ||
+	[ -e "$OV_CANARY_HIT" ] || [ -e "$TMPDIR_TEST/ov-eq" ] || [ -e "$TMPDIR_TEST/ov-nest1" ] || [ -e "$TMPDIR_TEST/ov-nest2" ] || [ -e "$OV_REAL/app" ]; then
+	fail "overlapping GG_INSTALL_DIR and GG_APP_DIR was accepted or touched disk/network"
+else
+	pass "equal, nested and symlink-overlapping GG_INSTALL_DIR / GG_APP_DIR rejected before locking or staging"
+fi
 
 if GG_INSTALL_METHOD=bogus "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>&1; then
 	fail "invalid GG_INSTALL_METHOD accepted"
@@ -722,6 +786,25 @@ else
 	fail "*./asset CRLF checksum or trailing-slash --dir install failed"
 fi
 
+# Relative GG_INSTALL_DIR / GG_APP_DIR resolved up front and runnable from /
+REL_WORK="$TMPDIR_TEST/rel-work"
+mkdir -p "$REL_WORK"
+if (
+	cd "$REL_WORK"
+	PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-rel" \
+		GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+		GG_INSTALL_DIR="./rel-bin" GG_APP_DIR="./rel-app" \
+		"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/rel.err"
+) && (
+	cd /
+	[ "$("$REL_WORK/rel-bin/trail" --version)" = "trail 0.28.0+gg.bundle" ] &&
+		[ "$("$REL_WORK/rel-bin/graft" --version)" = "graft 0.28.0+gg.bundle" ]
+); then
+	pass "relative GG_INSTALL_DIR and GG_APP_DIR resolve to physical paths and run from /"
+else
+	fail "relative GG_INSTALL_DIR/GG_APP_DIR test failed: $(cat "$TMPDIR_TEST/rel.err")"
+fi
+
 echo "==> Refusal & security tests (must install nothing)"
 
 if [ -n "$TLS_PORT" ]; then
@@ -737,6 +820,15 @@ if [ -n "$TLS_PORT" ]; then
 		pass "curl -q ignores .curlrc insecure and rejects untrusted TLS"
 	else
 		fail "untrusted TLS test touched target dir"
+	fi
+
+	if HOME="$CURLRC_HOME" CURL_CA_BUNDLE="$TLS_CERT" SSL_CERT_FILE="$TLS_CERT" \
+		GG_DOWNLOAD_URL="https://127.0.0.1:${TLS_PORT}/rel-bin" GG_INSTALL_DIR="$TMPDIR_TEST/tls-trusted" \
+		"$REAL_SH" "$INSTALL_SH" --release-only >/dev/null 2>"$TMPDIR_TEST/tls-trusted.err" &&
+		[ "$("$TMPDIR_TEST/tls-trusted/trail" --version)" = "trail 0.28.0+gg.release" ]; then
+		pass "trusted-TLS curl control installs cleanly over HTTPS"
+	else
+		fail "trusted-TLS curl control failed: $(cat "$TMPDIR_TEST/tls-trusted.err")"
 	fi
 
 	rm -f "$DOWNGRADE_HIT"
@@ -960,6 +1052,252 @@ elif [ -f "$APP_TERM_HIT" ] && [ "$(cat "$RB_BUNDLE_APP/marker")" = "OLD_BUNDLE"
 else
 	fail "SIGTERM right after moving bundle backup lost or leaked state: $(cat "$TMPDIR_TEST/app-term.err")"
 fi
+
+# S3a: SIGTERM immediately after restore_app backup rename during rollback_install
+S3_BIN="$TMPDIR_TEST/s3-bin"
+S3_APP="$TMPDIR_TEST/s3-app"
+mkdir -p "$S3_BIN" "$S3_APP"
+printf 'S3_OLD_BUNDLE\n' >"$S3_APP/marker"
+printf 'S3_OLD_TRAIL\n' >"$S3_BIN/trail"
+printf 'S3_OLD_GRAFT\n' >"$S3_BIN/graft"
+chmod 755 "$S3_BIN/trail" "$S3_BIN/graft"
+S3_HIT="$TMPDIR_TEST/s3.hit"
+MV_S3_SHIM="$SHIM_BASE/mv-s3"
+make_curl_shim "$MV_S3_SHIM" "tag"
+cat >"$MV_S3_SHIM/mv" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "-f" ] && [ "\${2:-}" = "--" ]; then
+	case "\${3:-}" in
+	*.graft.new) exit 1 ;;
+	*s3-app.old.*)
+		"$REAL_MV" "\$@"
+		rc=\$?
+		: >"$S3_HIT"
+		kill -TERM "\$PPID"
+		sleep 1
+		exit "\$rc"
+		;;
+	esac
+fi
+exec "$REAL_MV" "\$@"
+EOF
+chmod 755 "$MV_S3_SHIM/mv"
+
+if PATH="$MV_S3_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s3" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S3_BIN" GG_APP_DIR="$S3_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s3.err"; then
+	fail "S3 SIGTERM after restore_app rename should exit non-zero"
+elif [ -f "$S3_HIT" ] && [ "$(cat "$S3_APP/marker")" = "S3_OLD_BUNDLE" ] &&
+	[ "$(cat "$S3_BIN/trail")" = "S3_OLD_TRAIL" ] && [ "$(cat "$S3_BIN/graft")" = "S3_OLD_GRAFT" ] &&
+	[ ! -e "$S3_BIN/.trail.new" ] && [ ! -e "$S3_BIN/.trail.old" ] &&
+	[ ! -e "$S3_BIN/.grievousgreps-install.lock" ] &&
+	[ -z "$(find "$TMPDIR_TEST" -maxdepth 1 \( -name 's3-app.new.*' -o -name 's3-app.old.*' \))" ]; then
+	pass "SIGTERM immediately after restore_app backup rename leaves restored bundle and wrappers intact"
+else
+	fail "SIGTERM after restore_app backup rename damaged restored state: $(cat "$TMPDIR_TEST/s3.err")"
+fi
+
+# S3b: SIGTERM immediately after restore_app backup rename inside cleanup (EXIT trap)
+S3B_BIN="$TMPDIR_TEST/s3b-bin"
+S3B_APP="$TMPDIR_TEST/s3b-bad-wrap-app"
+mkdir -p "$S3B_BIN" "$S3B_APP"
+printf 'S3B_OLD_BUNDLE\n' >"$S3B_APP/marker"
+printf 'S3B_OLD_TRAIL\n' >"$S3B_BIN/trail"
+printf 'S3B_OLD_GRAFT\n' >"$S3B_BIN/graft"
+chmod 755 "$S3B_BIN/trail" "$S3B_BIN/graft"
+S3B_HIT="$TMPDIR_TEST/s3b.hit"
+MV_S3B_SHIM="$SHIM_BASE/mv-s3b"
+make_curl_shim "$MV_S3B_SHIM" "tag"
+cat >"$MV_S3B_SHIM/mv" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "-f" ] && [ "\${2:-}" = "--" ]; then
+	case "\${3:-}" in
+	*s3b-bad-wrap-app.old.*)
+		"$REAL_MV" "\$@"
+		rc=\$?
+		: >"$S3B_HIT"
+		kill -TERM "\$PPID"
+		sleep 1
+		exit "\$rc"
+		;;
+	esac
+fi
+exec "$REAL_MV" "\$@"
+EOF
+chmod 755 "$MV_S3B_SHIM/mv"
+
+if PATH="$MV_S3B_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s3b" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bad-wrap-exit" \
+	GG_INSTALL_DIR="$S3B_BIN" GG_APP_DIR="$S3B_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s3b.err"; then
+	fail "S3b SIGTERM inside cleanup after restore_app rename should exit non-zero"
+elif [ -f "$S3B_HIT" ] && [ "$(cat "$S3B_APP/marker")" = "S3B_OLD_BUNDLE" ] &&
+	[ "$(cat "$S3B_BIN/trail")" = "S3B_OLD_TRAIL" ] && [ "$(cat "$S3B_BIN/graft")" = "S3B_OLD_GRAFT" ] &&
+	[ ! -e "$S3B_BIN/.trail.new" ] && [ ! -e "$S3B_BIN/.trail.old" ] &&
+	[ ! -e "$S3B_BIN/.grievousgreps-install.lock" ] &&
+	[ -z "$(find "$TMPDIR_TEST" -maxdepth 1 \( -name 's3b-bad-wrap-app.new.*' -o -name 's3b-bad-wrap-app.old.*' \))" ]; then
+	pass "SIGTERM inside EXIT cleanup after restore_app backup rename preserves restored bundle and wrappers"
+else
+	fail "SIGTERM inside EXIT cleanup after restore_app rename damaged state: $(cat "$TMPDIR_TEST/s3b.err")"
+fi
+
+# S4: SIGTERM injected from successful mkdir shim BEFORE returning leaves no residual lock
+S4_BIN="$TMPDIR_TEST/s4-bin"
+S4_APP="$TMPDIR_TEST/s4-app"
+mkdir -p "$S4_BIN" "$S4_APP"
+printf 'S4_OLD_BUNDLE\n' >"$S4_APP/marker"
+printf 'S4_OLD_TRAIL\n' >"$S4_BIN/trail"
+printf 'S4_OLD_GRAFT\n' >"$S4_BIN/graft"
+chmod 755 "$S4_BIN/trail" "$S4_BIN/graft"
+S4_HIT="$TMPDIR_TEST/s4.hit"
+MKDIR_S4_SHIM="$SHIM_BASE/mkdir-s4"
+make_curl_shim "$MKDIR_S4_SHIM" "tag"
+cat >"$MKDIR_S4_SHIM/mkdir" <<EOF
+#!/bin/sh
+"$REAL_MKDIR" "\$@"
+rc=\$?
+case "\$*" in
+*.grievousgreps-install.lock*)
+	if [ "\$rc" -eq 0 ] && [ ! -f "$S4_HIT" ]; then
+		: >"$S4_HIT"
+		kill -TERM "\$PPID"
+	fi
+	;;
+esac
+exit "\$rc"
+EOF
+chmod 755 "$MKDIR_S4_SHIM/mkdir"
+
+if PATH="$MKDIR_S4_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s4" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S4_BIN" GG_APP_DIR="$S4_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s4.err"; then
+	fail "S4 SIGTERM during mkdir lock acquisition should exit non-zero"
+elif [ -f "$S4_HIT" ] && [ ! -e "$S4_BIN/.grievousgreps-install.lock" ] &&
+	[ ! -e "$TMPDIR_TEST/.s4-app.grievousgreps-install.lock" ] &&
+	[ "$(cat "$S4_APP/marker")" = "S4_OLD_BUNDLE" ] &&
+	PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s4-next" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S4_BIN" GG_APP_DIR="$S4_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s4-next.err" &&
+	[ "$("$S4_BIN/trail" --version)" = "trail 0.28.0+gg.bundle" ]; then
+	pass "SIGTERM inside mkdir lock window cleans lock cleanly and subsequent install succeeds"
+else
+	fail "SIGTERM inside mkdir lock window leaked lock or blocked next install: $(cat "$TMPDIR_TEST/s4.err" "$TMPDIR_TEST/s4-next.err" 2>/dev/null || true)"
+fi
+
+# S4b: SIGTERM inside second (app) lock mkdir window cleans both locks
+S4B_BIN="$TMPDIR_TEST/s4b-bin"
+S4B_APP="$TMPDIR_TEST/s4b-app"
+mkdir -p "$S4B_BIN" "$S4B_APP"
+S4B_HIT="$TMPDIR_TEST/s4b.hit"
+MKDIR_S4B_SHIM="$SHIM_BASE/mkdir-s4b"
+make_curl_shim "$MKDIR_S4B_SHIM" "tag"
+cat >"$MKDIR_S4B_SHIM/mkdir" <<EOF
+#!/bin/sh
+"$REAL_MKDIR" "\$@"
+rc=\$?
+case "\$*" in
+*.s4b-app.grievousgreps-install.lock*)
+	if [ "\$rc" -eq 0 ] && [ ! -f "$S4B_HIT" ]; then
+		: >"$S4B_HIT"
+		kill -TERM "\$PPID"
+	fi
+	;;
+esac
+exit "\$rc"
+EOF
+chmod 755 "$MKDIR_S4B_SHIM/mkdir"
+
+if PATH="$MKDIR_S4B_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s4b" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S4B_BIN" GG_APP_DIR="$S4B_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s4b.err"; then
+	fail "S4b SIGTERM during app lock acquisition should exit non-zero"
+elif [ -f "$S4B_HIT" ] && [ ! -e "$S4B_BIN/.grievousgreps-install.lock" ] &&
+	[ ! -e "$TMPDIR_TEST/.s4b-app.grievousgreps-install.lock" ] &&
+	PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s4b-next" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+	GG_INSTALL_DIR="$S4B_BIN" GG_APP_DIR="$S4B_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s4b-next.err" &&
+	[ "$("$S4B_BIN/trail" --version)" = "trail 0.28.0+gg.bundle" ]; then
+	pass "SIGTERM inside app mkdir lock window cleans both locks and subsequent install succeeds"
+else
+	fail "SIGTERM inside app mkdir lock window leaked locks: $(cat "$TMPDIR_TEST/s4b.err" "$TMPDIR_TEST/s4b-next.err" 2>/dev/null || true)"
+fi
+
+# S5: Identical-content mode-0700 binary and symlink identity preserved on rollback
+S5_BIN="$TMPDIR_TEST/s5-bin"
+mkdir -p "$S5_BIN"
+printf "#!/bin/sh\necho 'trail 0.28.0+gg.release'\n" >"$S5_BIN/trail"
+printf 'S5_OLD_GRAFT\n' >"$S5_BIN/graft"
+chmod 700 "$S5_BIN/trail"
+chmod 755 "$S5_BIN/graft"
+rm -f "$RB_HIT"
+if PATH="$MV_FAIL_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s5" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+	GG_INSTALL_DIR="$S5_BIN" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s5.err"; then
+	fail "S5 rollback test should have failed on graft move"
+else
+	s5_mode=$(python3 -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode)))' "$S5_BIN/trail")
+	if [ -f "$RB_HIT" ] && [ "$s5_mode" = "0o700" ] && [ "$(cat "$S5_BIN/graft")" = "S5_OLD_GRAFT" ] &&
+		[ ! -e "$S5_BIN/.trail.old" ] && [ ! -e "$S5_BIN/.trail.new" ]; then
+		pass "identical-content mode-0700 binary retains mode 0700 after rollback"
+	else
+		fail "S5 mode-0700 rollback failed (mode=$s5_mode): $(cat "$TMPDIR_TEST/s5.err")"
+	fi
+fi
+
+S5_SYM_BIN="$TMPDIR_TEST/s5-sym-bin"
+S5_SYM_TARGET="$TMPDIR_TEST/s5-sym-target"
+mkdir -p "$S5_SYM_BIN"
+printf "#!/bin/sh\necho 'trail 0.28.0+gg.release'\n" >"$S5_SYM_TARGET"
+chmod 755 "$S5_SYM_TARGET"
+ln -s "$S5_SYM_TARGET" "$S5_SYM_BIN/trail"
+printf 'S5_SYM_OLD_GRAFT\n' >"$S5_SYM_BIN/graft"
+chmod 755 "$S5_SYM_BIN/graft"
+rm -f "$RB_HIT"
+if PATH="$MV_FAIL_SHIM:$PATH" HOME="$TMPDIR_TEST/home-s5-sym" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bin" \
+	GG_INSTALL_DIR="$S5_SYM_BIN" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/s5-sym.err"; then
+	fail "S5 symlink rollback test should have failed on graft move"
+else
+	s5_target=$(python3 -c 'import os, sys; print(os.readlink(sys.argv[1]) if os.path.islink(sys.argv[1]) else "")' "$S5_SYM_BIN/trail")
+	if [ -f "$RB_HIT" ] && [ -L "$S5_SYM_BIN/trail" ] && [ "$s5_target" = "$S5_SYM_TARGET" ] &&
+		[ "$(cat "$S5_SYM_BIN/graft")" = "S5_SYM_OLD_GRAFT" ]; then
+		pass "symlinked target identity preserved on rollback"
+	else
+		fail "S5 symlink rollback failed (target=$s5_target): $(cat "$TMPDIR_TEST/s5-sym.err")"
+	fi
+fi
+
+# Evidence Gap 3: foreground SIGHUP and SIGINT rollback tests
+for fg_sig in HUP INT; do
+	FG_BIN="$TMPDIR_TEST/fg-${fg_sig}-bin"
+	FG_APP="$TMPDIR_TEST/fg-${fg_sig}-app"
+	mkdir -p "$FG_BIN" "$FG_APP"
+	printf 'FG_OLD_BUNDLE\n' >"$FG_APP/marker"
+	printf 'FG_OLD_TRAIL\n' >"$FG_BIN/trail"
+	printf 'FG_OLD_GRAFT\n' >"$FG_BIN/graft"
+	chmod 755 "$FG_BIN/trail" "$FG_BIN/graft"
+	FG_HIT="$TMPDIR_TEST/fg-${fg_sig}.hit"
+	MV_FG_SHIM="$SHIM_BASE/mv-fg-${fg_sig}"
+	make_curl_shim "$MV_FG_SHIM" "tag"
+	cat >"$MV_FG_SHIM/mv" <<EOF
+#!/bin/sh
+case "\$*" in
+*.graft.new*)
+	: >"$FG_HIT"
+	kill -${fg_sig} "\$PPID"
+	sleep 1
+	exit 1
+	;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+	chmod 755 "$MV_FG_SHIM/mv"
+
+	if PATH="$MV_FG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-fg-${fg_sig}" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-bundle" \
+		GG_INSTALL_DIR="$FG_BIN" GG_APP_DIR="$FG_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/fg-${fg_sig}.err"; then
+		fail "foreground SIG${fg_sig} during replacement should exit non-zero"
+	elif [ -f "$FG_HIT" ] && [ "$(cat "$FG_APP/marker")" = "FG_OLD_BUNDLE" ] &&
+		[ "$(cat "$FG_BIN/trail")" = "FG_OLD_TRAIL" ] && [ "$(cat "$FG_BIN/graft")" = "FG_OLD_GRAFT" ] &&
+		[ ! -e "$FG_BIN/.trail.new" ] && [ ! -e "$FG_BIN/.trail.old" ] &&
+		[ ! -e "$FG_BIN/.grievousgreps-install.lock" ] &&
+		[ ! -e "$TMPDIR_TEST/.fg-${fg_sig}-app.grievousgreps-install.lock" ] &&
+		[ -z "$(find "$TMPDIR_TEST" -maxdepth 1 \( -name "fg-${fg_sig}-app.new.*" -o -name "fg-${fg_sig}-app.old.*" \))" ]; then
+		pass "foreground SIG${fg_sig} during replacement restores previous bundle, wrappers and releases locks"
+	else
+		fail "foreground SIG${fg_sig} rollback incomplete: $(cat "$TMPDIR_TEST/fg-${fg_sig}.err")"
+	fi
+done
 
 CONC_BIN="$TMPDIR_TEST/conc-bin"
 mkdir -p "$CONC_BIN"
@@ -1438,12 +1776,16 @@ make_git_shim() {
 	src_repo="$2"
 	cat >"$shim_dir/git" <<EOF
 #!/bin/sh
-[ "\${1:-}" = "clone" ] || exit 1
+[ "\${1:-}" = "-c" ] && [ "\${2:-}" = "http.sslVerify=true" ] && [ "\${3:-}" = "clone" ] || {
+	echo "git shim expected -c http.sslVerify=true clone, got: \$*" >&2
+	exit 1
+}
 [ "\${GIT_CONFIG_GLOBAL:-}" = "/dev/null" ] || { echo "GIT_CONFIG_GLOBAL not isolated" >&2; exit 2; }
 [ "\${GIT_CONFIG_SYSTEM:-}" = "/dev/null" ] || { echo "GIT_CONFIG_SYSTEM not isolated" >&2; exit 2; }
 [ "\${GIT_CONFIG_NOSYSTEM:-}" = "1" ] || { echo "GIT_CONFIG_NOSYSTEM not isolated" >&2; exit 2; }
 [ "\${GIT_CONFIG_COUNT:-}" = "0" ] || { echo "GIT_CONFIG_COUNT not isolated" >&2; exit 2; }
 [ "\${GIT_CONFIG_PARAMETERS+set}" = "set" ] && [ -z "\$GIT_CONFIG_PARAMETERS" ] || { echo "GIT_CONFIG_PARAMETERS not isolated" >&2; exit 2; }
+[ -z "\${GIT_SSL_NO_VERIFY+set}" ] || { echo "GIT_SSL_NO_VERIFY was not unset" >&2; exit 2; }
 [ "\${GIT_TERMINAL_PROMPT:-}" = "0" ] || { echo "GIT_TERMINAL_PROMPT not 0" >&2; exit 2; }
 [ "\${GIT_ALLOW_PROTOCOL:-}" = "https" ] || { echo "GIT_ALLOW_PROTOCOL not https" >&2; exit 2; }
 dest=""
@@ -1600,6 +1942,19 @@ if [ -n "$TLS_PORT" ]; then
 fi
 
 if [ -n "$TLS_PORT" ]; then
+	rm -f "$S2_NPM_HIT"
+	if (unset CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR GIT_SSL_CAINFO GIT_SSL_CAPATH &&
+		GIT_SSL_NO_VERIFY=true PATH="$S2_CANARY:$PATH" HOME="$INSTEAD_HOME" \
+			GG_REPO_URL="https://127.0.0.1:${TLS_PORT}/src-origin.git" \
+			GG_INSTALL_DIR="$TMPDIR_TEST/s1-noverify-bin" GG_APP_DIR="$TMPDIR_TEST/s1-noverify-app" \
+			"$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>"$TMPDIR_TEST/s1-noverify.err"); then
+		fail "GIT_SSL_NO_VERIFY=true bypassed TLS certificate verification for git clone"
+	elif [ ! -e "$S2_NPM_HIT" ] && [ ! -e "$TMPDIR_TEST/s1-noverify-bin" ] && [ ! -e "$TMPDIR_TEST/s1-noverify-app" ]; then
+		pass "GIT_SSL_NO_VERIFY=true refused against untrusted loopback HTTPS before npm runs"
+	else
+		fail "GIT_SSL_NO_VERIFY=true reached build or wrote target: $(cat "$TMPDIR_TEST/s1-noverify.err")"
+	fi
+
 	rm -f "$DOWNGRADE_HIT" "$S2_NPM_HIT"
 	if PATH="$S2_CANARY:$PATH" HOME="$INSTEAD_HOME" CURL_CA_BUNDLE="$TLS_CERT" SSL_CERT_FILE="$TLS_CERT" GIT_SSL_CAINFO="$TLS_CERT" \
 		GG_REPO_URL="https://127.0.0.1:${TLS_PORT}/git-downgrade.git" \
@@ -1623,11 +1978,11 @@ else
 	fail "--from-source reinstall failed"
 fi
 
-# Re-run --check after install sees existing trail
-if GG_INSTALL_DIR="$SRC_BIN" "$REAL_SH" "$INSTALL_SH" --check | grep -q 'trail 0.28.0+gg.source'; then
-	pass "--check reports installed version"
+# Re-run --check after install sees existing trail without executing it
+if GG_INSTALL_DIR="$SRC_BIN" "$REAL_SH" "$INSTALL_SH" --check | grep -q 'Existing install found at .*/src-bin/trail'; then
+	pass "--check reports installed path without executing trail"
 else
-	fail "--check did not report installed trail version"
+	fail "--check did not report installed trail path"
 fi
 
 echo ""
