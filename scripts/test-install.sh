@@ -41,6 +41,22 @@ SERVER_PID=""
 TLS_PID=""
 DARWIN_MOUNTS=""
 IN_TEST_CLEANUP=0
+detach_darwin_mounts() {
+	if [ -z "$DARWIN_MOUNTS" ] || ! command -v hdiutil >/dev/null 2>&1; then
+		return 0
+	fi
+	_failed_mounts=""
+	old_ifs=$IFS
+	IFS="$NL"
+	for mnt in $DARWIN_MOUNTS; do
+		[ -n "$mnt" ] || continue
+		if ! hdiutil detach -force "$mnt" >/dev/null 2>&1; then
+			_failed_mounts="${_failed_mounts}${mnt}${NL}"
+		fi
+	done
+	IFS=$old_ifs
+	DARWIN_MOUNTS="$_failed_mounts"
+}
 # shellcheck disable=SC2329
 cleanup_test() {
 	trap '' HUP INT TERM
@@ -53,15 +69,7 @@ cleanup_test() {
 			wait "$pid" 2>/dev/null || true
 		fi
 	done
-	if [ -n "$DARWIN_MOUNTS" ] && command -v hdiutil >/dev/null 2>&1; then
-		old_ifs=$IFS
-		IFS="$NL"
-		for mnt in $DARWIN_MOUNTS; do
-			[ -n "$mnt" ] || continue
-			hdiutil detach -force "$mnt" >/dev/null 2>&1 || true
-		done
-		IFS=$old_ifs
-	fi
+	detach_darwin_mounts
 	rm -rf "$TMPDIR_TEST"
 }
 # shellcheck disable=SC2329
@@ -358,9 +366,21 @@ else
 	fail "S16 Darwin case-sensitive HFS+ test failed: $(cat "$TMPDIR_TEST/s16-hfsx-ok.err" "$TMPDIR_TEST/s16-hfsx-uni.err" 2>/dev/null || true)"
 fi
 
-# Unshimmed Darwin case-sensitive APFS and HFS+ real volume tests (hdiutil)
+# Unshimmed Darwin host CI and case-sensitive APFS / HFS+ real volume tests (hdiutil)
 DARWIN_APFS_MNT=""
 if [ "$("$REAL_UNAME" -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; then
+	mkdir -p "$TMPDIR_TEST/DarwinHostProbe"
+	if [ -d "$TMPDIR_TEST/darwinhostprobe" ]; then
+		if ! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/DarwinHostCase/Bin" GG_APP_DIR="$TMPDIR_TEST/darwinhostcase/bin" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+			! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/DarwinHostCase/${S6_U_NFC}/Bin" GG_APP_DIR="$TMPDIR_TEST/darwinhostcase/${S6_U_NFD}/bin" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+			! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$TMPDIR_TEST/DarwinHostProbe/Bin" GG_APP_DIR="$TMPDIR_TEST/darwinhostprobe/bin" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+			[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$TMPDIR_TEST/DarwinHostCase" ] && [ ! -e "$TMPDIR_TEST/darwinhostcase" ] &&
+			[ ! -e "$TMPDIR_TEST/DarwinHostProbe/Bin" ] && [ ! -e "$TMPDIR_TEST/darwinhostprobe/bin" ]; then
+			pass "real Darwin host case-insensitive volume rejects ASCII and NFC/NFD case-folded overlaps without writes"
+		else
+			fail "real Darwin host case-insensitive volume check failed"
+		fi
+	fi
 	run_darwin_real_vol_test() {
 		vol_tag="$1"
 		vol_fs="$2"
@@ -369,11 +389,11 @@ if [ "$("$REAL_UNAME" -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; t
 		vol_log="$TMPDIR_TEST/hdiutil-${vol_tag}.log"
 		mkdir -p "$vol_mnt"
 		vol_mnt=$(cd -P -- "$vol_mnt" && pwd -P)
-		if ! hdiutil create -quiet -size 32m -fs "$vol_fs" -volname "gg-${vol_tag}" "$vol_img" >"$vol_log" 2>&1; then
+		if ! hdiutil create -size 32m -fs "$vol_fs" -volname "gg-${vol_tag}" "$vol_img" >"$vol_log" 2>&1; then
 			fail "real Darwin hdiutil create ($vol_fs) failed: $(cat "$vol_log" 2>/dev/null || true)"
 			return 0
 		fi
-		if ! hdiutil attach -quiet -nobrowse -mountpoint "$vol_mnt" "$vol_img" >>"$vol_log" 2>&1; then
+		if ! hdiutil attach -nobrowse -noverify -mountpoint "$vol_mnt" "$vol_img" >>"$vol_log" 2>&1; then
 			fail "real Darwin hdiutil attach ($vol_fs) failed: $(cat "$vol_log" 2>/dev/null || true)"
 			return 0
 		fi
@@ -395,25 +415,52 @@ if [ "$("$REAL_UNAME" -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; t
 		else
 			fail "real Darwin $vol_fs volume check failed: $(cat "$TMPDIR_TEST/real-${vol_tag}-ok.err" "$TMPDIR_TEST/real-${vol_tag}-uni.err" "$TMPDIR_TEST/real-${vol_tag}-mix1.err" "$TMPDIR_TEST/real-${vol_tag}-mix2.err" 2>/dev/null || true)"
 		fi
+		if [ -d "$TMPDIR_TEST/darwinhostprobe" ]; then
+			vol_parent="${vol_mnt%/*}"
+			if PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_parent/DARWIN-MNT-${vol_tag}/sub/Bin" GG_APP_DIR="$vol_mnt/sub/bin" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-${vol_tag}-cimix.err" &&
+				! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$vol_parent/DARWIN-MNT-${vol_tag}/sub/Bin" GG_APP_DIR="$vol_mnt/sub/Bin" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+				[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$vol_mnt/sub/Bin" ] && [ ! -e "$vol_mnt/sub/bin" ]; then
+				pass "real Darwin CI host + $vol_fs mount preserves CS semantics inside $vol_mnt regardless of mountpoint case"
+			else
+				fail "real Darwin CI host + $vol_fs mount mixed check failed: $(cat "$TMPDIR_TEST/real-${vol_tag}-cimix.err" 2>/dev/null || true)"
+			fi
+		fi
 	}
 	run_darwin_real_vol_test "apfs" "Case-sensitive APFS"
 	run_darwin_real_vol_test "hfsx" "Case-sensitive HFS+"
 	if [ -n "$DARWIN_APFS_MNT" ]; then
-		DARWIN_CI_SUB_IMG="$TMPDIR_TEST/darwin-ci-sub.dmg"
 		DARWIN_CI_SUB_MNT="$DARWIN_APFS_MNT/MountCI"
+		DARWIN_CI_SUB_LOG="$TMPDIR_TEST/hdiutil-cisub.log"
+		DARWIN_CI_SUB_FS=""
+		: >"$DARWIN_CI_SUB_LOG"
 		mkdir -p "$DARWIN_CI_SUB_MNT"
-		if hdiutil create -quiet -size 32m -fs "APFS" -volname "gg-ci-sub" "$DARWIN_CI_SUB_IMG" >"$TMPDIR_TEST/hdiutil-cisub.log" 2>&1 &&
-			hdiutil attach -quiet -nobrowse -mountpoint "$DARWIN_CI_SUB_MNT" "$DARWIN_CI_SUB_IMG" >>"$TMPDIR_TEST/hdiutil-cisub.log" 2>&1; then
+		for cisub_spec in "JHFS+:8m:jhfs" "APFS:32m:apfs"; do
+			cisub_fs="${cisub_spec%%:*}"
+			cisub_rest="${cisub_spec#*:}"
+			cisub_sz="${cisub_rest%%:*}"
+			cisub_tag="${cisub_rest#*:}"
+			cisub_img="$TMPDIR_TEST/darwin-ci-sub-${cisub_tag}.dmg"
+			rm -f "$cisub_img"
+			printf '==> try %s (%s)\n' "$cisub_fs" "$cisub_sz" >>"$DARWIN_CI_SUB_LOG"
+			if hdiutil create -size "$cisub_sz" -fs "$cisub_fs" -volname "gg-ci-sub" "$cisub_img" >>"$DARWIN_CI_SUB_LOG" 2>&1 &&
+				hdiutil attach -nobrowse -noverify -mountpoint "$DARWIN_CI_SUB_MNT" "$cisub_img" >>"$DARWIN_CI_SUB_LOG" 2>&1; then
+				DARWIN_CI_SUB_FS="$cisub_fs"
+				break
+			fi
+			hdiutil detach -force "$DARWIN_CI_SUB_MNT" >/dev/null 2>&1 || true
+		done
+		if [ -n "$DARWIN_CI_SUB_FS" ]; then
 			DARWIN_MOUNTS="${DARWIN_CI_SUB_MNT}${NL}${DARWIN_MOUNTS}"
 			if PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$DARWIN_CI_SUB_MNT/Foo" GG_APP_DIR="$DARWIN_APFS_MNT/mountci/Foo" "$REAL_SH" "$INSTALL_SH" --check >/dev/null 2>"$TMPDIR_TEST/real-mix-ci.err" &&
 				! PATH="$OV_CANARY:$PATH" GG_INSTALL_DIR="$DARWIN_CI_SUB_MNT/Foo" GG_APP_DIR="$DARWIN_CI_SUB_MNT/foo" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
 				[ ! -e "$OV_CANARY_HIT" ] && [ ! -e "$DARWIN_CI_SUB_MNT/Foo" ] && [ ! -e "$DARWIN_CI_SUB_MNT/foo" ] && [ ! -e "$DARWIN_APFS_MNT/mountci" ]; then
-				pass "real Darwin nested APFS (CI) inside Case-sensitive APFS accepts MountCI/Foo vs mountci/Foo whilst rejecting MountCI/Foo vs MountCI/foo"
+				pass "real Darwin nested $DARWIN_CI_SUB_FS (CI) inside Case-sensitive APFS accepts MountCI/Foo vs mountci/Foo whilst rejecting MountCI/Foo vs MountCI/foo"
 			else
 				fail "real Darwin nested CI-in-CS mount test failed: $(cat "$TMPDIR_TEST/real-mix-ci.err" 2>/dev/null || true)"
 			fi
 		else
-			fail "real Darwin nested CI-in-CS hdiutil setup failed: $(cat "$TMPDIR_TEST/hdiutil-cisub.log" 2>/dev/null || true)"
+			rmdir "$DARWIN_CI_SUB_MNT" 2>/dev/null || true
+			printf '  SKIP: real Darwin nested DMG-in-DMG CI-in-CS attach unavailable on host: %s\n' "$(tr '\n' ' ' <"$DARWIN_CI_SUB_LOG" 2>/dev/null || true)"
 		fi
 	fi
 fi
@@ -505,16 +552,7 @@ if [ ! -d "$S16_MIX_CS_ROOT/caseprobe" ]; then
 	fi
 fi
 
-if [ -n "$DARWIN_MOUNTS" ] && command -v hdiutil >/dev/null 2>&1; then
-	old_ifs=$IFS
-	IFS="$NL"
-	for mnt in $DARWIN_MOUNTS; do
-		[ -n "$mnt" ] || continue
-		hdiutil detach -force "$mnt" >/dev/null 2>&1 || true
-	done
-	IFS=$old_ifs
-	DARWIN_MOUNTS=""
-fi
+detach_darwin_mounts
 
 # S12: trailing/embedded newline and CR rejection prevents path redirection
 S12_APP_CLEAN="$TMPDIR_TEST/s12-app"
