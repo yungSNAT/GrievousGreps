@@ -14,14 +14,13 @@ import {
   lstatSync,
   opendirSync,
   openSync,
-  readlinkSync,
   readSync,
   realpathSync,
   statSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
-import { isNetworkPath } from "../util/paths.js";
+import { containedRelativeParts } from "../util/paths.js";
 import { TOML_OPTIONS } from "./cargo-targets.js";
 
 export const MAX_LOCKFILE_BYTES = 16 * 1024 * 1024;
@@ -77,18 +76,18 @@ export function readDirIncremental(
 }
 
 export function containedRealpath(candidate: string, boundary: string): string | null {
-  if (isNetworkPath(candidate)) {
-    const b = resolve(boundary);
-    const rel = relative(b, resolve(b, candidate));
-    if (!isNetworkPath(boundary) || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || isNetworkPath(rel)) {
-      return null;
-    }
-  }
   try {
-    const lst = lstatSync(candidate, { throwIfNoEntry: false });
-    if (lst?.isSymbolicLink() && isNetworkPath(readlinkSync(candidate))) return null;
     const canonBound = realpathSync(boundary);
-    const canonCand = realpathSync(candidate);
+    const parts = containedRelativeParts(boundary, candidate) ?? containedRelativeParts(canonBound, candidate);
+    if (!parts) return null;
+    let cur = canonBound;
+    for (const [i, part] of parts.entries()) {
+      cur = join(cur, part);
+      const lst = lstatSync(cur, { throwIfNoEntry: false });
+      if (!lst || lst.isSymbolicLink()) return null;
+      if (i < parts.length - 1 && !lst.isDirectory()) return null;
+    }
+    const canonCand = realpathSync(cur);
     if (canonCand === canonBound) return canonCand;
     const prefix = canonBound.endsWith(sep) ? canonBound : `${canonBound}${sep}`;
     return canonCand.startsWith(prefix) ? canonCand : null;

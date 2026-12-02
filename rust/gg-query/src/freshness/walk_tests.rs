@@ -104,12 +104,31 @@ fn read_build_config_rejects_junction_dir_and_root_swap_on_windows() {
 
 #[cfg(unix)]
 #[test]
-fn canonical_walk_root_keeps_network_targeted_symlink_unresolved() {
+fn canonical_walk_root_rejects_network_and_unc_symlink_targets() {
     use super::canonical_walk_root;
+    use std::path::Path;
     let tmp = tempdir().expect("tmp");
     let link = tmp.path().join("unc-root");
     std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\repo", &link).expect("symlink");
-    assert_eq!(canonical_walk_root(&link), link);
+    assert_eq!(canonical_walk_root(&link), None);
+    assert!(WalkContext::open(&link).is_none());
+    assert_eq!(
+        canonical_walk_root(Path::new("\\\\0.0.0.0\\share\\repo")),
+        None
+    );
+    assert!(WalkContext::open(Path::new("\\\\0.0.0.0\\share\\repo")).is_none());
+
+    let hop1 = tmp.path().join("hop1");
+    let hop2 = tmp.path().join("hop2");
+    std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\hop", &hop2).expect("hop2");
+    std::os::unix::fs::symlink("hop2", &hop1).expect("hop1");
+    assert_eq!(canonical_walk_root(&hop1), None);
+
+    let cyc_a = tmp.path().join("cyc-a");
+    let cyc_b = tmp.path().join("cyc-b");
+    std::os::unix::fs::symlink(&cyc_b, &cyc_a).expect("cyc_a");
+    std::os::unix::fs::symlink(&cyc_a, &cyc_b).expect("cyc_b");
+    assert_eq!(canonical_walk_root(&cyc_a), None);
 
     let real_dir = tmp.path().join("real-repo");
     fs::create_dir_all(&real_dir).expect("mkdir real");
@@ -117,6 +136,6 @@ fn canonical_walk_root_keeps_network_targeted_symlink_unresolved() {
     std::os::unix::fs::symlink(&real_dir, &local_link).expect("local symlink");
     assert_eq!(
         canonical_walk_root(&local_link),
-        fs::canonicalize(&real_dir).expect("canon real")
+        Some(fs::canonicalize(&real_dir).expect("canon real"))
     );
 }

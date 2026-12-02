@@ -4,45 +4,70 @@ use std::fs;
 use std::path::Path;
 
 pub(crate) fn is_network_path(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    let trimmed = text.trim();
-    let norm: String = trimmed
-        .chars()
-        .map(|c| if c == '\\' { '/' } else { c })
-        .collect();
-    if let Some(rest) = norm.strip_prefix("//?/") {
-        let b = rest.as_bytes();
-        if b.len() >= 2
-            && b[0].is_ascii_alphabetic()
-            && b[1] == b':'
-            && (b.len() == 2 || b[2] == b'/')
-        {
-            return false;
-        }
+    let raw = path.to_string_lossy();
+    let b = raw.trim().as_bytes();
+    let sep = |c: u8| matches!(c, b'/' | b'\\');
+    if b.len() >= 2 && sep(b[0]) && sep(b[1]) {
+        return !(b.len() >= 6
+            && b[2] == b'?'
+            && sep(b[3])
+            && b[4].is_ascii_alphabetic()
+            && b[5] == b':'
+            && (b.len() == 6 || sep(b[6])));
     }
-    if norm.starts_with("//") || norm.starts_with("/??/") {
+    if b.len() >= 4 && sep(b[0]) && b[1] == b'?' && b[2] == b'?' && sep(b[3]) {
         return true;
     }
-    let lower = norm.to_ascii_lowercase();
-    lower.starts_with("smb://")
-        || lower.starts_with("cifs://")
-        || lower.starts_with("nfs://")
-        || (lower.starts_with("file://") && !lower.starts_with("file:///"))
+    ["smb://", "cifs://", "nfs://"]
+        .iter()
+        .any(|p| b.len() >= p.len() && b[..p.len()].eq_ignore_ascii_case(p.as_bytes()))
+        || (b.len() >= 7
+            && b[..7].eq_ignore_ascii_case(b"file://")
+            && b.get(7).is_none_or(|&c| !sep(c)))
+}
+
+fn resolve_contained(root: &Path, rel: &str) -> Result<std::path::PathBuf, String> {
+    let root = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let shown = || crate::index::shown(&root);
+    let outside = || format!("{rel}: outside {}", shown());
+    let has_drive_or_root = rel.starts_with(['/', '\\'])
+        || (rel.as_bytes().get(1) == Some(&b':')
+            && rel.as_bytes().first().is_some_and(u8::is_ascii_alphabetic));
+    if is_network_path(Path::new(rel)) || has_drive_or_root || rel.contains('\0') {
+        return Err(outside());
+    }
+    let mut parts = Vec::new();
+    for seg in rel.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if parts.pop().is_none() {
+                return Err(outside());
+            }
+        } else {
+            parts.push(seg);
+        }
+    }
+    if parts.is_empty() {
+        return Err(outside());
+    }
+    let mut cur = root.clone();
+    for seg in parts {
+        cur.push(seg);
+        let meta = fs::symlink_metadata(&cur).map_err(|e| format!("{rel}: {e}"))?;
+        if meta.file_type().is_symlink() {
+            return Err(outside());
+        }
+    }
+    let full = fs::canonicalize(&cur).map_err(|e| format!("{rel}: {e}"))?;
+    let ok = full.starts_with(&root);
+    ok.then_some(full).ok_or_else(outside)
 }
 
 /// Lines `from` (1-based) onwards of `rel` under `root`, at most `count` of them when given.
 pub fn slice(root: &Path, rel: &str, from: usize, count: Option<usize>) -> Result<String, String> {
-    let root = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let has_drive_or_root = rel.starts_with(['/', '\\'])
-        || (rel.as_bytes().get(1) == Some(&b':')
-            && rel.as_bytes().first().is_some_and(u8::is_ascii_alphabetic));
-    if is_network_path(Path::new(rel)) || has_drive_or_root {
-        return Err(format!("{rel}: outside {}", crate::index::shown(&root)));
-    }
-    let full = fs::canonicalize(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
-    if !full.starts_with(&root) {
-        return Err(format!("{rel}: outside {}", crate::index::shown(&root)));
-    }
+    let full = resolve_contained(root, rel)?;
     let size = fs::metadata(&full)
         .map_err(|e| format!("{rel}: {e}"))?
         .len();
@@ -100,11 +125,43 @@ mod tests {
     fn refuses_a_link_out_of_the_folder() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
+        let outside = dir.path().join("outside");
         std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(dir.path().join("secret.md"), "outside\n").unwrap();
+        std::fs::write(outside.join("nested.md"), "secret\n").unwrap();
         std::os::unix::fs::symlink(dir.path().join("secret.md"), root.join("link.md")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("symdir")).unwrap();
         assert!(
             slice(&root, "link.md", 1, None)
+                .unwrap_err()
+                .contains("outside")
+        );
+        assert!(
+            slice(&root, "symdir/nested.md", 1, None)
+                .unwrap_err()
+                .contains("outside")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refuses_an_intermediate_junction_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("nested.md"), "secret\n").unwrap();
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(root.join("symdir"))
+            .arg(&outside)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        assert!(
+            slice(&root, "symdir/nested.md", 1, None)
                 .unwrap_err()
                 .contains("outside")
         );
@@ -114,7 +171,10 @@ mod tests {
     fn refuses_network_and_unc_paths() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("a.md"), "one\n").unwrap();
+        assert_eq!(slice(&root, "./sub/../a.md", 1, None).unwrap(), "one\n");
+
         for bad in [
             "\\\\0.0.0.0\\share\\a.md",
             "//0.0.0.0/share/a.md",
@@ -128,6 +188,9 @@ mod tests {
             "nfs://0.0.0.0/share/a.md",
             "file://0.0.0.0/share/a.md",
             "C:\\Windows\\System32\\a.md",
+            "a\0b.md",
+            ".",
+            "",
         ] {
             let err = slice(&root, bad, 1, None).unwrap_err();
             assert!(

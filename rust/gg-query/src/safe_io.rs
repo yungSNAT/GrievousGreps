@@ -47,6 +47,14 @@ pub(crate) fn rel_components(rel: &str) -> Option<Vec<&OsStr>> {
 }
 
 pub fn anchor_root(root: &Path) -> io::Result<(RootAnchor, PathBuf)> {
+    if fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink())
+        && fs::read_link(root).is_ok_and(|t| crate::crate_source::is_network_path(&t))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing network symbolic link root",
+        ));
+    }
     #[cfg(unix)]
     {
         let (dir, id, canon) = unix::anchor_root(root)?;
@@ -357,6 +365,9 @@ mod tests {
 
         symlink(outside.join("secret.ts"), root.join("leaf-link.ts")).expect("leaf");
         symlink(&outside, root.join("dir-link")).expect("dir");
+        let unc_root = tmp.path().join("unc-root");
+        symlink("\\\\0.0.0.0\\share\\ws", &unc_root).expect("unc root");
+        assert!(anchor_root(&unc_root).is_err());
         assert!(read_contained_to_string(&root, "leaf-link.ts", None).is_none());
         assert!(read_contained_to_string(&root, "dir-link/secret.ts", None).is_none());
 

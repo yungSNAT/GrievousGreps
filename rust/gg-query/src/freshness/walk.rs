@@ -83,7 +83,7 @@ pub(super) struct WalkContext {
 
 impl WalkContext {
     pub(super) fn open(root: &Path) -> Option<Self> {
-        let walk_root = canonical_walk_root(root);
+        let walk_root = canonical_walk_root(root)?;
         let (anchor, canon_root) = anchor_root(&walk_root).ok()?;
         Some(Self {
             walk_root,
@@ -134,27 +134,36 @@ fn skipped_path(rel: &str, includes: &HashSet<String>) -> bool {
     })
 }
 
-fn canonical_walk_root(dir: &Path) -> PathBuf {
-    let Ok(meta) = fs::symlink_metadata(dir) else {
-        return dir.to_path_buf();
-    };
-    if !meta.file_type().is_symlink() {
-        return dir.to_path_buf();
+fn canonical_walk_root(dir: &Path) -> Option<PathBuf> {
+    let mut cur = dir.to_path_buf();
+    let mut followed = false;
+    for _ in 0..16 {
+        if crate::crate_source::is_network_path(&cur) {
+            return None;
+        }
+        let meta = fs::symlink_metadata(&cur).ok()?;
+        if !meta.file_type().is_symlink() {
+            if !followed {
+                return meta.is_dir().then_some(cur);
+            }
+            let real = fs::canonicalize(&cur).ok()?;
+            return (!crate::crate_source::is_network_path(&real)
+                && fs::metadata(&real).ok().is_some_and(|m| m.is_dir()))
+            .then_some(real);
+        }
+        followed = true;
+        let target = fs::read_link(&cur).ok()?;
+        if crate::crate_source::is_network_path(&target) {
+            return None;
+        }
+        cur = if target.is_absolute() {
+            target
+        } else {
+            cur.parent()
+                .map_or_else(|| target.clone(), |p| p.join(&target))
+        };
     }
-    if fs::read_link(dir)
-        .ok()
-        .is_some_and(|t| crate::crate_source::is_network_path(&t))
-    {
-        return dir.to_path_buf();
-    }
-    let Ok(real) = fs::canonicalize(dir) else {
-        return dir.to_path_buf();
-    };
-    if fs::metadata(&real).is_ok_and(|m| m.is_dir()) {
-        real
-    } else {
-        dir.to_path_buf()
-    }
+    None
 }
 
 /// Verify containment through an anchored handle open and return leaf metadata.

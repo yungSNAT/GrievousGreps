@@ -1,0 +1,108 @@
+use super::{contained_canonical, is_network_path, is_same_share_candidate};
+use std::fs;
+use std::path::Path;
+use tempfile::tempdir;
+
+#[test]
+fn network_path_detection_handles_local_verbatim_and_unc_variants() {
+    assert!(!is_network_path(Path::new("\\\\?\\C:\\repo\\a.rs")));
+    assert!(!is_network_path(Path::new("\\\\?\\C:")));
+    assert!(!is_network_path(Path::new("file:///tmp/repo/a.rs")));
+    assert!(!is_network_path(Path::new("src/lib.rs")));
+
+    for bad in [
+        "\\\\0.0.0.0\\share",
+        "//0.0.0.0/share",
+        "\\/0.0.0.0/share",
+        "/\\0.0.0.0\\share",
+        "\\\\?\\UNC\\0.0.0.0\\share",
+        "\\\\?\\GlobalRoot\\Device\\Mup\\0.0.0.0\\share",
+        "\\\\?\\Volume{0000}\\repo",
+        "\\\\.\\pipe\\x",
+        "\\\\.",
+        "\\??\\UNC\\0.0.0.0\\share",
+        "smb://0.0.0.0/share",
+        "cifs://0.0.0.0/share",
+        "nfs://0.0.0.0/share",
+        "file://0.0.0.0/share",
+    ] {
+        assert!(
+            is_network_path(Path::new(bad)),
+            "expected network path: {bad}"
+        );
+    }
+}
+
+#[test]
+fn contained_canonical_rejects_network_escapes_and_intermediate_symlinks() {
+    let tmp = tempdir().unwrap();
+    let bound = tmp.path();
+    fs::write(bound.join("regular"), "not a dir").unwrap();
+
+    assert!(contained_canonical(Path::new("\\\\0.0.0.0\\share\\Cargo.lock"), bound).is_none());
+    assert!(
+        contained_canonical(
+            Path::new("\\\\0.0.0.0\\share\\Cargo.lock"),
+            Path::new("\\\\0.0.0.1\\share"),
+        )
+        .is_none()
+    );
+    assert!(
+        contained_canonical(
+            Path::new("\\\\0.0.0.0\\share\\repo\\..\\..\\other\\Cargo.lock"),
+            Path::new("\\\\0.0.0.0\\share\\repo"),
+        )
+        .is_none()
+    );
+    assert!(
+        contained_canonical(
+            Path::new("\\\\0.0.0.0\\share\\missing\\Cargo.lock"),
+            Path::new("\\\\0.0.0.0\\share\\missing"),
+        )
+        .is_none()
+    );
+    assert!(is_same_share_candidate(
+        Path::new("//0.0.0.0/share/repo/Cargo.lock"),
+        Path::new("\\\\?\\UNC\\0.0.0.0\\share\\./repo"),
+    ));
+    assert!(!is_same_share_candidate(
+        Path::new("\\\\0.0.0.0\\share\\.."),
+        Path::new("\\\\0.0.0.0\\share\\repo"),
+    ));
+    assert!(!is_same_share_candidate(
+        Path::new("\\\\0.0.0.0\\share\\repo"),
+        Path::new("C:\\repo"),
+    ));
+    assert!(!is_same_share_candidate(
+        Path::new("\\\\?\\GlobalRoot\\share\\a"),
+        Path::new("\\\\?\\GlobalRoot\\share"),
+    ));
+    assert!(!is_same_share_candidate(
+        Path::new("\\\\.\\pipe\\x"),
+        Path::new("\\\\.\\pipe"),
+    ));
+    assert!(contained_canonical(Path::new("../outside/Cargo.lock"), bound).is_none());
+    assert!(contained_canonical(Path::new("/outside/Cargo.lock"), bound).is_none());
+    assert!(
+        contained_canonical(
+            Path::new("\\\\?\\GlobalRoot\\share\\Cargo.lock"),
+            Path::new("\\\\?\\GlobalRoot\\share"),
+        )
+        .is_none()
+    );
+    assert!(contained_canonical(Path::new("..\\outside\\Cargo.lock"), bound).is_none());
+    assert!(contained_canonical(Path::new("D:\\outside\\Cargo.lock"), bound).is_none());
+    assert!(contained_canonical(&bound.join("regular").join("Cargo.lock"), bound).is_none());
+    assert!(contained_canonical(Path::new("missing.lock"), bound).is_none());
+
+    #[cfg(unix)]
+    {
+        let link = bound.join("unc-link");
+        std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\Cargo.lock", &link).unwrap();
+        assert!(contained_canonical(&link, bound).is_none());
+
+        let symdir = bound.join("symdir");
+        std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\evil", &symdir).unwrap();
+        assert!(contained_canonical(&symdir.join("Cargo.lock"), bound).is_none());
+    }
+}

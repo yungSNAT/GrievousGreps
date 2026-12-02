@@ -1,8 +1,9 @@
 //! Bounded, handle-based `Cargo.lock` discovery and strict TOML parsing.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::manifest::{ReadFileError, read_bounded_regular_file};
 use super::toml_strings::{parse_basic_string, parse_literal_string, parse_simple_toml_key};
@@ -29,47 +30,175 @@ pub(super) struct LockPackage {
     pub source: Option<String>,
 }
 
-pub(crate) fn is_network_path(path: &Path) -> bool {
+enum NetKind {
+    Local,
+    UncShare,
+    OtherNetwork,
+}
+
+fn classify_path(path: &Path) -> NetKind {
     let text = path.to_string_lossy();
-    let trimmed = text.trim();
-    let norm: String = trimmed
+    let norm: String = text
+        .trim()
         .chars()
         .map(|c| if c == '\\' { '/' } else { c })
         .collect();
     if let Some(rest) = norm.strip_prefix("//?/") {
-        let b = rest.as_bytes();
-        if b.len() >= 2
-            && b[0].is_ascii_alphabetic()
-            && b[1] == b':'
-            && (b.len() == 2 || b[2] == b'/')
+        if rest.len() >= 2
+            && rest.as_bytes()[0].is_ascii_alphabetic()
+            && rest.as_bytes()[1] == b':'
+            && (rest.len() == 2 || rest.as_bytes()[2] == b'/')
         {
-            return false;
+            return NetKind::Local;
         }
+        if rest
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("unc/"))
+        {
+            return NetKind::UncShare;
+        }
+        return NetKind::OtherNetwork;
     }
-    if norm.starts_with("//") || norm.starts_with("/??/") {
-        return true;
+    if norm == "//." || norm.starts_with("//./") || norm.starts_with("/??/") {
+        return NetKind::OtherNetwork;
+    }
+    if norm.starts_with("//") {
+        return NetKind::UncShare;
     }
     let lower = norm.to_ascii_lowercase();
-    lower.starts_with("smb://")
+    if lower.starts_with("smb://")
         || lower.starts_with("cifs://")
         || lower.starts_with("nfs://")
         || (lower.starts_with("file://") && !lower.starts_with("file:///"))
+    {
+        return NetKind::OtherNetwork;
+    }
+    NetKind::Local
+}
+
+pub(crate) fn is_network_path(path: &Path) -> bool {
+    !matches!(classify_path(path), NetKind::Local)
+}
+
+fn parse_unc_parts(path: &Path) -> Option<(String, Vec<String>)> {
+    let text = path.to_string_lossy();
+    let norm: String = text
+        .trim()
+        .chars()
+        .map(|c| if c == '\\' { '/' } else { c })
+        .collect();
+    let after = if let Some(r) = norm.strip_prefix("//?/") {
+        r.get(..4)
+            .filter(|p| p.eq_ignore_ascii_case("unc/"))
+            .map(|_| &r[4..])?
+    } else if norm == "//." || norm.starts_with("//./") {
+        return None;
+    } else {
+        norm.strip_prefix("//")?
+    };
+    let mut parts = after.split('/').filter(|s| !s.is_empty());
+    let server = parts.next()?.to_ascii_lowercase();
+    let share = parts.next()?.to_ascii_lowercase();
+    let mut rest = Vec::new();
+    for seg in parts {
+        if seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            rest.pop()?;
+        } else {
+            rest.push(seg.to_string());
+        }
+    }
+    Some((format!("{server}/{share}"), rest))
+}
+
+fn is_same_share_candidate(candidate: &Path, boundary: &Path) -> bool {
+    let (Some(cand), Some(bound)) = (parse_unc_parts(candidate), parse_unc_parts(boundary)) else {
+        return false;
+    };
+    cand.0 == bound.0
+        && cand.1.len() >= bound.1.len()
+        && bound
+            .1
+            .iter()
+            .zip(&cand.1)
+            .all(|(b, c)| b.eq_ignore_ascii_case(c))
+}
+
+#[cfg(windows)]
+fn prefix_norm(prefix: std::path::PrefixComponent<'_>) -> String {
+    let raw = prefix.as_os_str().to_string_lossy().to_ascii_lowercase();
+    if let Some(rest) = raw.strip_prefix(r"\\?\unc\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw
+    }
+}
+
+fn normalize_lexical(path: &Path) -> Option<(String, Vec<OsString>)> {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut prefix = String::new();
+    let mut segs = Vec::new();
+    for comp in path.components() {
+        match comp {
+            #[cfg(windows)]
+            Component::Prefix(p) => prefix = prefix_norm(p),
+            #[cfg(not(windows))]
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            #[cfg(windows)]
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                segs.pop()?;
+            }
+            Component::Normal(s) => segs.push(s.to_os_string()),
+        }
+    }
+    Some((prefix, segs))
+}
+
+fn strip_lexical_base(
+    cand: &(String, Vec<OsString>),
+    bound: &(String, Vec<OsString>),
+) -> Option<Vec<OsString>> {
+    if cand.0 != bound.0 || cand.1.len() < bound.1.len() || !cand.1.starts_with(&bound.1) {
+        return None;
+    }
+    Some(cand.1[bound.1.len()..].to_vec())
 }
 
 pub(super) fn contained_canonical(candidate: &Path, boundary: &Path) -> Option<PathBuf> {
-    if is_network_path(candidate)
-        && (!is_network_path(boundary) || !candidate.starts_with(boundary))
-    {
-        return None;
+    match (classify_path(candidate), classify_path(boundary)) {
+        (NetKind::Local, NetKind::Local) => {}
+        (NetKind::UncShare, NetKind::UncShare) if is_same_share_candidate(candidate, boundary) => {}
+        _ => return None,
     }
-    if fs::read_link(candidate)
-        .ok()
-        .is_some_and(|t| is_network_path(&t))
-    {
-        return None;
-    }
+    let joined = if candidate.is_relative() {
+        boundary.join(candidate)
+    } else {
+        candidate.to_path_buf()
+    };
     let canon_bound = fs::canonicalize(boundary).ok()?;
-    let canon_cand = fs::canonicalize(candidate).ok()?;
+    let cand_norm = normalize_lexical(&joined)?;
+    let bound_norm = normalize_lexical(boundary)?;
+    let canon_bound_norm = normalize_lexical(&canon_bound)?;
+    let rel_parts = strip_lexical_base(&cand_norm, &bound_norm)
+        .or_else(|| strip_lexical_base(&cand_norm, &canon_bound_norm))?;
+
+    let mut cur = canon_bound.clone();
+    for (i, seg) in rel_parts.iter().enumerate() {
+        cur.push(seg);
+        let meta = fs::symlink_metadata(&cur).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+        if i + 1 < rel_parts.len() && !meta.is_dir() {
+            return None;
+        }
+    }
+    let canon_cand = fs::canonicalize(&cur).ok()?;
     canon_cand.starts_with(&canon_bound).then_some(canon_cand)
 }
 
@@ -366,63 +495,5 @@ pub(super) fn parse_cargo_lock(path: &Path) -> Result<Vec<LockPackage>, String> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{contained_canonical, is_network_path};
-    use std::path::Path;
-    use tempfile::tempdir;
-
-    #[test]
-    fn network_path_detection_handles_local_verbatim_and_unc_variants() {
-        assert!(!is_network_path(Path::new("\\\\?\\C:\\repo\\a.rs")));
-        assert!(!is_network_path(Path::new("\\\\?\\C:")));
-        assert!(!is_network_path(Path::new("file:///tmp/repo/a.rs")));
-        assert!(!is_network_path(Path::new("src/lib.rs")));
-
-        for bad in [
-            "\\\\0.0.0.0\\share",
-            "//0.0.0.0/share",
-            "\\/0.0.0.0/share",
-            "/\\0.0.0.0\\share",
-            "\\\\?\\UNC\\0.0.0.0\\share",
-            "\\\\.\\pipe\\x",
-            "\\??\\UNC\\0.0.0.0\\share",
-            "smb://0.0.0.0/share",
-            "cifs://0.0.0.0/share",
-            "nfs://0.0.0.0/share",
-            "file://0.0.0.0/share",
-        ] {
-            assert!(
-                is_network_path(Path::new(bad)),
-                "expected network path: {bad}"
-            );
-        }
-    }
-
-    #[test]
-    fn contained_canonical_rejects_network_candidate_and_network_symlinks() {
-        let tmp = tempdir().unwrap();
-        let bound = tmp.path();
-        assert!(contained_canonical(Path::new("\\\\0.0.0.0\\share\\Cargo.lock"), bound).is_none());
-        assert!(
-            contained_canonical(
-                Path::new("\\\\0.0.0.0\\share\\Cargo.lock"),
-                Path::new("\\\\0.0.0.1\\share"),
-            )
-            .is_none()
-        );
-        assert!(
-            contained_canonical(
-                Path::new("\\\\0.0.0.0\\share\\missing\\Cargo.lock"),
-                Path::new("\\\\0.0.0.0\\share\\missing"),
-            )
-            .is_none()
-        );
-
-        #[cfg(unix)]
-        {
-            let link = bound.join("unc-link");
-            std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\Cargo.lock", &link).unwrap();
-            assert!(contained_canonical(&link, bound).is_none());
-        }
-    }
-}
+#[path = "lockfile_tests.rs"]
+mod tests;

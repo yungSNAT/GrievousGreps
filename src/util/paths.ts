@@ -23,7 +23,7 @@
  * on posix, which is what guarantees an existing Mac/Linux graph is byte-identical
  * across this change.
  */
-import { relative, sep } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 
 /** Platform separators → `/`. Identity on posix. */
 export function toPosixPath(p: string): string {
@@ -87,4 +87,49 @@ export function isNetworkPath(p: string): boolean {
   const trimmed = p.trim();
   if (/^[\\/]{2}\?[\\/][A-Za-z]:(?:[\\/]|$)/.test(trimmed)) return false;
   return /^(?:[\\/]{2}|[\\/]\?\?[\\/]|(?:smb|cifs|nfs):\/\/|file:\/\/[^/\\])/i.test(trimmed);
+}
+
+function parseUncShare(p: string): { share: string; rest: string[] } | null {
+  const trimmed = p.trim();
+  const m =
+    /^[\\/]{2}\?[\\/]UNC[\\/]([^\\/]+)[\\/]([^\\/]+)(.*)$/i.exec(trimmed) ??
+    /^[\\/]{2}(?![.?][\\/])([^\\/]+)[\\/]([^\\/]+)(.*)$/.exec(trimmed);
+  if (!m) return null;
+  const rest: string[] = [];
+  for (const seg of m[3].split(/[\\/]+/)) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (rest.length === 0) return null;
+      rest.pop();
+    } else {
+      rest.push(seg);
+    }
+  }
+  return { share: `${m[1].toLowerCase()}/${m[2].toLowerCase()}`, rest };
+}
+
+/** Whether `target` stays lexically inside UNC share `base` without leaving its root. */
+export function isSameShareTarget(base: string, target: string): boolean {
+  const b = parseUncShare(base);
+  const t = parseUncShare(target);
+  if (!b || !t || b.share !== t.share || t.rest.length < b.rest.length) return false;
+  return b.rest.every((seg, i) => t.rest[i].toLowerCase() === seg.toLowerCase());
+}
+
+/**
+ * Lexical path segments from `base` to `target`, or null when `target` is a
+ * disallowed network target, contains a null byte or escapes `base`. Checks UNC
+ * shares lexically first so POSIX `resolve("//server/share")` cannot collapse `//`.
+ */
+export function containedRelativeParts(base: string, target: string): string[] | null {
+  if (!base || !target || base.includes("\0") || target.includes("\0")) return null;
+  if (isNetworkPath(target)) {
+    if (!isSameShareTarget(base, target)) return null;
+  } else if (isNetworkPath(base) && isAbsolute(target)) {
+    return null;
+  }
+  const root = resolve(base);
+  const rel = relative(root, resolve(root, target));
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  return rel === "" ? [] : rel.split(sep);
 }

@@ -80,16 +80,98 @@ fn crate_source_refuses_explicit_network_lockfile_and_unc_gitdir() {
 }
 
 #[test]
+fn crate_source_refuses_intermediate_directory_symlinks_on_lockfile_and_git_ref() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let cargo_home = tmp.path().join("cargo");
+    let rev_dir = cargo_home
+        .join("git")
+        .join("checkouts")
+        .join("dep-abc")
+        .join("0123456");
+    let git_dir = cargo_home.join("git").join("db");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(git_dir.join("refs").join("heads")).unwrap();
+    fs::create_dir_all(&rev_dir).unwrap();
+    fs::write(
+        repo.join("Cargo.lock"),
+        "[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\nsource = \"git+https://github.com/example/dep#0123456789abcdef0123456789abcdef01234567\"\n",
+    )
+    .unwrap();
+    fs::write(git_dir.join("HEAD"), "ref: refs/heads/symdir/main\n").unwrap();
+    fs::write(rev_dir.join(".git"), "gitdir: ../../db\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\sub", repo.join("symdir")).unwrap();
+        std::os::unix::fs::symlink(
+            "\\\\0.0.0.0\\share\\heads",
+            git_dir.join("refs").join("heads").join("symdir"),
+        )
+        .unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        for (link, target) in [
+            (repo.join("symdir"), &outside),
+            (git_dir.join("refs").join("heads").join("symdir"), &outside),
+        ] {
+            let st = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(target)
+                .status()
+                .expect("mklink");
+            assert!(st.success());
+        }
+    }
+
+    let err = resolve_crate_source(&CrateSourceArgs {
+        crate_name: "dep",
+        repo: &repo,
+        version: None,
+        cargo_home: Some(&cargo_home),
+        lockfile: Some(Path::new("symdir/Cargo.lock")),
+    })
+    .unwrap_err();
+    assert!(err.contains("escapes repository root"), "{err}");
+
+    let report = resolve_crate_source(&CrateSourceArgs {
+        crate_name: "dep",
+        repo: &repo,
+        version: None,
+        cargo_home: Some(&cargo_home),
+        lockfile: None,
+    })
+    .unwrap();
+    assert_eq!(report.matches[0].status, ResolutionStatus::NotCached);
+}
+
+#[test]
 fn freshness_probe_skips_unc_path() {
     let tmp = tempdir().unwrap();
     let repo = tmp.path().join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    assert!(
-        probe_query_index(
-            Path::new("\\\\0.0.0.0\\share\\repo"),
-            &repo.join(".graft"),
-            false
-        )
-        .is_none()
-    );
+    let out_dir = repo.join(".graft");
+    fs::create_dir_all(out_dir.join(".graph")).unwrap();
+    fs::create_dir_all(out_dir.join(".cache")).unwrap();
+    fs::write(repo.join("a.ts"), "export const a = 1;\n").unwrap();
+    fs::write(out_dir.join(".graph").join("wiring.json"), "{}").unwrap();
+    fs::write(
+        out_dir.join(".cache").join("fingerprint.1.json"),
+        r#"{"version":1,"files":{"a.ts":[1,1.0,"deadbeef"]}}"#,
+    )
+    .unwrap();
+
+    // Prove the fixture passes wiring.json and fingerprint checks to reach WalkContext::open.
+    assert!(probe_query_index(&repo, &out_dir, false).is_some());
+    assert!(probe_query_index(Path::new("\\\\0.0.0.0\\share\\repo"), &out_dir, false).is_none());
+
+    #[cfg(unix)]
+    {
+        let link = tmp.path().join("unc-repo-link");
+        std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\repo", &link).unwrap();
+        assert!(probe_query_index(&link, &out_dir, false).is_none());
+    }
 }

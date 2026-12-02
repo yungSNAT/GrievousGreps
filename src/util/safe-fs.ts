@@ -22,13 +22,10 @@
 import { type BigIntStats, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isNetworkPath } from "./paths.js";
+import { containedRelativeParts, isNetworkPath, isSameShareTarget } from "./paths.js";
 
 function rejectNetworkTarget(base: string, target: string): void {
-  if (!isNetworkPath(target)) return;
-  const root = resolve(base);
-  const rel = relative(root, resolve(root, target));
-  if (!isNetworkPath(base) || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || isNetworkPath(rel)) {
+  if (isNetworkPath(target) && !isSameShareTarget(base, target)) {
     throw new Error(`refusing a network path: ${target}`);
   }
 }
@@ -48,12 +45,11 @@ function rejectNetworkTarget(base: string, target: string): void {
 export function resolveInside(base: string, target: string): string {
   rejectNetworkTarget(base, target);
   const root = resolve(base);
-  const abs = resolve(root, target);
-  const rel = relative(root, abs);
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+  const parts = containedRelativeParts(base, target);
+  if (!parts) {
     throw new Error(`refusing a path outside ${root}: ${target}`);
   }
-  const parts = rel === "" ? [] : rel.split(sep);
+  const abs = parts.length === 0 ? root : join(root, ...parts);
   let cur = root;
   for (const [i, part] of parts.entries()) {
     cur = join(cur, part);
@@ -232,7 +228,8 @@ export function linkLeavingRoot(root: string, path: string): string | null {
   } catch {
     return null; // no root, so nothing under it to follow
   }
-  const parts = relative(root, resolve(root, path)).split(sep).filter(Boolean);
+  const parts = containedRelativeParts(root, path);
+  if (!parts) return null;
   let at = resolve(root);
   for (const part of parts) {
     at = join(at, part);

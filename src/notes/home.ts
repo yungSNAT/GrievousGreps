@@ -99,7 +99,7 @@ function gitDirs(checkout: string): GitDirs | null {
       const rel = readFileSync(join(gitDir, "commondir"), "utf8").trim();
       if (rel) {
         if (isNetworkPath(rel)) return null;
-        commonDir = isAbsolute(rel) ? rel : resolve(gitDir, rel);
+        commonDir = resolve(gitDir, rel);
       }
     } catch {
       /* no commondir: a submodule, its own git dir */

@@ -105,7 +105,6 @@ function headBranch(top: string): string | null {
   let dir = dot;
   try {
     const st = lstatSync(dot);
-    if (st.isSymbolicLink()) return null;
     if (st.isFile()) {
       const m = /^gitdir:\s*(.+?)\s*$/m.exec(readSmall(dot, 4096) ?? '');
       if (!m || isNetworkPath(m[1]!)) return null;

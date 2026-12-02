@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpRepo, viaShare } from "./helpers.js";
-import { isNetworkPath } from "../src/util/paths.js";
+import { isNetworkPath, isSameShareTarget, containedRelativeParts } from "../src/util/paths.js";
 import {
   copyFileInside,
   linkLeavingRoot,
@@ -33,6 +33,7 @@ import { remoteKey } from "../src/notes/home.js";
 import { refsStamp } from "../src/notes/branches.js";
 import { gitOf } from "../src/skills/anchors-git.js";
 import { wideGone } from "../src/skills/anchors-wide.js";
+import { readSmall } from "../src/skills/anchors-git.js";
 import type { ParsedSkill } from "../src/skills/types.js";
 
 const NETWORK_SAMPLES = [
@@ -70,6 +71,17 @@ test("safe-fs refuses UNC, mixed-slash, device and network-URL targets", (t) => 
   assert.equal(isNetworkPath("\\\\?\\C:"), false);
   assert.equal(isNetworkPath("file:///tmp/a.ts"), false);
   assert.equal(isNetworkPath("src/a.ts"), false);
+  assert.equal(isSameShareTarget("//0.0.0.0/share/./repo", "//0.0.0.0/share/repo/ok.txt"), true);
+  assert.equal(isSameShareTarget("\\\\?\\UNC\\0.0.0.0\\share\\repo", "//0.0.0.0/share/repo/ok.txt"), true);
+  assert.equal(isSameShareTarget("//0.0.0.0/share/repo", "//0.0.0.0/share/repo/../../other/ok.txt"), false);
+  assert.equal(isSameShareTarget("//0.0.0.0/share/repo", "//0.0.0.0/share/repo/sub/.."), true);
+  assert.equal(isSameShareTarget("//0.0.0.0/share/repo", "//0.0.0.0/share/repo/.."), false);
+  assert.equal(isSameShareTarget("//0.0.0.0/share/repo", "//0.0.0.0/share/.."), false);
+  assert.equal(isSameShareTarget("smb://0.0.0.0/share/repo", "smb://0.0.0.0/share/repo/ok.txt"), false);
+  assert.equal(containedRelativeParts("", "a.ts"), null);
+  assert.equal(containedRelativeParts(repo, "a\0b.ts"), null);
+  assert.equal(containedRelativeParts("//0.0.0.0/share/repo", "/etc/passwd"), null);
+  assert.equal(containedRelativeParts("//0.0.0.0/share/repo", "//0.0.0.0/share/repo/../../evil.ts"), null);
 
   for (const sample of NETWORK_SAMPLES) {
     assert.equal(isNetworkPath(sample), true, `isNetworkPath: ${sample}`);
@@ -92,6 +104,8 @@ test("linkLeavingRoot and canonicalWalkRoot refuse UNC-targeted symlinks before 
   const repo = tmpRepo("net-symlinks");
   t.after(() => rmSync(repo, { recursive: true, force: true }));
 
+  assert.equal(linkLeavingRoot(repo, "../outside.ts"), null);
+  assert.equal(linkLeavingRoot(repo, "\\\\0.0.0.0\\share\\evil.ts"), null);
   const link = join(repo, "share-link");
   if (!plantSymlink(t, "\\\\0.0.0.0\\share\\evil", link, "dir")) return;
 
@@ -104,12 +118,18 @@ test("deploy under() and extractDeploy reject UNC, mixed-slash, device, drive an
     ...NETWORK_SAMPLES,
     "./\\\\0.0.0.0\\share\\evil",
     "sub/../../\\\\0.0.0.0\\share\\evil",
+    "x/..\\..\\\\0.0.0.0\\share\\evil",
+    "x/../smb://0.0.0.0/share/evil",
+    "x/../../C:\\Windows\\System32",
+    "a\0b",
     "C:\\Windows\\System32\\drivers\\etc\\hosts",
     "\\Windows\\System32",
   ]) {
     assert.equal(under(".", sample), null, `under(., ${JSON.stringify(sample)})`);
     assert.equal(under("deploy", sample), null, `under(deploy, ${JSON.stringify(sample)})`);
+    assert.equal(under("deploy/sub", sample), null, `under(deploy/sub, ${JSON.stringify(sample)})`);
   }
+  assert.equal(under(".", "."), ".");
 
   const docker = extractDeploy(
     "Dockerfile",
@@ -153,6 +173,8 @@ test("indexFreshness and fileReader refuse outside and network paths", (t) => {
       repoDigest: "0",
       files: [
         { path: "src/ok.ts", hash: "a" },
+        { path: ".", hash: "dot" },
+        { path: "missing.ts", hash: "m" },
         { path: "../outside.ts", hash: "b" },
         { path: "\\\\0.0.0.0\\share\\evil.ts", hash: "c" },
       ],
@@ -160,7 +182,23 @@ test("indexFreshness and fileReader refuse outside and network paths", (t) => {
     }),
   );
 
-  assert.deepEqual(indexFreshness(repo, { contextDir }), { missing: 2, total: 3 });
+  assert.deepEqual(indexFreshness(repo, { contextDir }), { missing: 4, total: 5 });
+  if (plantSymlink(t, "\\\\0.0.0.0\\share\\evil", join(repo, "symdir"), "dir")) {
+    writeFileSync(
+      join(contextDir, "manifest.json"),
+      JSON.stringify({
+        version: 1,
+        model: "test",
+        repoDigest: "0",
+        files: [
+          { path: "src/ok.ts", hash: "a" },
+          { path: "symdir/evil.ts", hash: "s" },
+        ],
+        nodes: [],
+      }),
+    );
+    assert.deepEqual(indexFreshness(repo, { contextDir }), { missing: 1, total: 2 });
+  }
 
   const read = fileReader(repo);
   assert.deepEqual(read("src/ok.ts"), ["export const ok = 1;", ""]);
@@ -232,8 +270,28 @@ test("git metadata readers skip UNC gitdir/commondir pointers and symlinked .git
   );
   writeFileSync(join(outsideMain, ".git", "worktrees", "wt", "commondir"), "../..\n");
   writeFileSync(outsideWorktreeGit, `gitdir: ${join(outsideMain, ".git", "worktrees", "wt")}\n`);
+  const realWt = join(root, "real-wt");
+  mkdirSync(realWt, { recursive: true });
+  writeFileSync(join(realWt, ".git"), `gitdir: ${join(outsideMain, ".git", "worktrees", "wt")}\n`);
+  assert.equal(remoteKey(realWt)?.key, "github.com/example/outside");
+
+  const emptyCommonWt = join(root, "empty-common-wt");
+  const emptyCommonGit = join(root, "empty-common-git");
+  mkdirSync(emptyCommonWt, { recursive: true });
+  mkdirSync(emptyCommonGit, { recursive: true });
+  writeFileSync(join(emptyCommonGit, "commondir"), "   \n");
+  writeFileSync(join(emptyCommonWt, ".git"), `gitdir: ${emptyCommonGit}\n`);
+  assert.equal(refsStamp(emptyCommonWt), "0");
+
+  // Child with a malformed .git file inside a parent git checkout must stop instead of climbing.
+  const nestedBadGit = join(wideParent, "bad-sub");
+  mkdirSync(nestedBadGit, { recursive: true });
+  writeFileSync(join(nestedBadGit, ".git"), "not-a-gitdir-line\n");
+  assert.equal(gitOf(nestedBadGit), null);
+
   if (!plantSymlink(t, outsideWorktreeGit, join(symRepo, ".git"), "file")) return;
 
+  assert.equal(readSmall(join(symRepo, ".git")), null);
   assert.equal(mainWorktreeRoot(symRepo), null);
   assert.equal(gitOf(symRepo), null);
   assert.equal(remoteKey(symRepo), null);
@@ -326,6 +384,23 @@ test("crate-source refuses explicit UNC lockfile and UNC gitdir pointer", (t) =>
   writeFileSync(join(revDir, ".git"), "gitdir: \\\\0.0.0.0\\share\\dep\\.git\n");
 
   assert.equal(containedRealpath("\\\\0.0.0.0\\share\\Cargo.lock", repo), null);
+  writeFileSync(join(repo, "Cargo.toml"), "[package]\nname = \"dep\"\n");
+  assert.equal(containedRealpath(join(repo, "Cargo.toml", "Cargo.lock"), repo), null);
+  assert.equal(containedRealpath(join(repo, "symdir", "Cargo.lock"), repo), null);
+  if (plantSymlink(t, "\\\\0.0.0.0\\share\\sub", join(repo, "symdir"), "dir")) {
+    assert.equal(containedRealpath(join(repo, "symdir", "Cargo.lock"), repo), null);
+  }
+  const headRepo = join(root, "head-sym");
+  mkdirSync(join(headRepo, ".git", "refs", "heads"), { recursive: true });
+  if (plantSymlink(t, "\\\\0.0.0.0\\share\\refs", join(headRepo, ".git", "refs", "heads", "symdir"), "dir")) {
+    assert.equal(
+      containedRealpath(join(headRepo, ".git", "refs", "heads", "symdir", "main"), join(headRepo, ".git")),
+      null,
+    );
+  }
+  if (plantSymlink(t, join(repo, "Cargo.lock"), join(repo, "leaf-link.lock"), "file")) {
+    assert.equal(containedRealpath(join(repo, "leaf-link.lock"), repo), null);
+  }
   assert.throws(
     () =>
       resolveCrateSource({
@@ -353,8 +428,12 @@ test("buildGraph safely skips UNC unresolved imports and network symlinks in dep
       'import { missing } from "../\\\\0.0.0.0\\\\share\\\\evil";',
       'import { outside } from "../../outside";',
       'import { linked } from "./netlink";',
+      'import { symdir } from "./symdir/evil";',
+      'import { nul } from "./bad\\0file";',
+      'import { loop } from "./ts-loop-a";',
+      'import { dangle } from "./ts-dangle";',
       'import { ok } from "./local";',
-      "export function run() { return missing() + outside() + linked() + ok(); }",
+      "export function run() { return missing() + outside() + linked() + symdir() + nul() + loop() + dangle() + ok(); }",
     ].join("\n"),
   );
   writeFileSync(join(repo, "src", "local.d.ts"), "export declare function ok(): number;\n");
@@ -367,18 +446,74 @@ test("buildGraph safely skips UNC unresolved imports and network symlinks in dep
       "    volumes:",
       "      - ./local.sh:/local.sh",
       "      - ./sym.sh:/sym.sh",
+      "      - ./symdir/secret.sh:/sec.sh",
+      "      - ./loop-a.sh:/loop.sh",
     ].join("\n"),
   );
 
-  const hasSymDts = plantSymlink(t, "\\\\0.0.0.0\\share\\netlink.d.ts", join(repo, "src", "netlink.d.ts"), "file");
-  const hasSymSh = hasSymDts && plantSymlink(t, "\\\\0.0.0.0\\share\\sym.sh", join(repo, "deploy", "sym.sh"), "file");
-  if (!hasSymDts || !hasSymSh) return;
+  const hasSymDir = plantSymlink(t, "\\\\0.0.0.0\\share\\srcsub", join(repo, "src", "symdir"), "dir");
+  const hasDeploySymDir =
+    hasSymDir && plantSymlink(t, "\\\\0.0.0.0\\share\\depsub", join(repo, "deploy", "symdir"), "dir");
+  const hasSymDts =
+    hasDeploySymDir && plantSymlink(t, "\\\\0.0.0.0\\share\\netlink.d.ts", join(repo, "src", "netlink.d.ts"), "file");
+  const hasTsLoopA =
+    hasSymDts && plantSymlink(t, join(repo, "src", "ts-loop-b.d.ts"), join(repo, "src", "ts-loop-a.d.ts"), "file");
+  const hasTsLoopB =
+    hasTsLoopA && plantSymlink(t, join(repo, "src", "ts-loop-a.d.ts"), join(repo, "src", "ts-loop-b.d.ts"), "file");
+  const hasTsDangle =
+    hasTsLoopB && plantSymlink(t, join(repo, "src", "missing-target.d.ts"), join(repo, "src", "ts-dangle.d.ts"), "file");
+  const hasSymSh =
+    hasTsDangle && plantSymlink(t, "\\\\0.0.0.0\\share\\sym.sh", join(repo, "deploy", "sym.sh"), "file");
+  const hasLoopA =
+    hasSymSh && plantSymlink(t, join(repo, "deploy", "loop-b.sh"), join(repo, "deploy", "loop-a.sh"), "file");
+  const hasLoopB =
+    hasLoopA && plantSymlink(t, join(repo, "deploy", "loop-a.sh"), join(repo, "deploy", "loop-b.sh"), "file");
 
   const built = await buildGraph(repo, { force: true });
   const graph = readGraph(built.graphPath);
   const unresolved = graph.unresolvedCalls ?? [];
   assert.equal(unresolved.some((c) => c.name === "missing" && c.file !== undefined), false);
   assert.equal(unresolved.some((c) => c.name === "outside" && c.file !== undefined), false);
-  assert.equal(unresolved.some((c) => c.name === "linked" && c.file !== undefined), false);
+  assert.equal(unresolved.some((c) => c.name === "nul" && c.file !== undefined), false);
   assert.equal(unresolved.some((c) => c.name === "ok" && c.file === "src/local.d.ts"), true);
+  if (hasLoopB) {
+    assert.equal(unresolved.some((c) => c.name === "linked" && c.file !== undefined), false);
+    assert.equal(unresolved.some((c) => c.name === "symdir" && c.file !== undefined), false);
+    assert.equal(unresolved.some((c) => c.name === "loop" && c.file !== undefined), false);
+    assert.equal(unresolved.some((c) => c.name === "dangle" && c.file !== undefined), false);
+  }
+});
+
+test("deploy under() and git metadata helpers handle relative gitdirs, malformed pointers, and .git symlinks", (t) => {
+  assert.equal(under("deploy/sub", "..//server/share"), null);
+  assert.equal(under("deploy/sub", ".//server/share"), null);
+
+  const root = tmpRepo("net-git-meta-edge");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const dirRepo = join(root, "dir-repo");
+  mkdirSync(join(dirRepo, ".git", "refs", "heads"), { recursive: true });
+  writeFileSync(join(dirRepo, ".git", "refs", "heads", "main"), `${"a".repeat(40)}\n`);
+  assert.notEqual(refsStamp(dirRepo), "");
+
+  const relWt = join(root, "rel-wt");
+  mkdirSync(join(relWt, "actual-git", "refs", "heads"), { recursive: true });
+  writeFileSync(join(relWt, "actual-git", "refs", "heads", "main"), `${"b".repeat(40)}\n`);
+  writeFileSync(join(relWt, ".git"), "gitdir: ./actual-git\n");
+  assert.notEqual(refsStamp(relWt), "");
+
+  const badWt = join(root, "bad-wt");
+  mkdirSync(badWt, { recursive: true });
+  writeFileSync(join(badWt, ".git"), "not-a-gitdir-line\n");
+  assert.equal(remoteKey(badWt), null);
+  const wideSkill: ParsedSkill = { name: "wide-test", description: "test", anchors: ["missing.ts"] } as ParsedSkill;
+  assert.deepEqual(wideGone(wideSkill, badWt, {}, { scan: false }), []);
+
+  const symRepo = join(root, "sym-repo");
+  mkdirSync(symRepo, { recursive: true });
+  if (plantSymlink(t, join(dirRepo, ".git"), join(symRepo, ".git"), "dir")) {
+    assert.equal(refsStamp(symRepo), "");
+    assert.equal(remoteKey(symRepo), null);
+    assert.deepEqual(wideGone(wideSkill, symRepo, {}, { scan: false }), []);
+  }
 });

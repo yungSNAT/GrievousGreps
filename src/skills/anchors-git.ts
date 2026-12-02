@@ -3,7 +3,7 @@
  * remotes, loose refs and packed-refs, through a worktree's or submodule's `gitdir` and `commondir`). No process, no
  * network, nothing written. Split from anchors.ts (500-line rule).
  */
-import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, lstatSync, openSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Anchor } from './anchors.js';
 import { isNetworkPath, stripTrailingSlashes } from '../util/paths.js';
@@ -12,9 +12,14 @@ export const MAX_READ = 1024 * 1024;
 
 export function readSmall(path: string, max = MAX_READ): string | null {
   try {
-    const st = statSync(path);
+    const st = lstatSync(path);
     if (!st.isFile() || st.size > max) return null;
-    return readFileSync(path, 'utf8');
+    const fd = openSync(path, constants.O_RDONLY | ((constants as Record<string, number>).O_NOFOLLOW | 0));
+    try {
+      return readFileSync(fd, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return null;
   }
@@ -36,8 +41,9 @@ export function gitOf(checkout: string): Git | null {
       if (st.isDirectory()) gitDir = dot;
       else if (st.isFile()) {
         const m = /^gitdir:\s*(.+?)\s*$/m.exec(readSmall(dot, 4096) ?? '');
-        if (m && !isNetworkPath(m[1]!)) gitDir = resolve(dir, m[1]!);
-      }
+        if (!m || isNetworkPath(m[1]!)) return null;
+        gitDir = resolve(dir, m[1]!);
+      } else return null;
     } catch { /* keep looking up */ }
     if (gitDir || dirname(dir) === dir) break;
   }

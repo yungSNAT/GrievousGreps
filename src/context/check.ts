@@ -12,10 +12,11 @@
  *   coverage    a code file exists that no node was built from (new/uningested)
  *   index       a node's frontmatter disagrees with the manifest (hand-edited)
  */
-import { existsSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { lstatSync } from "node:fs";
+import { resolve } from "node:path";
 import { contentHash } from "../util/id.js";
-import { isNetworkPath, relPosix } from "../util/paths.js";
+import { relPosix } from "../util/paths.js";
+import { resolveInside } from "../util/safe-fs.js";
 import { readSourceFile } from "../util/source.js";
 import { CODE_EXTENSIONS, listContextFiles } from "./build.js";
 import { assertRealContextDir, contextDirFor, readManifest, readNodes } from "./node-file.js";
@@ -143,11 +144,13 @@ export function indexFreshness(dir: string, opts: CheckOptions = {}): FreshnessR
 }
 
 function existsInside(root: string, relPath: string): boolean {
-  if (isNetworkPath(relPath)) return false;
-  const abs = resolve(root, relPath);
-  const rel = relative(root, abs);
-  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || isNetworkPath(rel)) return false;
-  return existsSync(abs);
+  try {
+    const abs = resolveInside(root, relPath);
+    if (abs === resolve(root)) return false;
+    return lstatSync(abs, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return false;
+  }
 }
 
 /** One-line staleness banner for orientation/query output, or null when the
