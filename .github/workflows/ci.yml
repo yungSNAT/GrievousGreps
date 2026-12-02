@@ -355,3 +355,26 @@ jobs:
       - run: bash scripts/ci-install.sh
       - name: Exercise every breadth grammar
         run: node --import tsx --test test/generic-node24.test.ts
+
+  # Checked POSIX installer (linted with shellcheck, then run against offline mock releases and git fallback).
+  install-sh:
+    name: install.sh (${{ matrix.os }})
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check shell syntax and lint
+        run: |
+          if [ "$(uname -s)" = "Linux" ] || command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -s sh install.sh scripts/test-install.sh
+          fi
+      - name: Run offline installer tests
+        run: sh scripts/test-install.sh

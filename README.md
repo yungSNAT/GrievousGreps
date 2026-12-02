@@ -23,7 +23,21 @@ On the 21 public repositories its fixes were tuned on, its [measured recall](#me
 
 ## Install
 
-GrievousGreps has no npm package, so npm builds it from this repository. You need Node 22.3 or later, plus git and a C++ toolchain for the native grammars.
+On Linux and macOS, you can run [install.sh](install.sh) to install `trail` and `graft` into `~/.local/bin`:
+
+```bash
+curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh
+```
+
+Check your environment first without changing anything (`--check`), or force a build from source (`--from-source`):
+
+```bash
+curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh -s -- --check
+```
+
+Once a GitHub release is published, `install.sh` verifies the release archive's SHA-256 checksum and archive entries (rejecting absolute paths, `..` traversal and non-regular entries) and runs `--version` before replacing any existing files. Until the first GitHub release is published, `install.sh` falls back to cloning and building from source with `npm ci --ignore-scripts` and `npm run build` (`--release-only` disables that fallback).
+
+GrievousGreps has no npm package yet, so building from source with `install.sh` needs Node 22.3 or later, `npm` and `git`: it installs dependencies with `npm ci --ignore-scripts` and copies the bundled prebuilt `.wasm` grammars, so no C++ toolchain is needed.
 
 GrievousGreps provides `trail` and `graft`, and each upstream package provides one of them, so first remove any upstream copy, and any copy installed under this package's earlier name, `@equitybot/grievousgreps` (then run `trail init` again in each repository that uses it, so its hooks find the new name):
 
