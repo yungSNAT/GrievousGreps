@@ -136,7 +136,9 @@ where
     #[cfg(not(windows))]
     {
         let share_canon = canon_fn(&share_root)?;
-        if let Ok(tail) = canon.strip_prefix(&share_canon) {
+        if share_canon.parent().is_some()
+            && let Ok(tail) = canon.strip_prefix(&share_canon)
+        {
             let mut out = share_root;
             if !tail.as_os_str().is_empty() {
                 out.push(tail);

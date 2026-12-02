@@ -455,14 +455,6 @@ mod tests {
         .unwrap_err();
         assert!(local_to_unc.contains("resolved to network path"));
 
-        let unc_to_local = resolve_repo_canon_with(
-            Path::new("//host/share/repo"),
-            |p| Ok((p.to_path_buf(), false)),
-            |_| Ok(PathBuf::from("/other/repo")),
-        )
-        .unwrap_err();
-        assert!(unc_to_local.contains("resolved outside UNC share"));
-
         let pre_err = resolve_repo_canon_with(
             Path::new("//host/share/cross-link"),
             |_| Err(io::Error::new(io::ErrorKind::InvalidInput, "cross-share")),
@@ -471,5 +463,23 @@ mod tests {
         .unwrap_err();
         assert!(pre_err.contains("cannot resolve repo"));
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn resolve_repo_canon_rejects_local_escape_outside_unc_share() {
+        let err = resolve_repo_canon_with(
+            Path::new("//host/share/repo"),
+            |p| Ok((p.to_path_buf(), false)),
+            |p| {
+                let s = if p == Path::new("//host/share") {
+                    "/host/share"
+                } else {
+                    "/other/repo"
+                };
+                Ok(PathBuf::from(s))
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("resolved outside UNC share"));
     }
 }

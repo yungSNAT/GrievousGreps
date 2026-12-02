@@ -283,7 +283,8 @@ fn rel_components_rejects_drive_prefix_segments_and_keeps_posix_backslash() {
 
     #[cfg(unix)]
     {
-        fs::write(tmp.path().join("\\foo.md"), "ok").expect("write");
+        let p = format!("{}/\\foo.md", tmp.path().display());
+        fs::write(&p, "ok").expect("write");
         assert_eq!(
             super::rel_components("\\foo.md").unwrap(),
             vec![std::ffi::OsStr::new("\\foo.md")]

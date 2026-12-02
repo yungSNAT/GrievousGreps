@@ -133,6 +133,7 @@ fn follow_symlink_step(next: &Path, st: &mut WalkState, walk_fs: &dyn WalkFs) ->
         prepend_steps(&mut st.queue, steps);
         return Ok(());
     }
+    #[cfg(windows)]
     if st.share.is_none() && has_root_or_prefix {
         return Err(invalid_input(
             "refusing unsafe drive-relative symbolic link",

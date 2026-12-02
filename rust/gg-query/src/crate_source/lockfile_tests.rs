@@ -288,5 +288,12 @@ fn verify_canon_preserving_share_restores_posix_slash_and_rejects_local_escape()
         )
         .unwrap();
         assert_eq!(share_only, PathBuf::from("//host/share"));
+
+        let root_share = verify_canon_preserving_share(
+            Path::new("//host/share/etc/passwd"),
+            PathBuf::from("/etc/passwd"),
+            |_| Ok(PathBuf::from("/")),
+        );
+        assert!(root_share.is_err());
     }
 }

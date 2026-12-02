@@ -180,10 +180,20 @@ const GIT_CONFIG_NAMES = new Set(["config", "config.worktree"]);
 
 function hasIncludeDirective(raw: string): boolean {
   for (const line of raw.split(/\r?\n/)) {
-    const t = line.trim().toLowerCase();
-    if (!t.startsWith("[include")) continue;
-    const rest = t.startsWith("[includeif") ? t.slice(10) : t.slice(8);
-    if (/^[\s"\]]/.test(rest)) return true;
+    let inQuote = false;
+    let esc = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (inQuote) {
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === "\"") inQuote = false;
+        continue;
+      }
+      if (ch === "#" || ch === ";") break;
+      if (ch === "\"") inQuote = true;
+      else if (ch === "[" && /^include(?:if)?(?=[\s"\]])/i.test(line.slice(i + 1))) return true;
+    }
   }
   return false;
 }

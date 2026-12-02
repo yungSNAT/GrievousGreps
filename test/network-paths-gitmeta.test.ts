@@ -60,6 +60,27 @@ test("hasSafeGitMetadata rejects config.worktree symlinks/dirs, unreadable confi
   assert.equal(hasSafeGitMetadata(repo), true);
 });
 
+test("hasSafeGitMetadata catches inline/stacked include headers while ignoring comments and quotes", (t) => {
+  const root = tmpRepo("net-gitmeta-inline");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = initCleanRepo(root, "repo");
+  const cfgPath = join(repo, ".git", "config");
+  const origCfg = readFileSync(cfgPath, "utf8");
+
+  const safeCfg = `${origCfg}\n# [include] path = /x\n; [includeIf "gitdir:/"]\n[branch "x\\"\\\\[include]"]\n\tnote = "val[include]"\n`;
+  writeFileSync(cfgPath, safeCfg);
+  assert.equal(hasSafeGitMetadata(repo), true);
+
+  for (const badHeader of [
+    "[core][include] path = /evil/cfg",
+    "[core] [include] path = /evil/cfg",
+    "[core][includeIf \"gitdir:/\"] path = /evil/cfg",
+  ]) {
+    writeFileSync(cfgPath, `${origCfg}\n${badHeader}\n`);
+    assert.equal(hasSafeGitMetadata(repo), false, badHeader);
+  }
+});
+
 test("hasSafeGitMetadata fails closed when .git/config openSync throws EACCES", (t) => {
   const root = tmpRepo("net-gitmeta-open");
   t.after(() => rmSync(root, { recursive: true, force: true }));
