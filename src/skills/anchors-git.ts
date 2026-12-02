@@ -3,27 +3,14 @@
  * remotes, loose refs and packed-refs, through a worktree's or submodule's `gitdir` and `commondir`). No process, no
  * network, nothing written. Split from anchors.ts (500-line rule).
  */
-import { closeSync, constants, lstatSync, openSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Anchor } from './anchors.js';
-import { isNetworkPath, stripTrailingSlashes } from '../util/paths.js';
+import { stripTrailingSlashes } from '../util/paths.js';
+import { MAX_SMALL_READ, readCommonGitDir, readGitDirPointer, readSmall } from '../util/safe-fs.js';
 
-export const MAX_READ = 1024 * 1024;
-
-export function readSmall(path: string, max = MAX_READ): string | null {
-  try {
-    const st = lstatSync(path);
-    if (!st.isFile() || st.size > max) return null;
-    const fd = openSync(path, constants.O_RDONLY | ((constants as Record<string, number>).O_NOFOLLOW | 0));
-    try {
-      return readFileSync(fd, 'utf8');
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return null;
-  }
-}
+export const MAX_READ = MAX_SMALL_READ;
+export { readSmall };
 export const isFile = (p: string) => { try { return statSync(p).isFile(); } catch { return false; } };
 export const exists = (p: string) => { try { statSync(p); return true; } catch { return false; } };
 
@@ -40,17 +27,15 @@ export function gitOf(checkout: string): Git | null {
       const st = lstatSync(dot);
       if (st.isDirectory()) gitDir = dot;
       else if (st.isFile()) {
-        const m = /^gitdir:\s*(.+?)\s*$/m.exec(readSmall(dot, 4096) ?? '');
-        if (!m || isNetworkPath(m[1]!)) return null;
-        gitDir = resolve(dir, m[1]!);
+        gitDir = readGitDirPointer(dot, dir);
+        if (!gitDir) return null;
       } else return null;
     } catch { /* keep looking up */ }
     if (gitDir || dirname(dir) === dir) break;
   }
   if (!gitDir) return null;
-  const cd = readSmall(join(gitDir, 'commondir'), 4096)?.trim();
-  if (cd && isNetworkPath(cd)) return null;
-  const common = cd ? resolve(gitDir, cd) : gitDir;
+  const common = readCommonGitDir(gitDir);
+  if (!common) return null;
   const remotes = new Map<string, string>();
   let current: string | null = null;
   for (const line of (readSmall(join(common, 'config')) ?? '').split('\n')) {

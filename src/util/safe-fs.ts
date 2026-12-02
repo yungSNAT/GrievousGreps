@@ -21,13 +21,149 @@
    validator: every path it hands to fs is the one being checked, or one it built. */
 import { type BigIntStats, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { containedRelativeParts, isNetworkPath, isSameShareTarget } from "./paths.js";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { containedRelativeParts, isNetworkPath, isSameShareTarget, normalizeUncPrefix } from "./paths.js";
 
-function rejectNetworkTarget(base: string, target: string): void {
+export const MAX_SYMLINK_HOPS = 16;
+export const MAX_SMALL_READ = 1024 * 1024;
+
+/** Whether `target` equals `base` or lies lexically under it. */
+export function isPathInBase(base: string, target: string): boolean {
+  const rel = relative(base, target);
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function splitAbsolute(p: string): { root: string; parts: string[] } {
+  const abs = resolve(normalizeUncPrefix(p));
+  const { root } = parse(abs);
+  const tail = abs.slice(root.length);
+  return { root, parts: tail ? tail.split(/[\\/]+/).filter(Boolean) : [] };
+}
+
+/**
+ * Resolve symlinks component-by-component up to {@link MAX_SYMLINK_HOPS}, checking
+ * every intermediate directory and link target with `lstatSync` + {@link isNetworkPath}
+ * before ever calling `realpathSync`.
+ */
+export function safeRealpath(targetPath: string, onlyIfLeafSymlink = false): string {
+  const abs = resolve(targetPath);
+  let { root: cur, parts: queue } = splitAbsolute(abs);
+  let hops = 0;
+  let leafIsSymlink = false;
+  while (queue.length > 0) {
+    const seg = queue.shift()!;
+    if (seg === ".") continue;
+    if (seg === "..") {
+      cur = dirname(cur);
+      continue;
+    }
+    const next = join(cur, seg);
+    const st = lstatSync(next, { throwIfNoEntry: false });
+    if (!st) {
+      if (onlyIfLeafSymlink && !leafIsSymlink) return abs;
+      throw Object.assign(new Error(`broken symbolic link: ${abs}`), { code: "ENOENT" });
+    }
+    if (!st.isSymbolicLink()) {
+      cur = next;
+      continue;
+    }
+    if (queue.length === 0) leafIsSymlink = true;
+    if (++hops > MAX_SYMLINK_HOPS) {
+      throw Object.assign(new Error(`symbolic link loop: ${abs}`), { code: "ELOOP" });
+    }
+    const rawTarget = readlinkSync(next);
+    if (isNetworkPath(rawTarget)) {
+      throw new Error(`refusing network symbolic link: ${abs}`);
+    }
+    const normTarget = normalizeUncPrefix(rawTarget);
+    if (isAbsolute(normTarget)) {
+      const split = splitAbsolute(resolve(cur, normTarget));
+      cur = split.root;
+      queue = [...split.parts, ...queue];
+    } else {
+      queue = [...normTarget.split(/[\\/]+/).filter(Boolean), ...queue];
+    }
+  }
+  if (onlyIfLeafSymlink && !leafIsSymlink) return abs;
+  return realpathSync(cur);
+}
+
+/**
+ * Verify `target` stays inside `absRoot` with real directories above the leaf
+ * (and, unless `allowLeafSymlink`, at the leaf too), returning its verified realpath or null.
+ */
+export function resolveInsideReal(absRoot: string, realRoot: string, target: string, allowLeafSymlink = false): string | null {
+  const parts = containedRelativeParts(absRoot, target);
+  if (!parts) return null;
+  let cur = absRoot;
+  for (const [i, part] of parts.entries()) {
+    cur = join(cur, part);
+    const st = lstatSync(cur, { throwIfNoEntry: false });
+    if (!st) return null;
+    if (i < parts.length - 1) {
+      if (st.isSymbolicLink() || !st.isDirectory()) return null;
+    } else if (st.isSymbolicLink()) {
+      if (!allowLeafSymlink) return null;
+      try {
+        const real = safeRealpath(cur);
+        return isPathInBase(realRoot, real) ? real : null;
+      } catch {
+        return null;
+      }
+    }
+  }
+  try {
+    const real = realpathSync(cur);
+    return isPathInBase(realRoot, real) ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Read a regular non-symlink UTF-8 file up to `max` bytes, using `O_NOFOLLOW` where supported. */
+export function readSmall(path: string, max = MAX_SMALL_READ): string | null {
+  try {
+    const st = lstatSync(path);
+    if (!st.isFile() || st.size > max) return null;
+    const fd = openSync(path, constants.O_RDONLY | ((constants as Record<string, number>).O_NOFOLLOW | 0));
+    try {
+      return readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** Parse a `.git` file's `gitdir:` target in linear time, refusing symlinks and network targets. */
+export function readGitDirPointer(dotGitPath: string, baseDir: string): string | null {
+  const raw = readSmall(dotGitPath, 4096);
+  if (raw === null) return null;
+  const line = raw.split(/\r?\n/).find((l) => l.startsWith("gitdir:"));
+  const target = line?.slice("gitdir:".length).trim();
+  if (!target || isNetworkPath(target)) return null;
+  return resolve(baseDir, target);
+}
+
+/** Resolve `<gitDir>/commondir`, falling back to `gitDir` when absent and returning null on symlinks or network targets. */
+export function readCommonGitDir(gitDir: string): string | null {
+  const path = join(gitDir, "commondir");
+  if (!lstatSync(path, { throwIfNoEntry: false })) return gitDir;
+  const raw = readSmall(path, 4096);
+  if (raw === null) return null;
+  const rel = raw.trim();
+  if (!rel) return gitDir;
+  return isNetworkPath(rel) ? null : resolve(gitDir, rel);
+}
+
+function resolveParentTarget(base: string, target: string): string {
   if (isNetworkPath(target) && !isSameShareTarget(base, target)) {
     throw new Error(`refusing a network path: ${target}`);
   }
+  const abs = resolve(normalizeUncPrefix(base), normalizeUncPrefix(target));
+  resolveInside(base, dirname(abs));
+  return abs;
 }
 
 /**
@@ -43,11 +179,11 @@ function rejectNetworkTarget(base: string, target: string): void {
  * upgrade, if that ever changes, is fd-relative I/O (open each directory, then its child).
  */
 export function resolveInside(base: string, target: string): string {
-  rejectNetworkTarget(base, target);
-  const root = resolve(base);
+  const root = resolve(normalizeUncPrefix(base));
   const parts = containedRelativeParts(base, target);
   if (!parts) {
-    throw new Error(`refusing a path outside ${root}: ${target}`);
+    const reason = isNetworkPath(target) ? "a network path" : `a path outside ${root}`;
+    throw new Error(`refusing ${reason}: ${target}`);
   }
   const abs = parts.length === 0 ? root : join(root, ...parts);
   let cur = root;
@@ -80,8 +216,7 @@ export function resolveInside(base: string, target: string): string {
  * every component below it is a repository entry the checks walk.
  */
 export function trustedBaseFor(root: string, dir: string): string {
-  const rel = relative(resolve(root), resolve(dir));
-  const inside = rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  const inside = resolve(dir) !== resolve(root) && isPathInBase(resolve(root), resolve(dir));
   if (inside) return root;
   const id = statSync(root, { bigint: true, throwIfNoEntry: false });
   if (id && id.ino !== 0n) {
@@ -131,9 +266,8 @@ export function ensureDirInside(base: string, dir: string): string {
  * name is unpredictable, so a committed `<name>.<pid>.tmp` link cannot catch it.
  */
 export function writeFileInside(base: string, path: string, data: string | Uint8Array, opts: { atomic?: boolean } = {}): string {
-  rejectNetworkTarget(base, path);
-  const abs = resolve(base, path);
-  ensureDirInside(base, dirname(abs));
+  const abs = resolveParentTarget(base, path);
+  mkdirSync(dirname(abs), { recursive: true });
   if (opts.atomic) {
     replaceAtomically(abs, (tmp) => {
       writeFileSync(tmp, data, { flag: "wx" });
@@ -149,9 +283,8 @@ export function writeFileInside(base: string, path: string, data: string | Uint8
  * `fill` writes it in pieces to the open exclusive temp file. */
 // eslint-disable-next-line no-unused-vars -- a parameter name inside a function type
 export function streamFileInside(base: string, path: string, fill: (fd: number) => void): string {
-  rejectNetworkTarget(base, path);
-  const abs = resolve(base, path);
-  ensureDirInside(base, dirname(abs));
+  const abs = resolveParentTarget(base, path);
+  mkdirSync(dirname(abs), { recursive: true });
   replaceAtomically(abs, (tmp) => {
     const fd = openSync(tmp, "wx");
     try {
@@ -167,9 +300,8 @@ export function streamFileInside(base: string, path: string, fill: (fd: number) 
  * streamed into an exclusive temp file and renamed over the leaf like an atomic
  * {@link writeFileInside}, without holding the whole file in memory. */
 export function copyFileInside(base: string, src: string, dest: string): string {
-  rejectNetworkTarget(base, dest);
-  const abs = resolve(base, dest);
-  ensureDirInside(base, dirname(abs));
+  const abs = resolveParentTarget(base, dest);
+  mkdirSync(dirname(abs), { recursive: true });
   replaceAtomically(abs, (tmp) => {
     copyFileSync(src, tmp, constants.COPYFILE_EXCL);
   });
@@ -194,9 +326,7 @@ function replaceAtomically(abs: string, fill: (tmp: string) => void): void {
  * there — a symlink leaf counts as none and is never read through. Throws, like
  * {@link resolveInside}, when the path escapes `base` or crosses a symlink above. */
 export function readFileInside(base: string, path: string): string | null {
-  rejectNetworkTarget(base, path);
-  const abs = resolve(base, path);
-  resolveInside(base, dirname(abs));
+  const abs = resolveParentTarget(base, path);
   let st;
   try {
     st = lstatSync(abs);
@@ -210,9 +340,7 @@ export function readFileInside(base: string, path: string): string | null {
 /** Delete the file at `path` inside `base`. A symlink leaf is removed itself
  * (`rm` never follows one); a symlinked directory above it is refused. */
 export function removeFileInside(base: string, path: string): void {
-  rejectNetworkTarget(base, path);
-  const abs = resolve(base, path);
-  resolveInside(base, dirname(abs));
+  const abs = resolveParentTarget(base, path);
   rmSync(abs, { force: true });
 }
 
@@ -224,26 +352,21 @@ export function removeFileInside(base: string, path: string): void {
 export function linkLeavingRoot(root: string, path: string): string | null {
   let realRoot: string;
   try {
-    realRoot = realpathSync(root);
+    realRoot = safeRealpath(root);
   } catch {
     return null; // no root, so nothing under it to follow
   }
   const parts = containedRelativeParts(root, path);
   if (!parts) return null;
-  let at = resolve(root);
+  let at = resolve(normalizeUncPrefix(root));
   for (const part of parts) {
     at = join(at, part);
-    let st;
-    try {
-      st = lstatSync(at);
-    } catch {
-      return null; // nothing there yet, so nothing below it to follow
-    }
+    const st = lstatSync(at, { throwIfNoEntry: false });
+    if (!st) return null; // nothing there yet, so nothing below it to follow
     if (!st.isSymbolicLink()) continue;
     try {
-      if (isNetworkPath(readlinkSync(at))) return at;
-      const real = realpathSync(at);
-      if (real !== realRoot && !real.startsWith(realRoot + sep)) return at;
+      const real = safeRealpath(at);
+      if (!isPathInBase(realRoot, real)) return at;
     } catch {
       return at;
     }

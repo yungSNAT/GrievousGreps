@@ -124,6 +124,14 @@ fn canonical_walk_root_rejects_network_and_unc_symlink_targets() {
     std::os::unix::fs::symlink("hop2", &hop1).expect("hop1");
     assert_eq!(canonical_walk_root(&hop1), None);
 
+    // Leaf/root symlink pointing through an intermediate directory symlink to UNC
+    let sub_unc = tmp.path().join("sub-unc");
+    let via_sub = tmp.path().join("via-sub");
+    std::os::unix::fs::symlink("\\\\0.0.0.0\\share\\evil", &sub_unc).expect("sub_unc");
+    std::os::unix::fs::symlink("sub-unc/target", &via_sub).expect("via_sub");
+    assert_eq!(canonical_walk_root(&via_sub), None);
+    assert_eq!(canonical_walk_root(&sub_unc.join("target")), None);
+
     let cyc_a = tmp.path().join("cyc-a");
     let cyc_b = tmp.path().join("cyc-b");
     std::os::unix::fs::symlink(&cyc_b, &cyc_a).expect("cyc_a");
@@ -132,6 +140,10 @@ fn canonical_walk_root_rejects_network_and_unc_symlink_targets() {
 
     let real_dir = tmp.path().join("real-repo");
     fs::create_dir_all(&real_dir).expect("mkdir real");
+    let reg_file = tmp.path().join("file.txt");
+    fs::write(&reg_file, "x").expect("write reg");
+    assert_eq!(canonical_walk_root(&reg_file), None);
+
     let local_link = tmp.path().join("local-root");
     std::os::unix::fs::symlink(&real_dir, &local_link).expect("local symlink");
     assert_eq!(

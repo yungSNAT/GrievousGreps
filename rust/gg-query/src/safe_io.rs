@@ -4,10 +4,103 @@
 #[path = "safe_io_win.rs"]
 mod win;
 
-use std::ffi::OsStr;
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+
+const MAX_SYMLINK_HOPS: usize = 16;
+
+enum WalkStep {
+    Parent,
+    Normal(OsString),
+}
+
+fn split_abs_steps(path: &Path) -> (PathBuf, VecDeque<WalkStep>) {
+    let mut prefix = PathBuf::new();
+    let mut steps = VecDeque::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(_) | Component::RootDir => prefix.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => steps.push_back(WalkStep::Parent),
+            Component::Normal(s) => steps.push_back(WalkStep::Normal(s.to_os_string())),
+        }
+    }
+    (prefix, steps)
+}
+
+fn prepend_steps(queue: &mut VecDeque<WalkStep>, steps: VecDeque<WalkStep>) {
+    for step in steps.into_iter().rev() {
+        queue.push_front(step);
+    }
+}
+
+pub(crate) fn resolve_dir_no_network(dir: &Path) -> io::Result<(PathBuf, bool)> {
+    if crate::crate_source::is_network_path(dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing network path",
+        ));
+    }
+    let abs = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(dir)
+    };
+    let (mut cur, mut queue) = split_abs_steps(&abs);
+    let mut hops = 0usize;
+    let mut leaf_is_symlink = false;
+    while let Some(step) = queue.pop_front() {
+        match step {
+            WalkStep::Parent => {
+                cur.pop();
+            }
+            WalkStep::Normal(seg) => {
+                let next = cur.join(&seg);
+                let meta = fs::symlink_metadata(&next)?;
+                if !meta.file_type().is_symlink() {
+                    cur = next;
+                    continue;
+                }
+                if queue.is_empty() {
+                    leaf_is_symlink = true;
+                }
+                hops += 1;
+                if hops > MAX_SYMLINK_HOPS {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "symbolic link loop",
+                    ));
+                }
+                let target = fs::read_link(&next)?;
+                if crate::crate_source::is_network_path(&target) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "refusing network symbolic link",
+                    ));
+                }
+                if target.is_absolute() {
+                    let (root, steps) = split_abs_steps(&target);
+                    cur = root;
+                    prepend_steps(&mut queue, steps);
+                } else {
+                    #[cfg(windows)]
+                    if target.has_root() {
+                        let (root, steps) = split_abs_steps(&cur.join(&target));
+                        cur = root;
+                        prepend_steps(&mut queue, steps);
+                        continue;
+                    }
+                    let (_, steps) = split_abs_steps(&target);
+                    prepend_steps(&mut queue, steps);
+                }
+            }
+        }
+    }
+    Ok((cur, leaf_is_symlink))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileId {
@@ -47,22 +140,15 @@ pub(crate) fn rel_components(rel: &str) -> Option<Vec<&OsStr>> {
 }
 
 pub fn anchor_root(root: &Path) -> io::Result<(RootAnchor, PathBuf)> {
-    if fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink())
-        && fs::read_link(root).is_ok_and(|t| crate::crate_source::is_network_path(&t))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "refusing network symbolic link root",
-        ));
-    }
+    let (resolved, _) = resolve_dir_no_network(root)?;
     #[cfg(unix)]
     {
-        let (dir, id, canon) = unix::anchor_root(root)?;
+        let (dir, id, canon) = unix::anchor_root(&resolved)?;
         Ok((RootAnchor { _dir: dir, id }, canon))
     }
     #[cfg(windows)]
     {
-        let (dir, id, canon) = win::anchor_root(root)?;
+        let (dir, id, canon) = win::anchor_root(&resolved)?;
         Ok((RootAnchor { _dir: dir, id }, canon))
     }
 }
@@ -368,6 +454,24 @@ mod tests {
         let unc_root = tmp.path().join("unc-root");
         symlink("\\\\0.0.0.0\\share\\ws", &unc_root).expect("unc root");
         assert!(anchor_root(&unc_root).is_err());
+        let hop2 = tmp.path().join("hop2");
+        let hop1 = tmp.path().join("hop1");
+        symlink("\\\\0.0.0.0\\share\\ws", &hop2).expect("hop2");
+        symlink("hop2", &hop1).expect("hop1");
+        assert!(anchor_root(&hop1).is_err());
+        let via_sub = tmp.path().join("via-sub");
+        symlink(unc_root.join("target"), &via_sub).expect("via_sub");
+        assert!(anchor_root(&via_sub).is_err());
+        assert!(anchor_root(&unc_root.join("target")).is_err());
+        let cyc_a = tmp.path().join("cyc-a");
+        let cyc_b = tmp.path().join("cyc-b");
+        symlink(&cyc_b, &cyc_a).expect("cyc_a");
+        symlink(&cyc_a, &cyc_b).expect("cyc_b");
+        assert!(anchor_root(&cyc_a).is_err());
+        let dot_link = tmp.path().join("dot-root");
+        symlink("./ws/../ws", &dot_link).expect("dot root");
+        assert!(anchor_root(&dot_link).is_ok());
+        assert!(anchor_root(std::path::Path::new(".")).is_ok());
         assert!(read_contained_to_string(&root, "leaf-link.ts", None).is_none());
         assert!(read_contained_to_string(&root, "dir-link/secret.ts", None).is_none());
 

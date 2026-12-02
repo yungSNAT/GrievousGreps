@@ -89,12 +89,17 @@ export function isNetworkPath(p: string): boolean {
   return /^(?:[\\/]{2}|[\\/]\?\?[\\/]|(?:smb|cifs|nfs):\/\/|file:\/\/[^/\\])/i.test(trimmed);
 }
 
+/** Normalize `\\?\UNC\` (any slashes/casing) to `//` whilst preserving `\\?\C:\...`. */
+export function normalizeUncPrefix(p: string): string {
+  return /^[\\/]{2}\?[\\/]unc[\\/]/i.test(p) ? `//${p.slice(8).replaceAll("\\", "/")}` : p;
+}
+
 function parseUncShare(p: string): { share: string; rest: string[] } | null {
   const norm = p.trim().replaceAll("\\", "/");
   if (!norm.startsWith("//")) return null;
   const body = norm.slice(0, 8).toLowerCase() === "//?/unc/" ? norm.slice(8) : norm.slice(2);
   const [server, share, ...tail] = body.split("/");
-  if (!server || !share || server === "." || server === "?" || share === "." || share === "..") return null;
+  if (!server || !share || server === "." || server === ".." || server === "?" || share === "." || share === "..") return null;
   const rest: string[] = [];
   for (const seg of tail) {
     if (!seg || seg === ".") continue;
@@ -108,12 +113,17 @@ function parseUncShare(p: string): { share: string; rest: string[] } | null {
   return { share: `${server.toLowerCase()}/${share.toLowerCase()}`, rest };
 }
 
-/** Whether `target` stays lexically inside UNC share `base` without leaving its root. */
-export function isSameShareTarget(base: string, target: string): boolean {
+function sameShareParts(base: string, target: string): string[] | null {
   const b = parseUncShare(base);
   const t = parseUncShare(target);
-  if (!b || !t || b.share !== t.share || t.rest.length < b.rest.length) return false;
-  return b.rest.every((seg, i) => t.rest[i].toLowerCase() === seg.toLowerCase());
+  if (!b || !t || b.share !== t.share || t.rest.length < b.rest.length) return null;
+  if (!b.rest.every((seg, i) => t.rest[i].toLowerCase() === seg.toLowerCase())) return null;
+  return t.rest.slice(b.rest.length);
+}
+
+/** Whether `target` stays lexically inside UNC share `base` without leaving its root. */
+export function isSameShareTarget(base: string, target: string): boolean {
+  return sameShareParts(base, target) !== null;
 }
 
 /**
@@ -123,13 +133,10 @@ export function isSameShareTarget(base: string, target: string): boolean {
  */
 export function containedRelativeParts(base: string, target: string): string[] | null {
   if (!base || !target || base.includes("\0") || target.includes("\0")) return null;
-  if (isNetworkPath(target)) {
-    if (!isSameShareTarget(base, target)) return null;
-  } else if (isNetworkPath(base) && isAbsolute(target)) {
-    return null;
-  }
-  const root = resolve(base);
-  const rel = relative(root, resolve(root, target));
+  if (isNetworkPath(target)) return sameShareParts(base, target);
+  if (isNetworkPath(base) && isAbsolute(target)) return null;
+  const root = resolve(normalizeUncPrefix(base));
+  const rel = relative(root, resolve(root, normalizeUncPrefix(target)));
   if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
   return rel === "" ? [] : rel.split(sep);
 }

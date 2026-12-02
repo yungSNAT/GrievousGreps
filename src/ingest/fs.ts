@@ -2,9 +2,9 @@
  * Filesystem walking used by `init`/`check` to enumerate a repo's source files.
  */
 import { findProgram, spawnSync } from "../util/program.js";
-import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isNetworkPath } from "../util/paths.js";
+import { safeRealpath } from "../util/safe-fs.js";
 
 /** Directories that are dependency/build output, never source. */
 export const SKIP_DIRS = new Set([
@@ -121,32 +121,9 @@ export interface WalkOptions {
  */
 export function canonicalWalkRoot(dir: string): string {
   const abs = resolve(dir);
-  let st: ReturnType<typeof lstatSync>;
-  try {
-    st = lstatSync(abs);
-  } catch {
-    return abs;
-  }
-  if (!st.isSymbolicLink()) return abs;
-
-  let real: string;
-  try {
-    if (isNetworkPath(readlinkSync(abs))) throw new Error(`refusing network symbolic link: ${abs}`);
-    real = realpathSync(abs);
-  } catch (err) {
-    if (err instanceof Error && err.message.startsWith("refusing network symbolic link:")) throw err;
-    const code = err && typeof err === "object" && "code" in err ? String((err as NodeJS.ErrnoException).code) : "";
-    if (code === "ELOOP") throw new Error(`symbolic link loop: ${abs}`);
-    throw new Error(`broken symbolic link: ${abs}`);
-  }
-  let realSt: ReturnType<typeof statSync>;
-  try {
-    realSt = statSync(real);
-  } catch {
-    throw new Error(`broken symbolic link: ${abs}`);
-  }
-  if (!realSt.isDirectory()) return abs;
-  return real;
+  const real = safeRealpath(abs, true);
+  if (real === abs) return abs;
+  return statSync(real, { throwIfNoEntry: false })?.isDirectory() ? real : abs;
 }
 
 function escapedCanonical(canonical: string, abs: string): boolean {

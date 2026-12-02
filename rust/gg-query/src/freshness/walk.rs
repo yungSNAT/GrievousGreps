@@ -135,35 +135,17 @@ fn skipped_path(rel: &str, includes: &HashSet<String>) -> bool {
 }
 
 fn canonical_walk_root(dir: &Path) -> Option<PathBuf> {
-    let mut cur = dir.to_path_buf();
-    let mut followed = false;
-    for _ in 0..16 {
-        if crate::crate_source::is_network_path(&cur) {
-            return None;
-        }
-        let meta = fs::symlink_metadata(&cur).ok()?;
-        if !meta.file_type().is_symlink() {
-            if !followed {
-                return meta.is_dir().then_some(cur);
-            }
-            let real = fs::canonicalize(&cur).ok()?;
-            return (!crate::crate_source::is_network_path(&real)
-                && fs::metadata(&real).ok().is_some_and(|m| m.is_dir()))
-            .then_some(real);
-        }
-        followed = true;
-        let target = fs::read_link(&cur).ok()?;
-        if crate::crate_source::is_network_path(&target) {
-            return None;
-        }
-        cur = if target.is_absolute() {
-            target
-        } else {
-            cur.parent()
-                .map_or_else(|| target.clone(), |p| p.join(&target))
-        };
+    let (resolved, leaf_is_symlink) = crate::safe_io::resolve_dir_no_network(dir).ok()?;
+    if !leaf_is_symlink {
+        return fs::metadata(&resolved)
+            .ok()
+            .is_some_and(|m| m.is_dir())
+            .then(|| dir.to_path_buf());
     }
-    None
+    let real = fs::canonicalize(&resolved).ok()?;
+    (!crate::crate_source::is_network_path(&real)
+        && fs::metadata(&real).ok().is_some_and(|m| m.is_dir()))
+    .then_some(real)
 }
 
 /// Verify containment through an anchored handle open and return leaf metadata.

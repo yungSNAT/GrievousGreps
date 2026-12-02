@@ -16,9 +16,9 @@
  * and so does one whose pull request was closed.
  */
 import { execFileSync, spawn } from "../util/program.js";
-import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { isNetworkPath } from "../util/paths.js";
+import { lstatSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { readCommonGitDir, readGitDirPointer } from "../util/safe-fs.js";
 import { brand } from "../brand.js";
 import { graftCliPath } from "../claude/paths.js";
 import { cacheDir, readJson, writeJsonAtomic } from "../util/state.js";
@@ -250,19 +250,8 @@ function commonGitDir(repo: string): string | null {
     const st = lstatSync(dot);
     if (st.isDirectory()) return dot;
     if (!st.isFile()) return null;
-    const line = readFileSync(dot, "utf8").split("\n").find((l) => l.startsWith("gitdir:"));
-    const pointer = line?.slice("gitdir:".length).trim();
-    if (!pointer || isNetworkPath(pointer)) return null;
-    // Git writes either pointer relative to the file holding it, or absolute.
-    const gitDir = resolve(repo, pointer);
-    try {
-      const rel = readFileSync(join(gitDir, "commondir"), "utf8").trim();
-      if (!rel) return gitDir;
-      if (isNetworkPath(rel)) return null;
-      return resolve(gitDir, rel);
-    } catch {
-      return gitDir;
-    }
+    const gitDir = readGitDirPointer(dot, repo);
+    return gitDir ? readCommonGitDir(gitDir) : null;
   } catch {
     return null;
   }

@@ -21,11 +21,11 @@
  *  7. `label` = `prefix` (both "" for root); ordering is prefix-length desc,
  *     then lexicographic.
  */
-import { existsSync, readdirSync, readlinkSync, realpathSync, statSync, type Dirent } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { existsSync, readdirSync, statSync, type Dirent } from "node:fs";
+import { join, resolve } from "node:path";
 import { shouldSkipDir, walkDir } from "../ingest/fs.js";
-import { isNetworkPath, relPosix } from "../util/paths.js";
-import { readFileInside } from "../util/safe-fs.js";
+import { relPosix } from "../util/paths.js";
+import { isPathInBase, readFileInside, safeRealpath } from "../util/safe-fs.js";
 import { readFollowNestedRepos, readFollowSubmodules, readIncludeDirs } from "../util/state.js";
 import type { GraphV1, ScopeV1 } from "./types.js";
 
@@ -75,7 +75,7 @@ function readWorkspaceGlobs(root: string): string[] | null {
       const globs = parsePnpmPackagesList(raw);
       if (globs) return globs;
     }
-  } catch {}
+  } catch { /* unreadable pnpm-workspace.yaml — fall through to package.json */ }
   try {
     const raw = readFileInside(root, "package.json");
     if (raw !== null) {
@@ -84,7 +84,7 @@ function readWorkspaceGlobs(root: string): string[] | null {
       if (Array.isArray(ws)) return ws as string[];
       if (ws && Array.isArray(ws.packages)) return ws.packages as string[];
     }
-  } catch {}
+  } catch { /* malformed or symlinked package.json — no workspace intent */ }
   return null;
 }
 
@@ -352,11 +352,9 @@ function isChildDirectory(absRoot: string, e: Dirent): boolean {
   if (e.isDirectory()) return true;
   if (!e.isSymbolicLink()) return false;
   try {
-    const link = join(absRoot, e.name);
-    if (isNetworkPath(readlinkSync(link))) return false;
-    const target = realpathSync(link);
-    const root = realpathSync(absRoot);
-    if (target === root || root.startsWith(target + sep)) return false;
+    const target = safeRealpath(join(absRoot, e.name));
+    const root = safeRealpath(absRoot);
+    if (isPathInBase(target, root)) return false;
     return statSync(target).isDirectory();
   } catch {
     return false;

@@ -34,19 +34,16 @@
  * was *cloned* rather than worktree'd behaves exactly as it did before: "run graft
  * build first".
  */
-import { existsSync, lstatSync, readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { isNetworkPath } from "../util/paths.js";
 import { ASK_INDEX_FILE } from "../ask/index-file.js";
 import { VECTORS_FILE } from "../ask/vectors.js";
 import { CACHE_DIR, assertRealContextDir, contextDirFor } from "../context/node-file.js";
-import { copyFileInside, ensureDirInside, resolveInside } from "../util/safe-fs.js";
+import { copyFileInside, ensureDirInside, readGitDirPointer, readSmall, resolveInside } from "../util/safe-fs.js";
 import { EXTRACT_CACHE_PREFIX } from "./extract-cache.js";
 import { FINGERPRINT_PREFIX } from "./fingerprint.js";
 import { GRAPH_DIR, wiringPath } from "./write.js";
-
-/** The one line a linked worktree's `.git` file carries. */
-const GITDIR_KEY = "gitdir:";
 
 /** Env kill switch, mirroring `GRAFT_NO_REFRESH` in ./refresh.ts. */
 export function seedDisabled(): boolean {
@@ -75,21 +72,11 @@ export function mainWorktreeRoot(root: string): string | null {
   try {
     const dot = join(root, ".git");
     if (!lstatSync(dot).isFile()) return null;
-    // Read the pointer without a regex. `/^gitdir:[ \t]*(.+?)[ \t]*$/m` is the
-    // polynomial-ReDoS shape CodeQL flagged on `ensureSearchable` (`js/polynomial-redos`,
-    // fixed in 44a191e): `.` also matches space and tab, so the lazy group and the
-    // trailing `[ \t]*` overlap and a line of blanks costs O(n²). Same conclusion as
-    // that fix — the ambiguity buys nothing, and split/startsWith/trim is linear and
-    // plainer. `trim` also absorbs the `\r` of a CRLF checkout.
-    const line = readFileSync(dot, "utf8").split("\n").find((l) => l.startsWith(GITDIR_KEY));
-    if (line === undefined) return null;
-    const target = line.slice(GITDIR_KEY.length).trim();
-    if (!target || isNetworkPath(target)) return null;
-    const gitdir = isAbsolute(target) ? target : resolve(root, target);
-    if (basename(dirname(gitdir)) !== "worktrees") return null;
-    const rel = readFileSync(join(gitdir, "commondir"), "utf8").trim();
+    const gitdir = readGitDirPointer(dot, root);
+    if (!gitdir || basename(dirname(gitdir)) !== "worktrees") return null;
+    const rel = readSmall(join(gitdir, "commondir"), 4096)?.trim();
     if (!rel || isNetworkPath(rel)) return null;
-    const common = isAbsolute(rel) ? rel : resolve(gitdir, rel);
+    const common = resolve(gitdir, rel);
     if (basename(common) !== ".git" || !statSync(common).isDirectory()) return null;
     const main = dirname(common);
     if (resolve(main) === resolve(root)) return null;

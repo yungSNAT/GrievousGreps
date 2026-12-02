@@ -36,44 +36,50 @@ enum NetKind {
     OtherNetwork,
 }
 
-fn classify_path(path: &Path) -> NetKind {
-    let text = path.to_string_lossy();
-    let norm: String = text
+fn normalize_net_slashes(path: &Path) -> String {
+    path.to_string_lossy()
         .trim()
         .chars()
         .map(|c| if c == '\\' { '/' } else { c })
-        .collect();
+        .collect()
+}
+
+fn unc_body(norm: &str) -> Result<&str, NetKind> {
     if let Some(rest) = norm.strip_prefix("//?/") {
-        if rest.len() >= 2
-            && rest.as_bytes()[0].is_ascii_alphabetic()
-            && rest.as_bytes()[1] == b':'
-            && (rest.len() == 2 || rest.as_bytes()[2] == b'/')
+        let b = rest.as_bytes();
+        if b.len() >= 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b.len() == 2 || b[2] == b'/')
         {
-            return NetKind::Local;
+            return Err(NetKind::Local);
         }
-        if rest
+        return rest
             .get(..4)
             .is_some_and(|p| p.eq_ignore_ascii_case("unc/"))
-        {
-            return NetKind::UncShare;
-        }
-        return NetKind::OtherNetwork;
+            .then(|| &rest[4..])
+            .ok_or(NetKind::OtherNetwork);
     }
     if norm == "//." || norm.starts_with("//./") || norm.starts_with("/??/") {
-        return NetKind::OtherNetwork;
+        return Err(NetKind::OtherNetwork);
     }
-    if norm.starts_with("//") {
-        return NetKind::UncShare;
+    if let Some(body) = norm.strip_prefix("//") {
+        return Ok(body);
     }
     let lower = norm.to_ascii_lowercase();
-    if lower.starts_with("smb://")
-        || lower.starts_with("cifs://")
-        || lower.starts_with("nfs://")
-        || (lower.starts_with("file://") && !lower.starts_with("file:///"))
-    {
-        return NetKind::OtherNetwork;
-    }
-    NetKind::Local
+    let net_url = ["smb://", "cifs://", "nfs://"]
+        .iter()
+        .any(|p| lower.starts_with(p))
+        || (lower.starts_with("file://") && !lower.starts_with("file:///"));
+    Err(if net_url {
+        NetKind::OtherNetwork
+    } else {
+        NetKind::Local
+    })
+}
+
+fn classify_path(path: &Path) -> NetKind {
+    unc_body(&normalize_net_slashes(path)).map_or_else(|k| k, |_| NetKind::UncShare)
 }
 
 pub(crate) fn is_network_path(path: &Path) -> bool {
@@ -81,27 +87,21 @@ pub(crate) fn is_network_path(path: &Path) -> bool {
 }
 
 fn parse_unc_parts(path: &Path) -> Option<(String, Vec<String>)> {
-    let text = path.to_string_lossy();
-    let norm: String = text
-        .trim()
-        .chars()
-        .map(|c| if c == '\\' { '/' } else { c })
-        .collect();
-    let after = if let Some(r) = norm.strip_prefix("//?/") {
-        r.get(..4)
-            .filter(|p| p.eq_ignore_ascii_case("unc/"))
-            .map(|_| &r[4..])?
-    } else if norm == "//." || norm.starts_with("//./") {
-        return None;
-    } else {
-        norm.strip_prefix("//")?
-    };
-    let mut parts = after.split('/').filter(|s| !s.is_empty());
+    let norm = normalize_net_slashes(path);
+    let after = unc_body(&norm).ok()?;
+    let mut parts = after.split('/');
     let server = parts.next()?.to_ascii_lowercase();
     let share = parts.next()?.to_ascii_lowercase();
+    if server.is_empty()
+        || share.is_empty()
+        || matches!(server.as_str(), "." | ".." | "?")
+        || matches!(share.as_str(), "." | "..")
+    {
+        return None;
+    }
     let mut rest = Vec::new();
     for seg in parts {
-        if seg == "." {
+        if seg.is_empty() || seg == "." {
             continue;
         }
         if seg == ".." {
@@ -128,7 +128,11 @@ fn is_same_share_candidate(candidate: &Path, boundary: &Path) -> bool {
 
 #[cfg(windows)]
 fn prefix_norm(prefix: std::path::PrefixComponent<'_>) -> String {
-    let raw = prefix.as_os_str().to_string_lossy().to_ascii_lowercase();
+    let raw = prefix
+        .as_os_str()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('/', r"\");
     if let Some(rest) = raw.strip_prefix(r"\\?\unc\") {
         format!(r"\\{rest}")
     } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
@@ -163,23 +167,32 @@ fn strip_lexical_base(
     cand: &(String, Vec<OsString>),
     bound: &(String, Vec<OsString>),
 ) -> Option<Vec<OsString>> {
-    if cand.0 != bound.0 || cand.1.len() < bound.1.len() || !cand.1.starts_with(&bound.1) {
+    if cand.0 != bound.0 || cand.1.len() < bound.1.len() {
         return None;
     }
-    Some(cand.1[bound.1.len()..].to_vec())
+    #[cfg(windows)]
+    let same = bound.1.iter().zip(&cand.1).all(|(b, c)| {
+        b.to_str()
+            .zip(c.to_str())
+            .map_or(b == c, |(x, y)| x.eq_ignore_ascii_case(y))
+    });
+    #[cfg(not(windows))]
+    let same = cand.1.starts_with(&bound.1);
+    same.then(|| cand.1[bound.1.len()..].to_vec())
 }
 
 pub(super) fn contained_canonical(candidate: &Path, boundary: &Path) -> Option<PathBuf> {
-    match (classify_path(candidate), classify_path(boundary)) {
-        (NetKind::Local, NetKind::Local) => {}
-        (NetKind::UncShare, NetKind::UncShare) if is_same_share_candidate(candidate, boundary) => {}
-        _ => return None,
-    }
-    let joined = if candidate.is_relative() {
+    let joined = if !is_network_path(candidate) && candidate.is_relative() && !candidate.has_root()
+    {
         boundary.join(candidate)
     } else {
         candidate.to_path_buf()
     };
+    match (classify_path(&joined), classify_path(boundary)) {
+        (NetKind::Local, NetKind::Local) => {}
+        (NetKind::UncShare, NetKind::UncShare) if is_same_share_candidate(&joined, boundary) => {}
+        _ => return None,
+    }
     let canon_bound = fs::canonicalize(boundary).ok()?;
     let cand_norm = normalize_lexical(&joined)?;
     let bound_norm = normalize_lexical(boundary)?;
@@ -207,19 +220,7 @@ pub(super) fn discover_lockfiles(
     explicit: Option<&Path>,
 ) -> Result<Vec<PathBuf>, String> {
     if let Some(lf) = explicit {
-        if is_network_path(lf) {
-            return Err(format!(
-                "lockfile {} is missing or escapes repository root {}",
-                lf.display(),
-                repo_canon.display()
-            ));
-        }
-        let joined = if lf.is_absolute() {
-            lf.to_path_buf()
-        } else {
-            repo_canon.join(lf)
-        };
-        let canon = contained_canonical(&joined, repo_canon).ok_or_else(|| {
+        let canon = contained_canonical(lf, repo_canon).ok_or_else(|| {
             format!(
                 "lockfile {} is missing or escapes repository root {}",
                 lf.display(),

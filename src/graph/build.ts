@@ -13,8 +13,8 @@
  * whole node set, so an incremental build's output is byte-identical to a cold
  * one — the invariant `test/graph-incremental.test.ts` pins down.
  */
-import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { walkDir } from "../ingest/fs.js";
 import { assertRealContextDir, contextDirFor, ensureGitignored, ensureSearchable } from "../context/node-file.js";
 import { extractFile, languageLabelOf, languageOf, type Language, type RawEdge } from "./extract.js";
@@ -23,7 +23,7 @@ import { containerLangOf, isContainerWarm, extractContainer, warmContainerGramma
 import { depthReady, missingDepthPackages, warmDepthGrammars } from "./depth-parser.js";
 import type { NativeFallback } from "./native.js";
 import { contentHash } from "../util/id.js";
-import { containedRelativeParts, isNetworkPath, relPosix } from "../util/paths.js";
+import { relPosix } from "../util/paths.js";
 import { readSourceFile } from "../util/source.js";
 import { readFollowNestedRepos, readFollowSubmodules, readIncludeDirs } from "../util/state.js";
 import {
@@ -40,7 +40,7 @@ import { readPythonRoots } from "./python-roots.js";
 import { isTable, readCargoTargets, TOML_OPTIONS } from "./cargo-targets.js";
 import { parse as parseToml } from "smol-toml";
 import { resolveEdges, type GoModule, type RustTargets, type TsPackage, type TsPaths } from "./resolve.js";
-import { readFileInside } from "../util/safe-fs.js";
+import { isPathInBase, readFileInside, resolveInsideReal, safeRealpath } from "../util/safe-fs.js";
 import { enrichGraph, type EnrichStats } from "./enrich.js";
 import { readGraph, writeGraph, wiringPath } from "./write.js";
 import { writeCards, writeIndex, writeCovers, type CardStats } from "./cards.js";
@@ -592,69 +592,23 @@ export async function buildGraph(
   });
   for (const n of routeNodes) nodes.push(n);
   const absRoot = resolve(root);
-  const realRoot = realpathSync(absRoot);
-  const isNetworkSymlink = (start: string): boolean => {
-    let cur = start;
-    for (let hop = 0; hop < 16; hop++) {
-      const st = lstatSync(cur, { throwIfNoEntry: false });
-      if (!st?.isSymbolicLink()) return false;
-      const target = readlinkSync(cur);
-      if (isNetworkPath(target)) return true;
-      cur = resolve(dirname(cur), target);
-    }
-    return true;
-  };
-  const safeJoin = (p: string, allowLeafSymlink = false): string | null => {
-    const parts = containedRelativeParts(absRoot, p);
-    if (!parts) return null;
-    let cur = absRoot;
-    for (const [i, part] of parts.entries()) {
-      cur = join(cur, part);
-      const st = lstatSync(cur, { throwIfNoEntry: false });
-      if (!st) return null;
-      if (i < parts.length - 1) {
-        if (st.isSymbolicLink() || !st.isDirectory()) return null;
-      } else if (st.isSymbolicLink() && (!allowLeafSymlink || isNetworkSymlink(cur))) {
-        return null;
-      }
-    }
-    return cur;
-  };
-  const inBase = (base: string, target: string) => {
-    const rel = relative(base, target);
-    return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
-  };
-  const safeExists = (p: string): boolean => {
-    const abs = safeJoin(p, true);
-    if (!abs) return false;
-    try {
-      return inBase(realRoot, realpathSync(abs));
-    } catch {
-      return false;
-    }
-  };
+  const realRoot = safeRealpath(absRoot);
   const realDirCache = new Map<string, string | null>();
   const realDir = (dir: string) => {
     let r = realDirCache.get(dir);
     if (r === undefined) {
-      const abs = safeJoin(dir);
-      r = abs && realpathSync(abs);
+      r = resolveInsideReal(absRoot, realRoot, dir);
       realDirCache.set(dir, r);
     }
     return r;
   };
   const isLeafFile = (dir: string, local: string) => {
-    const joined = safeJoin(local, true);
-    if (!joined) return false;
+    const target = resolveInsideReal(absRoot, realRoot, local, true);
     const base = realDir(dir);
-    if (!base) return false;
-    try {
-      const target = realpathSync(joined);
-      return statSync(target).isFile() && target !== base && inBase(base, target);
-    } catch {
-      return false;
-    }
+    if (!target || !base || target === base || !isPathInBase(base, target)) return false;
+    return statSync(target, { throwIfNoEntry: false })?.isFile() === true;
   };
+  const safeExists = (p: string) => resolveInsideReal(absRoot, realRoot, p, true) !== null;
   const deployment = resolveDeploy(nodes, deployRefs, safeExists, isLeafFile);
   for (const edge of deployment.edges) edges.push(edge);
   for (const file of deployment.skipped) skipped.push(file);

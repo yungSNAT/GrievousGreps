@@ -34,7 +34,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isNetworkPath } from "../util/paths.js";
+import { readCommonGitDir, readGitDirPointer, readSmall } from "../util/safe-fs.js";
 import { readJson, writeJsonAtomic } from "../util/state.js";
 import { readBranchCache } from "./branches.js";
 import { hasRepoTrail, learningFiles, learningsDir } from "./repo-trail.js";
@@ -75,8 +75,6 @@ interface GitDirs {
   commonDir: string;
 }
 
-const GITDIR_KEY = "gitdir:";
-
 /**
  * A checkout's git dirs, from its `.git`. A folder: a main checkout. A file
  * pointing at `<main>/.git/worktrees/<name>`: a linked worktree, whose
@@ -89,22 +87,9 @@ function gitDirs(checkout: string): GitDirs | null {
     const st = lstatSync(dot);
     if (st.isDirectory()) return { gitDir: dot, commonDir: dot };
     if (!st.isFile()) return null;
-    // split/startsWith, not a regex: see mainWorktreeRoot in graph/seed.ts.
-    const line = readFileSync(dot, "utf8").split("\n").find((l) => l.startsWith(GITDIR_KEY));
-    const target = line?.slice(GITDIR_KEY.length).trim();
-    if (!target || isNetworkPath(target)) return null;
-    const gitDir = isAbsolute(target) ? target : resolve(checkout, target);
-    let commonDir = gitDir;
-    try {
-      const rel = readFileSync(join(gitDir, "commondir"), "utf8").trim();
-      if (rel) {
-        if (isNetworkPath(rel)) return null;
-        commonDir = resolve(gitDir, rel);
-      }
-    } catch {
-      /* no commondir: a submodule, its own git dir */
-    }
-    return { gitDir, commonDir };
+    const gitDir = readGitDirPointer(dot, checkout);
+    const commonDir = gitDir ? readCommonGitDir(gitDir) : null;
+    return gitDir && commonDir ? { gitDir, commonDir } : null;
   } catch {
     return null;
   }
@@ -194,13 +179,10 @@ export function remoteKey(start: string): { checkout: string; key: string } | nu
   const top = checkoutRoot(start);
   const dirs = top ? gitDirs(top) : null;
   if (!top || !dirs) return null;
-  try {
-    const url = remoteUrl(readFileSync(join(dirs.commonDir, "config"), "utf8"));
-    const key = url ? keyFromRemote(url) : null;
-    return key ? { checkout: top, key } : null;
-  } catch {
-    return null;
-  }
+  const cfg = readSmall(join(dirs.commonDir, "config"));
+  const url = cfg === null ? null : remoteUrl(cfg);
+  const key = url ? keyFromRemote(url) : null;
+  return key ? { checkout: top, key } : null;
 }
 
 /** `local/Users-priya-src-extract`: the key for a repo with no remote, or a folder outside git. */
@@ -248,14 +230,8 @@ export function repoPlace(start: string, env: NodeJS.ProcessEnv = process.env): 
   const home = trailHome(env);
   const top = checkoutRoot(start);
   const dirs = top ? gitDirs(top) : null;
-  let url: string | null = null;
-  if (dirs) {
-    try {
-      url = remoteUrl(readFileSync(join(dirs.commonDir, "config"), "utf8"));
-    } catch {
-      /* no config: keyed by path */
-    }
-  }
+  const cfg = dirs ? readSmall(join(dirs.commonDir, "config")) : null;
+  const url = cfg === null ? null : remoteUrl(cfg);
   const checkout = top ?? resolve(start);
   const fresh = (url && keyFromRemote(url)) || pathKey(top ? mainCheckout(top, dirs) : checkout);
   const key = existsSync(keyDir(home, fresh)) ? fresh : (readIndex(home).aliases[fresh] ?? fresh);

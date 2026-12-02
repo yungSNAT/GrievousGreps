@@ -106,3 +106,68 @@ fn contained_canonical_rejects_network_escapes_and_intermediate_symlinks() {
         assert!(contained_canonical(&symdir.join("Cargo.lock"), bound).is_none());
     }
 }
+
+#[test]
+fn unc_parsing_and_relative_containment_handle_case_and_mixed_slashes() {
+    let tmp = tempdir().unwrap();
+    let bound = tmp.path();
+
+    assert!(is_same_share_candidate(
+        Path::new("\\\\?\\UNC\\HOST\\Share\\Repo\\Sub\\Cargo.lock"),
+        Path::new("//host/share/repo/sub"),
+    ));
+    for bad_unc in [
+        "///server/share/x",
+        "//server//share/x",
+        "\\\\?\\UNC\\\\share\\x",
+        "//server/..",
+        "//server/.",
+        "\\\\?\\UNC\\.\\pipe",
+        "//../share/x",
+        "\\\\?\\UNC\\?\\share\\x",
+    ] {
+        assert!(
+            !is_same_share_candidate(Path::new(bad_unc), Path::new("//server/share")),
+            "expected rejected UNC: {bad_unc}"
+        );
+        assert!(
+            !is_same_share_candidate(Path::new(bad_unc), Path::new(bad_unc)),
+            "expected invalid UNC self: {bad_unc}"
+        );
+    }
+    assert!(
+        contained_canonical(
+            Path::new("../other/Cargo.lock"),
+            Path::new("\\\\0.0.0.0\\share\\repo")
+        )
+        .is_none()
+    );
+    assert!(
+        contained_canonical(
+            Path::new("Cargo.lock"),
+            Path::new("\\\\0.0.0.0\\share\\repo")
+        )
+        .is_none()
+    );
+    assert!(contained_canonical(Path::new("smb://0.0.0.0/share/Cargo.lock"), bound).is_none());
+
+    #[cfg(windows)]
+    {
+        use super::{normalize_lexical, strip_lexical_base};
+
+        let sub = bound.join("CaseSub");
+        fs::create_dir_all(&sub).unwrap();
+        let lock = sub.join("Cargo.lock");
+        fs::write(&lock, "").unwrap();
+        let upper_lock = Path::new(&lock.to_string_lossy().to_ascii_uppercase()).to_path_buf();
+        assert!(contained_canonical(&upper_lock, bound).is_some());
+
+        let unc_bound = normalize_lexical(Path::new("//HOST/Share/Repo")).unwrap();
+        let unc_cand =
+            normalize_lexical(Path::new("\\\\?\\UNC\\host\\SHARE\\repo\\Cargo.lock")).unwrap();
+        assert_eq!(
+            strip_lexical_base(&unc_cand, &unc_bound),
+            Some(vec![std::ffi::OsString::from("Cargo.lock")])
+        );
+    }
+}
