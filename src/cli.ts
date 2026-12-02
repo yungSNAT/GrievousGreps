@@ -34,7 +34,7 @@ import { loadGraphCached } from "./graph/load.js";
 import { ensureFreshChildren, ensureFreshGraph, indexLine, refreshNote } from "./graph/refresh.js";
 import { queryJson, setQueryIndex } from "./graph/query-json.js";
 import { budgetAsk, parseMaxTokens } from "./ask/budget.js";
-import { isWorkspaceBuildRoot, readWorkspace, workspaceRepos } from "./graph/workspace.js";
+import { isWorkspaceBuildRoot, loadWorkspace, workspaceRepos } from "./graph/workspace.js";
 import { NOT_GIT_LINE, NOT_GIT_PAIR_REFUSAL, homeFolderRefusal, isGitWorkTree } from "./init-guard.js";
 import { hasGraftIndex, nearestGraftRoot } from "./graph/root.js";
 import { unsupportedExtensions, supportedExtensions } from "./graph/source-files.js";
@@ -283,7 +283,7 @@ async function refreshBefore(dir: string, opts: { refresh?: boolean }): Promise<
   const globalDir = program.opts<GlobalOpts>().dir;
   const root = resolve(dir);
   const disabled = opts.refresh === false;
-  const ws = readWorkspace(root, globalDir);
+  const ws = loadWorkspace(root, globalDir);
   const r = ws
     ? await ensureFreshChildren(root, ws.children, { contextDir: globalDir, disabled })
     : await ensureFreshGraph(root, { contextDir: globalDir, disabled });
@@ -895,7 +895,7 @@ grouped(program.command("ask"), GROUP.find)
     const dir = noteQuery(queryRoot(dirArg));
     await refreshBefore(dir, opts);
     const askGlobalDir = program.opts<GlobalOpts>().dir;
-    if (readWorkspace(dir, askGlobalDir)) {
+    if (loadWorkspace(dir, askGlobalDir)) {
       runWorkspaceAsk(dir, askGlobalDir, query, {
         limit: Number(opts.limit), source: opts.source, full: opts.full, in: opts.in, json: opts.json, maxTokens,
       });
@@ -947,7 +947,7 @@ grouped(program.command("skeleton"), GROUP.find)
     const dir = noteQuery(queryRoot(dirArg));
     await refreshBefore(dir, opts);
     const globalOpts = program.opts<{ dir?: string }>();
-    if (readWorkspace(dir, globalOpts.dir)) {
+    if (loadWorkspace(dir, globalOpts.dir)) {
       runWorkspaceSkeleton(dir, globalOpts.dir, file, { json: opts.json });
       return;
     }
@@ -983,7 +983,7 @@ async function runCheckCommand(
     warnUnsupportedExtensions(opts.extensions);
     const dir = noteQuery(queryRoot(dirArg));
     const checkGlobalDir = program.opts<GlobalOpts>().dir;
-    if (readWorkspace(dir, checkGlobalDir)) {
+    if (loadWorkspace(dir, checkGlobalDir)) {
       await runWorkspaceCheck(dir, checkGlobalDir);
       return;
     }
@@ -1140,7 +1140,7 @@ grouped(program.command("callers"), GROUP.find)
       await refreshBefore(dir, opts);
       const globalOpts = program.opts<{ dir?: string }>();
       const { runCallersCommand, resolveDirection, resolveDepth } = await import("./graph/traverse-cli.js");
-      if (readWorkspace(dir, globalOpts.dir)) {
+      if (loadWorkspace(dir, globalOpts.dir)) {
         if (opts.provenance) {
           console.error("✗ callers --provenance is not supported on a workspace parent; run it inside a child repository");
           process.exit(1);
@@ -1248,7 +1248,7 @@ grouped(program.command("grep"), GROUP.find)
       const dir = noteQuery(queryRoot(dirArg));
       await refreshBefore(dir, opts);
       const globalOpts = program.opts<{ dir?: string }>();
-      if (readWorkspace(dir, globalOpts.dir)) {
+      if (loadWorkspace(dir, globalOpts.dir)) {
         runWorkspaceGrep(dir, globalOpts.dir, pattern, {
           ignoreCase: opts.ignoreCase, fixed: opts.fixed, in: opts.in, json: opts.json,
         });
@@ -1288,7 +1288,7 @@ grouped(program.command("map"), GROUP.find)
       maxDirsW = n;
     }
     await refreshBefore(dir, opts); // after arg validation: a bad flag shouldn't cost a rebuild
-    if (readWorkspace(root, globalOpts.dir)) {
+    if (loadWorkspace(root, globalOpts.dir)) {
       runWorkspaceMap(root, globalOpts.dir, { maxDirs: maxDirsW, json: opts.json });
       return;
     }
