@@ -1,7 +1,7 @@
 import { test, describe, before, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -237,6 +237,28 @@ describe("blast with an indexed checkout", () => {
       assert.equal(report.basis, "HEAD...HEAD");
       assert.equal(report.depth, null, "JSON represents the unlimited numeric depth as null");
       assert.deepEqual(report.changed, []);
+    });
+  });
+
+  test("the source CLI exports a self-contained radius from the built viewer", async () => {
+    await withWorkingTreeEdit(async () => {
+      const outDir = join(scratch, "exported-radius");
+      const result = await output(root, {
+        format: "json",
+        owners: false,
+        exportViz: outDir,
+        title: "Generated fixture",
+      });
+      const report: BlastReport = JSON.parse(result.logged);
+      assert.deepEqual(report.changed.map(({ path }) => path), [sourceFile]);
+      const page = readFileSync(join(outDir, "index.html"), "utf8");
+      assert.match(page, /^<style>\s*[^<\s]/m);
+      assert.match(page, /^<script type="module">\s*[^<\s]/m);
+      assert.doesNotMatch(page, /<script\b[^>]*\bsrc\s*=|<link\b(?=[^>]*\brel\s*=\s*["']stylesheet["'])[^>]*\bhref\s*=/i);
+      assert.match(page, /window\.__GRAFT_DATA__ = \{/);
+      assert.ok(page.includes('"subtitle":"Generated fixture"'));
+      assert.ok(page.includes('"tabs":["context"]'));
+      assert.ok(page.includes(sourceFile));
     });
   });
 

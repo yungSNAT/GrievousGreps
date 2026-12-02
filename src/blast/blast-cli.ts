@@ -183,9 +183,10 @@ async function exportRadius(
   const { exportViz } = await import("../viz/export.js");
   const { blastVizGraph } = await import("./viz.js");
 
+  const viewerPath = import.meta.url.endsWith(".ts") ? "../../dist/viewer/" : "../viewer/";
   const out = exportViz({
     contextDir,
-    viewerDir: fileURLToPath(new URL("../viewer/", import.meta.url)), // prebuilt, ships in dist
+    viewerDir: fileURLToPath(new URL(viewerPath, import.meta.url)),
     outDir: resolvePath(outDir),
     repoName: repoLabel(root),
     subtitle,

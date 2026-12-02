@@ -1066,7 +1066,8 @@ program
       console.error(`✗ no context graph at ${contextDir}: run \`${cmd("graft build --deep")}\` first`);
       process.exit(1);
     }
-    const viewerDir = fileURLToPath(new URL("./viewer/", import.meta.url)); // prebuilt
+    const viewerPath = import.meta.url.endsWith(".ts") ? "../dist/viewer/" : "./viewer/";
+    const viewerDir = fileURLToPath(new URL(viewerPath, import.meta.url));
 
     if (opts.export) {
       const { exportViz } = await import("./viz/export.js");
