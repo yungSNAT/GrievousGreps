@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use gg_bench::ask::{AskOptions, run, select};
 use serde_json::{Value, json};
@@ -93,7 +94,21 @@ fn calls(tool: &Path) -> Vec<Value> {
 #[test]
 fn a_run_scores_each_question_and_lists_the_misses_at_3() {
     let f = fixture();
-    let report = run(&f.options(None)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_gg-bench"))
+        .args(["ask", "--set"])
+        .arg(&f.set)
+        .arg("--tool")
+        .arg(&f.tool)
+        .arg("--work")
+        .arg(&f.work)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = String::from_utf8(output.stdout).unwrap();
     let (first, rest) = report.split_once('\n').unwrap();
     assert!(
         first.starts_with("Node v") && first.ends_with(" UTC"),
