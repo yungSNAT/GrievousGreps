@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 import { resolveCrateSource } from "../src/graph/crate-source.js";
 
@@ -93,4 +93,47 @@ test("crate-source resolves a matching commit from Cargo checkout metadata", (t)
   assert.equal(verified.status, "found");
   assert.equal(verified.path, realpathSync(checkout));
   assert.equal(verified.manifestPath, realpathSync(manifest));
+});
+
+test("crate-source verifies a separate Git directory and reports duplicate checkouts", (t) => {
+  const { cargoHome, lock, lookup } = fixture(t);
+  const sha = "a1".repeat(20);
+  const gitRoot = join(cargoHome, "git");
+  const gitDir = join(gitRoot, "db", "render-fixture");
+  const checkout = join(gitRoot, "checkouts", "lamp-checkout", sha.slice(0, 7));
+  const manifest = join(checkout, "Cargo.toml");
+  const manifestText = '[package]\nname = "render-core"\nversion = "1.0.0"\n';
+  mkdirSync(join(gitDir, "refs", "heads"), { recursive: true });
+  mkdirSync(checkout, { recursive: true });
+  writeFileSync(join(gitDir, "config"), '[remote "origin"]\n\turl = https://CATALOG.example.invalid/render.git/\n');
+  writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/stable\n");
+  writeFileSync(join(gitDir, "refs", "heads", "stable"), `${sha.toUpperCase()}\n`);
+  writeFileSync(manifest, manifestText);
+  lock(`git+https://catalog.example.invalid/render?branch=stable#${sha}`);
+
+  const pointer = join(checkout, ".git");
+  writeFileSync(pointer, " ".repeat(4097));
+  const oversized = lookup();
+  assert.equal(oversized.status, "budget_exhausted");
+  assert.match(oversized.hint ?? "", /exceeds 4096 byte safety cap/);
+  assert.equal(oversized.path, undefined);
+
+  for (const directory of [relative(checkout, gitDir), gitDir]) {
+    writeFileSync(pointer, `gitdir: ${directory}\n`);
+    const verified = lookup();
+    assert.equal(verified.status, "found");
+    assert.equal(verified.path, realpathSync(checkout));
+    assert.equal(verified.manifestPath, realpathSync(manifest));
+  }
+
+  const second = join(gitRoot, "checkouts", "second-checkout", sha.slice(0, 7));
+  const nested = join(second, "crates", "renderer");
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(join(nested, "Cargo.toml"), manifestText);
+  writeFileSync(join(second, ".git"), `gitdir: ${gitDir}\n`);
+
+  const ambiguous = lookup();
+  assert.equal(ambiguous.status, "ambiguous");
+  assert.match(ambiguous.hint ?? "", /multiple verified git checkouts/);
+  assert.equal(ambiguous.path, undefined);
 });
