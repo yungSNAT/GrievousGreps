@@ -17,7 +17,7 @@
 
 </div>
 
-GrievousGreps is yungSNAT's distribution of [Trail-Code](https://github.com/trailhq/Trail-Code), the code graph CLI for coding agents, formerly Graft. It maps the functions it can parse in a repository and the callers it can resolve, so an agent can check what a change reaches before it edits. It misses some callers: see [Measured recall](#measured-recall) and [Limits](#limits).
+GrievousGreps is a code graph for coding agents: it maps the functions it can parse in a repository and the callers it can resolve, so an agent can check what a change reaches before it edits. It is yungSNAT's distribution of [Trail-Code](https://github.com/trailhq/Trail-Code), formerly Graft, and it misses some callers: see [Measured recall](#measured-recall) and [Limits](#limits).
 
 On the 21 public repositories its fixes were tuned on, its [measured recall](#measured-recall) is 0.98 (16 November 2026, UTC, at `88c214e`). On 5 repositories no build had seen, it was 0.34 (18 November, at `4be1b3b`). Its Rust recall is partial. It installs both the `trail` and `graft` commands, where upstream's npm release 0.29.0 installs `trail` and its source installs `graft`, so agent configuration and most commands work as they do upstream. [Compared with upstream](#compared-with-upstream) lists the differences, background network requests and symlinks among them.
 
@@ -149,7 +149,7 @@ These are 21 repositories, not an estimate for yours, and none of them is unseen
 
 ## Compared with upstream
 
-This table lists what the code changes from upstream `a44da3d` (30 October 2026, package version 0.28.0), the base of this build. It adds `trail share-session`, which is off unless `TRAIL_SHARE_SESSION=1` is set. Upstream `main` has changed since. Upstream's agent benchmarks are not repeated here, because they have not been rerun on this build.
+This table lists what the code changes from upstream `a44da3d` (30 October 2026, package version 0.28.0), the base of this build. `trail share-session` comes from upstream, not from this build: its code limits it to Trail team accounts (a trailhq.com or nanonets.com email signed in to Trail). Upstream `main` has changed since. Upstream's agent benchmarks are not repeated here, because they have not been rerun on this build.
 
 | | Upstream `a44da3d` | GrievousGreps |
 | --- | --- | --- |
