@@ -278,10 +278,14 @@ function hasUnsafeGitConfig(raw: string, dir: string, worktreeRoot: string): boo
   return false;
 }
 
+// Node decodes a name that is not valid UTF-8 (or UTF-16 on Windows) to U+FFFD, so joining it names
+// another path than the one Git opens; such a name fails closed, as canonicalPointer refuses one.
+const isUndecodedName = (name: string): boolean => name.includes("\uFFFD");
+
 function listBoundedMetaEntries(dirPath: string): string[] | null {
   try {
     const entries = readdirSync(dirPath);
-    return entries.length > MAX_GIT_META_ENTRIES ? null : entries;
+    return entries.length > MAX_GIT_META_ENTRIES || entries.some(isUndecodedName) ? null : entries;
   } catch {
     return null;
   }
@@ -410,21 +414,28 @@ const MAX_NESTED_GIT_SCAN_DIRS = 100_000;
 
 /** Whether every directory below `root` that has a `.git` passes the child check. Git's `--others`
  * scan opens the metadata such a `.git` names before any child check runs (dir.c treat_directory,
- * setup.c is_nonbare_repository_dir), so it must pass first. Git cannot list a directory this
- * process cannot, so an unreadable one hides nothing; more than `maxDirs` directories fails closed. */
+ * setup.c is_nonbare_repository_dir), so it must pass first. Git runs as this process, so a
+ * directory it is denied (EACCES, EPERM) hides nothing; any other error, a name that did not
+ * decode or more than `maxDirs` directories fails closed. */
 export function hasSafeNestedGits(root: string, maxDirs = MAX_NESTED_GIT_SCAN_DIRS): boolean {
   const pending = [root];
   for (let scanned = 0; pending.length > 0; scanned++) {
     if (scanned === maxDirs) return false;
     const dir = pending.pop()!;
-    if (dir !== root && safeLstat(join(dir, ".git")) && !hasSafeChildGit(dir)) return false;
     let entries: Dirent[];
     try {
+      const dot = lstatSync(join(dir, ".git"), { throwIfNoEntry: false });
+      if (dir !== root && dot && !hasSafeChildGit(dir)) return false;
       entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "EACCES" || code === "EPERM") continue;
+      return false;
     }
-    for (const e of entries) if (e.isDirectory() && e.name !== ".git") pending.push(join(dir, e.name));
+    for (const e of entries) {
+      if (isUndecodedName(e.name)) return false;
+      if (e.isDirectory() && e.name !== ".git") pending.push(join(dir, e.name));
+    }
   }
   return true;
 }

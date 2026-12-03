@@ -61,6 +61,9 @@ test("hasSafeGitMetadata accepts only canonical commondir and gitdir pointers in
   writeFileSync(join(gitDir, "commondir"), Buffer.from([0xff, 0x0a]));
   assert.equal(hasSafeGitMetadata(repo), false);
   rmSync(join(gitDir, "commondir"));
+  // A metadata entry whose name did not decode is refused too (S6).
+  assert.equal(hasSafeGitMetadata(repo), false);
+  rmSync(join(gitDir, "�"), { recursive: true });
 
   if (process.platform !== "win32") {
     plantSpaceCommonDir(gitDir, join(root, "outside-objects"));
@@ -128,19 +131,38 @@ test("hasSafeGitMetadata checks every nested .git before Git's --others scan ope
   assert.equal(usesGit(), false);
   rmSync(join(meta, "commondir"));
 
-  // The child's own walk is bounded, and a directory Git cannot list hides nothing from it.
+  // The child's own walk is bounded. A directory Git is denied hides nothing from it; any other
+  // error, such as a listed name that no longer exists, fails closed.
   assert.equal(hasSafeNestedGits(repo, 1), false);
   const origReaddir = fs.readdirSync;
+  let code = "";
   mock.method(fs, "readdirSync", ((p: fs.PathLike, opts?: object) => {
-    if (String(p).endsWith("deps")) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    if (String(p).endsWith("deps")) throw Object.assign(new Error(code), { code });
     return origReaddir(p, opts as never);
   }) as typeof fs.readdirSync);
   syncBuiltinESMExports();
   try {
-    assert.equal(hasSafeNestedGits(repo), true);
+    for (const [c, safe] of [["EACCES", true], ["EPERM", true], ["ENOENT", false], ["ELOOP", false]] as const) {
+      code = c;
+      assert.equal(hasSafeNestedGits(repo), safe, c);
+    }
   } finally {
     mock.restoreAll();
     syncBuiltinESMExports();
+  }
+
+  // A name Node could not decode is joined as U+FFFD, another path than Git opens (S6).
+  mkdirSync(join(repo, "�"));
+  assert.equal(hasSafeNestedGits(repo), false);
+  rmSync(join(repo, "�"), { recursive: true });
+  if (process.platform === "linux") {
+    // macOS refuses the byte; Windows names are UTF-16.
+    const raw = Buffer.concat([Buffer.from(join(repo, "node_modules", "x")), Buffer.from([0xff])]);
+    mkdirSync(raw, { recursive: true });
+    fs.symlinkSync(meta, Buffer.concat([raw, Buffer.from("/.git")]));
+    assert.equal(hasSafeGitMetadata(repo), false);
+    assert.equal(usesGit(), false);
+    rmSync(raw, { recursive: true });
   }
 
   // The reported specimen: the child's HEAD is a symlink out of its metadata.
