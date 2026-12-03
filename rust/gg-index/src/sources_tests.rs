@@ -1,5 +1,4 @@
 use super::*;
-use crate::source_safety::is_loop;
 
 #[test]
 fn extname_follows_node() {
@@ -124,7 +123,7 @@ fn extensions_are_normalised() {
 #[test]
 fn is_loop_is_false_off_unix() {
     let err = std::io::Error::from_raw_os_error(1921);
-    assert!(!is_loop(&err));
+    assert!(!crate::source_safety::is_loop(&err));
 }
 
 #[cfg(windows)]
