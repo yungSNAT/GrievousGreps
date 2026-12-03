@@ -1005,6 +1005,14 @@ test("workspace skeleton & MCP graft_file_api: routes by child path prefix and r
       assert.ok(!mcpChildLink.text.includes(p), "the refusal names the child, not the workspace's location");
       assert.doesNotMatch(mcpChildLink.text, /no wiring graph/);
       assert.doesNotMatch(mcpChildLink.text, /betaHandler/);
+      // The CLI refuses it the same way, never falling back to the folder's own graph.
+      for (const args of [["skeleton", "repoB/src/b.ts", p, "--no-refresh"], ["skeleton", "repoB/src/b.ts", p], ["check", p]]) {
+        const cliChildLink = runCli(args);
+        assert.equal(cliChildLink.status, 1, cliChildLink.describe());
+        assert.match(cliChildLink.stderr, /refusing to follow a symlink: repoB/);
+        assert.ok(!cliChildLink.stderr.includes(p), "the refusal names the child, not the workspace's location");
+        assert.doesNotMatch(cliChildLink.stdout + cliChildLink.stderr, /no wiring graph|betaHandler/);
+      }
     }
   } finally {
     rmSync(p, { recursive: true, force: true });

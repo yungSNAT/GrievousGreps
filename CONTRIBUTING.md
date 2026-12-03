@@ -26,6 +26,8 @@ npx tsc --noEmit -p tsconfig.json
 npx tsc --noEmit -p viewer/tsconfig.json
 npm test
 node --test benchmark/test/tsc-truth.test.mjs
+shellcheck -s sh install.sh scripts/test-install.sh
+sh scripts/test-install.sh
 ```
 
 New functionality and bug fixes come with automated tests in `test/`, run by

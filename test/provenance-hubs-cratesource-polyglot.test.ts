@@ -33,6 +33,25 @@ function runCli(args: string[]): { stdout: string; stderr: string; status: numbe
   };
 }
 
+test("discovery commands report invalid limits and missing inputs", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "gg-discovery-errors-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const cargoHome = join(repo, "cargo");
+  mkdirSync(cargoHome);
+
+  const cases = [
+    { args: ["hubs", repo, "--limit", "1.5", "--no-refresh"], message: /--limit must be an integer/ },
+    { args: ["hubs", repo, "--no-refresh"], message: /no graph: run .*graft build.* first/ },
+    { args: ["crate-source", "fixture-crate", repo, "--cargo-home", cargoHome], message: /no Cargo\.lock found under/ },
+  ];
+  for (const { args, message } of cases) {
+    const result = runCli(args);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, message);
+  }
+});
+
 function provenanceFixtureGraph(): GraphV1 {
   return {
     meta: { version: 1, nodeCount: 6, edgeCount: 6, languages: ["typescript"] },
@@ -138,6 +157,47 @@ test("hubs: ranks top PageRank/connectivity hubs via core, CLI and MCP mode:hubs
   assert.match(formatHubsText(report), /EXTRACTED/);
 });
 
+test("discovery reports scoped hubs, direct call sites and empty walks", async (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "gg-scoped-discovery-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "src", "active"), { recursive: true });
+  mkdirSync(join(repo, "src", "quiet"));
+  for (const file of ["b", "a"]) {
+    writeFileSync(join(repo, "src", "active", `${file}.ts`), [
+      "export function value() { return 1; }",
+      `export function read${file.toUpperCase()}() {`,
+      "  return value();",
+      "}",
+    ].join("\n"));
+  }
+  writeFileSync(join(repo, "src", "quiet", "idle.ts"), "export function idle() { return 0; }\n");
+  await buildGraph(repo);
+
+  const active = runCli(["hubs", repo, "--in", "src/active", "--json", "--no-refresh"]);
+  assert.equal(active.status, 0, active.stderr);
+  const report = JSON.parse(active.stdout);
+  assert.equal(report.prefix, "src/active");
+  assert.deepEqual(report.hubs.map((hub: { id: string }) => hub.id), [
+    "src/active/a.ts#value", "src/active/b.ts#value", "src/active/a.ts#readA", "src/active/b.ts#readB",
+  ]);
+
+  const quiet = runCli(["hubs", repo, "--in", "src/quiet", "--no-refresh"]);
+  assert.equal(quiet.status, 0, quiet.stderr);
+  assert.match(quiet.stdout, /hubs under src\/quiet\/ · 0 of 0 connected symbols \(1 total symbols/);
+  assert.match(quiet.stdout, /no connected symbols in graph/);
+  const missing = runCli(["hubs", repo, "--in", "src/missing", "--no-refresh"]);
+  assert.equal(missing.status, 1);
+  assert.equal(missing.stdout, "");
+  assert.match(missing.stderr, /nothing indexed under "src\/missing\/"/);
+
+  const callers = runCli(["callers", "src/active/a.ts#value", repo, "--provenance", "--no-refresh"]);
+  assert.equal(callers.status, 0, callers.stderr);
+  assert.match(callers.stdout, /calls ← readA \(src\/active\/a\.ts:L3\).*: return value\(\);/);
+  const leaf = runCli(["callers", "src/active/a.ts#value", repo, "--direction", "out", "--provenance", "--no-refresh"]);
+  assert.equal(leaf.status, 0, leaf.stderr);
+  assert.match(leaf.stdout, /no indexed callees for value/);
+});
+
 test("crate-source: resolves exact registry, git and path crates and fails closed on uncached/traversal", () => {
   const base = mkdtempSync(join(tmpdir(), "gg-cratesrc-"));
   const repo = join(base, "repo");
@@ -189,6 +249,10 @@ test("crate-source: resolves exact registry, git and path crates and fails close
   assert.equal(exact.matches[0].version, "1.0.229");
   assert.equal(exact.matches[0].status, "found");
   assert.ok(exact.matches[0].path?.endsWith("serde-1.0.229"));
+
+  const plain = runCli(["crate-source", "serde", repo, "--cargo-home", cargoHome]);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, /^serde 1\.0\.229 \(registry, Cargo\.lock\) → .+serde-1\.0\.229$/m);
 
   const gitMatch = resolveCrateSource({ crateName: "cool_git", repo, cargoHome });
   assert.equal(gitMatch.matches[0].name, "cool-git");

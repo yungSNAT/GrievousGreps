@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
 use gg_bench::run::{
@@ -116,13 +117,157 @@ impl Fixture {
 #[test]
 fn a_run_scores_both_builds_and_prints_the_readme_report() {
     let f = fixture();
-    let report = run(&f.options(true)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_gg-bench"))
+        .arg("--bench")
+        .arg(&f.bench)
+        .args(["run", "--tool"])
+        .arg(&f.tool)
+        .arg("--baseline")
+        .arg(&f.tool)
+        .arg("--work")
+        .arg(&f.work)
+        .arg("--verbose")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = String::from_utf8(output.stdout).unwrap();
     let (first, rest) = report.split_once('\n').unwrap();
     assert!(
         first.starts_with("Node v") && first.ends_with(" UTC"),
         "{first}"
     );
     assert_eq!(rest, f.report());
+}
+
+#[test]
+fn the_cli_scores_saved_answers_and_reports_unmatched_symbols() {
+    let f = fixture();
+    let answers = f.bench.join("answers.json");
+    let saved = json!({
+        "run": { "matches": [{
+            "symbol": { "path": "lib.py", "span": "L1-L2" },
+            "hits": [{ "id": "main.py#run", "path": "main.py", "span": "L3-L5" }]
+        }] },
+        "extra": {}
+    });
+    fs::write(&answers, saved.to_string()).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_gg-bench"))
+        .arg("--bench")
+        .arg(&f.bench)
+        .args(["score", "--repo", "demo", "--answers"])
+        .arg(answers)
+        .output()
+        .unwrap();
+    let diagnostics = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{diagnostics}");
+    assert!(
+        diagnostics.contains("demo quiet: no answer"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("demo extra: not a truth symbol"),
+        "{diagnostics}"
+    );
+
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["symbols"]["run"]["found"], 1);
+    assert_eq!(report["symbols"]["quiet"]["found"], 0);
+    assert!(report["symbols"].get("extra").is_none());
+    assert_eq!(report["summary"]["found"], 1);
+    assert_eq!(report["summary"]["required"], 2);
+}
+
+#[test]
+fn the_cli_reports_missing_tools_and_repositories() {
+    let f = fixture();
+    let cases: [(&[&str], &str); 5] = [
+        (&["run"], "--tool <path to dist/bin/graft.js> is required"),
+        (
+            &["run", "--tool", "missing-tool.js"],
+            "missing-tool.js does not exist.",
+        ),
+        (
+            &["ask", "--tool", "missing-tool.js"],
+            "missing-tool.js does not exist.",
+        ),
+        (
+            &["lsp", "--language", "Rust", "--", "unused-server"],
+            "no Rust repositories to ask.",
+        ),
+        (
+            &["lsp-truth", "--repo", "missing", "--", "unused-server"],
+            "unknown repositories: missing",
+        ),
+    ];
+    for (args, expected) in cases {
+        let output = Command::new(env!("CARGO_BIN_EXE_gg-bench"))
+            .current_dir(&f.bench)
+            .args(["--bench", "."])
+            .args(args)
+            .output()
+            .unwrap();
+        let diagnostics = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {diagnostics}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(diagnostics.contains(expected), "{args:?}: {diagnostics}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_cli_reports_a_removed_working_directory_before_starting_work() {
+    let f = fixture();
+    let sandbox = tempfile::tempdir().unwrap();
+    let cwd = sandbox.path().join("removed");
+    let cases: [(&[&str], &str); 3] = [
+        (
+            &["run", "--tool", "relative-tool.js"],
+            "benchmark: relative-tool.js:",
+        ),
+        (
+            &[
+                "lsp",
+                "--language",
+                "Python",
+                "--work",
+                "relative-work",
+                "--",
+                "unused-server",
+            ],
+            "benchmark: relative-work:",
+        ),
+        (
+            &["tally-audit"],
+            "tally-audit: cannot read the current directory:",
+        ),
+    ];
+    for (args, expected) in cases {
+        fs::create_dir(&cwd).unwrap();
+        let output = Command::new("sh")
+            .args([
+                "-c",
+                "cd \"$1\" && rmdir \"$1\" || exit 2; shift; exec \"$@\"",
+                "gg-bench",
+            ])
+            .arg(&cwd)
+            .arg(env!("CARGO_BIN_EXE_gg-bench"))
+            .arg("--bench")
+            .arg(&f.bench)
+            .args(args)
+            .env("HOME", sandbox.path())
+            .env("USERPROFILE", sandbox.path())
+            .output()
+            .unwrap();
+        let diagnostics = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {diagnostics}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(diagnostics.starts_with(expected), "{args:?}: {diagnostics}");
+    }
 }
 
 #[test]

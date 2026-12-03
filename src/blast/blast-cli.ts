@@ -185,7 +185,7 @@ async function exportRadius(
 
   const out = exportViz({
     contextDir,
-    viewerDir: fileURLToPath(new URL("../viewer/", import.meta.url)), // prebuilt, ships in dist
+    viewerDir: fileURLToPath(new URL("../../dist/viewer/", import.meta.url)),
     outDir: resolvePath(outDir),
     repoName: repoLabel(root),
     subtitle,
