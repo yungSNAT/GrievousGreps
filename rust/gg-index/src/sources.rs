@@ -12,9 +12,11 @@
 //!   files and folders), and a tracked path under a folder that is now a link is left out.
 //! - Network paths: a link on the way to the root whose target, at any hop, is a UNC share,
 //!   a device path or a network URL is refused before it is followed. Git is started only
-//!   on a `.git` that is a real folder or a file whose `gitdir:` names no network path; a
-//!   followed child must pass the same check. Not yet ported from TypeScript: the scan of
-//!   Git's own metadata (config keys, `commondir`, alternates) and Git's sanitised environment.
+//!   on a `.git` that is a real folder or a file whose `gitdir:` names no network path, and
+//!   only when every `.git` below the root passes the same check (a scan of at most 100,000
+//!   folders that fails closed); a followed child must pass it too. Not yet ported from
+//!   TypeScript: the scan of Git's own metadata (config keys, `[include]`, `commondir`,
+//!   alternates) and Git's sanitised environment.
 //! - Bounded reads: no source file is opened; size comes from metadata, and files over
 //!   1,000,000 bytes are left out. A `.git` file is read only up to 4,096 bytes. Git's listing is read to 64 MiB at most, past which Git is
 //!   stopped and the walk falls back to the file system, as Node's `maxBuffer` makes it.
@@ -24,6 +26,8 @@
 //!   (U+FFFD) and uses that spelling as the path, and so does the port. Such a file is
 //!   dropped unless a sibling bears its lossy spelling, which is then listed again; such a
 //!   folder fails the walk with its lossy path unless a sibling folder bears that spelling.
+//!   Below a Git root any name containing U+FFFD keeps Git from starting, so the file system
+//!   is walked, as `hasSafeNestedGits` makes TypeScript walk it.
 //!
 //! Known Windows gaps (deferred to the Windows pass; CI parity tests Linux source
 //! discovery against TypeScript; `program.rs` handles `node_modules/.bin` case folding):
@@ -263,17 +267,65 @@ fn dot_git_safe(dot: &Path) -> Option<bool> {
 }
 
 /// `hasSafeGitMetadata`, in part: the `.git` nearest the root, walking up, is safe to start
-/// Git on. Without one, Git is not started and the file system is walked.
+/// Git on, and so is every `.git` below the root. Without that, Git is not started and the
+/// file system is walked.
 fn safe_git_context(root: &Path) -> bool {
     root.ancestors()
         .find_map(|dir| dot_git_safe(&dir.join(".git")))
         .unwrap_or(false)
+        && safe_nested_gits(root, MAX_NESTED_GIT_SCAN_DIRS)
 }
 
 /// `hasSafeChildGit`, in part: a real folder whose own `.git` is safe to start Git on.
 fn safe_child_git(abs: &Path) -> bool {
     fs::symlink_metadata(abs).is_ok_and(|m| m.is_dir())
         && dot_git_safe(&abs.join(".git")) == Some(true)
+}
+
+/// `MAX_NESTED_GIT_SCAN_DIRS`: folders `safe_nested_gits` reads before it fails closed.
+const MAX_NESTED_GIT_SCAN_DIRS: usize = 100_000;
+
+/// `hasSafeNestedGits`: every folder below `root` holding a `.git` passes `safe_child_git`, as
+/// Git's `--others` scan reads the metadata such a `.git` names before any child check. A
+/// folder this process is denied hides nothing from Git either; any other error, a name that
+/// does not decode (it would be joined as U+FFFD, another path than Git opens) or more than
+/// `max_dirs` folders fails closed.
+fn safe_nested_gits(root: &Path, max_dirs: usize) -> bool {
+    let mut pending = vec![root.to_path_buf()];
+    let mut scanned = 0;
+    while let Some(dir) = pending.pop() {
+        if scanned == max_dirs {
+            return false;
+        }
+        scanned += 1;
+        match nested_dir_safe(root, &dir, &mut pending) {
+            Ok(true) => {}
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// One folder of `safe_nested_gits`: false on an unsafe `.git` or a name that does not
+/// decode; its subfolders other than `.git` are queued.
+fn nested_dir_safe(root: &Path, dir: &Path, pending: &mut Vec<PathBuf>) -> io::Result<bool> {
+    match fs::symlink_metadata(dir.join(".git")) {
+        Ok(_) if dir != root && !safe_child_git(dir) => return Ok(false),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_string_lossy().contains('\u{FFFD}') {
+            return Ok(false);
+        }
+        if name != ".git" && entry.file_type()?.is_dir() {
+            pending.push(entry.path());
+        }
+    }
+    Ok(true)
 }
 
 /// `hasRealAncestors`: each folder between the root and a listed file is a real folder, not a
@@ -932,6 +984,41 @@ S 160000 bb 0\tsub\0M 100644 cc 2\ta.ts\0M 160000 dd 3\ta.ts\0? new.py\0";
         fs::remove_file(&dot).expect("rm");
         fs::create_dir(&dot).expect("mkdir .git");
         assert!(safe_git_context(&child.join("deeper")));
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn every_git_below_the_root_is_checked_and_the_scan_fails_closed() {
+        let dir = std::env::temp_dir().join(format!("gg-index-nested-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        let child = dir.join("a/child");
+        fs::create_dir_all(child.join(".git")).expect("mkdir");
+        fs::write(dir.join("f"), "x").expect("write");
+        let all = MAX_NESTED_GIT_SCAN_DIRS;
+        assert!(safe_nested_gits(&dir, all));
+        assert!(!safe_nested_gits(&dir, 1), "over the folder bound");
+        assert!(!safe_nested_gits(&dir.join("f"), all), "not a folder");
+        assert!(!safe_nested_gits(&dir.join("absent"), all), "absent");
+        fs::remove_dir(child.join(".git")).expect("rm");
+        fs::write(child.join(".git"), "gitdir: //server/share/x\n").expect("write");
+        assert!(
+            !safe_nested_gits(&dir, all),
+            "network gitdir below the root"
+        );
+        assert!(safe_nested_gits(&child, all), "the root's own .git");
+        fs::remove_file(child.join(".git")).expect("rm");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.join("locked");
+            fs::create_dir_all(locked.join("inner")).expect("mkdir");
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+            let safe = safe_nested_gits(&dir, all);
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("chmod");
+            assert!(safe, "a denied folder hides nothing from Git");
+        }
+        fs::create_dir(dir.join("d\u{fffd}")).expect("mkdir");
+        assert!(!safe_nested_gits(&dir, all), "a name that did not decode");
         fs::remove_dir_all(&dir).expect("clean up");
     }
 
