@@ -12,14 +12,18 @@
 //!   files and folders), and a tracked path under a folder that is now a link is left out.
 //! - Network paths: a link on the way to the root whose target, at any hop, is a UNC share,
 //!   a device path or a network URL is refused before it is followed. Git is started only
-//!   on a `.git` that is a real folder or a file whose `gitdir:` names no network path, and
-//!   only when every `.git` below the root passes the same check (a scan of at most 100,000
-//!   folders that fails closed); a followed child must pass it too. Not yet ported from
-//!   TypeScript: the scan of Git's own metadata (config keys, `[include]`, `commondir`,
-//!   alternates) and Git's sanitised environment.
+//!   on a `.git` that is a real folder or a file whose `gitdir:` names no network path,
+//!   directly or through a link, and only when every `.git` below the root passes the same
+//!   check (a scan of at most 100,000 folders that fails closed); a followed child must pass
+//!   it too. A root below a link is checked at its real path, and a network root is refused.
+//!   Not yet ported from TypeScript: the scan of Git's own metadata (config keys, `[include]`,
+//!   `commondir`, alternates), the exact forms of a `gitdir:` line `canonicalGitDirTarget`
+//!   accepts, and Git's sanitised environment, which also pins Git to the checked `.git`
+//!   (`GIT_DIR`, `GIT_WORK_TREE`).
 //! - Bounded reads: no source file is opened; size comes from metadata, and files over
-//!   1,000,000 bytes are left out. A `.git` file is read only up to 4,096 bytes. Git's listing is read to 64 MiB at most, past which Git is
-//!   stopped and the walk falls back to the file system, as Node's `maxBuffer` makes it.
+//!   1,000,000 bytes are left out. A `.git` file is read only up to 4,096 bytes. Git's
+//!   listing is read to 64 MiB at most, past which Git is stopped and the walk falls back
+//!   to the file system, as Node's `maxBuffer` makes it.
 //! - Unreadable folders: outside Git a folder that cannot be listed fails the command with
 //!   its path, as `readdirSync` throws in TypeScript.
 //! - Names that are not UTF-8: Node decodes Git's listing and each folder entry lossily
@@ -57,7 +61,7 @@ use crate::json::js_number;
 use crate::program::{find_program, fold, real, unverbatim};
 use crate::source_files::parser_claims;
 use crate::source_safety::{
-    real_ancestors, refuse_network_links, safe_child_git, safe_git_context,
+    is_network_path, real_ancestors, refuse_network_links, safe_child_git, safe_git_context,
 };
 
 /// `SKIP_DIRS`: dependency and build output, never source.
@@ -174,13 +178,13 @@ pub fn resolve(path: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// `canonicalWalkRoot`: a link to a folder as the root is unwrapped once.
+/// `canonicalWalkRoot`: a root reached through a link is replaced by its real path, so Git
+/// and the `.git` checks see the folder Git works in. A root that is only a link to a
+/// file stays as given. A network root is refused.
 fn canonical_walk_root(abs: &Path) -> Result<PathBuf, String> {
-    refuse_network_links(abs)?;
-    match fs::symlink_metadata(abs) {
-        Ok(m) if m.file_type().is_symlink() => {}
-        _ => return Ok(abs.to_path_buf()),
-    }
+    let Some(leaf_only) = refuse_network_links(abs)? else {
+        return Ok(abs.to_path_buf());
+    };
     let real = fs::canonicalize(abs).map_err(|e| {
         if is_loop(&e) {
             format!("symbolic link loop: {}", abs.display())
@@ -191,7 +195,11 @@ fn canonical_walk_root(abs: &Path) -> Result<PathBuf, String> {
     let real = unverbatim(&real);
     let broken = |_| format!("broken symbolic link: {}", abs.display());
     let is_dir = fs::metadata(&real).map_err(broken)?.is_dir();
-    Ok(if is_dir { real } else { abs.to_path_buf() })
+    Ok(if is_dir || !leaf_only {
+        real
+    } else {
+        abs.to_path_buf()
+    })
 }
 
 #[cfg(unix)]
@@ -207,6 +215,9 @@ fn is_loop(_: &std::io::Error) -> bool {
 /// `walkDir`: absolute paths of the repository's files, on the root as given.
 pub fn walk_dir(dir: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
     let requested = resolve(dir)?;
+    if is_network_path(dir) || is_network_path(&requested) {
+        return Err(format!("refusing network path: {}", dir.display()));
+    }
     let root = canonical_walk_root(&requested)?;
     let includes: HashSet<&str> = opts.includes.iter().map(String::as_str).collect();
     let git = safe_git_context(&root).then(|| Git::find(&root)).flatten();

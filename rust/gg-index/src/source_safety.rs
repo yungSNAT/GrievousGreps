@@ -8,8 +8,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 /// The most links followed on the way to the root, as `MAX_SYMLINK_HOPS` in
-/// src/util/safe-fs.ts; past it the walk stops checking and the real path reports the loop.
-const MAX_LINK_HOPS: usize = 40;
+/// src/util/safe-fs.ts: the next link is a loop, as there.
+const MAX_LINK_HOPS: usize = 16;
 
 /// The largest `.git` file read for its `gitdir:` line.
 const MAX_GIT_FILE_BYTES: u64 = 4096;
@@ -20,7 +20,7 @@ fn is_sep(b: u8) -> bool {
 
 /// `isNetworkPath` (src/util/paths.ts): a UNC share, a `\\.\` or `\??\` device path, or an
 /// `smb:`, `cifs:`, `nfs:` or non-local `file:` URL. A local `\\?\C:\` path is not one.
-fn is_network_path(path: &Path) -> bool {
+pub(crate) fn is_network_path(path: &Path) -> bool {
     let raw = path.to_string_lossy();
     let b = raw.trim().as_bytes();
     if b.len() >= 2 && is_sep(b[0]) && is_sep(b[1]) {
@@ -39,14 +39,25 @@ fn is_network_path(path: &Path) -> bool {
         || (starts("file://") && b.get(7).is_none_or(|&c| !is_sep(c)))
 }
 
+/// The `C:` of a Windows path, else empty.
+fn drive_prefix(p: &Path) -> PathBuf {
+    match p.components().next() {
+        Some(c @ Component::Prefix(_)) => c.as_os_str().into(),
+        _ => PathBuf::new(),
+    }
+}
+
 /// `walkSafeRealpath` (src/util/safe-fs.ts), as a check: each link on the way to `abs` is read
-/// hop by hop, and one whose target is a network path is refused before anything follows it.
-pub(crate) fn refuse_network_links(abs: &Path) -> Result<(), String> {
+/// hop by hop, and one whose target is a network path is refused before anything follows it. A
+/// chain of more than [`MAX_LINK_HOPS`] links is a loop. Ok holds `None` when `abs` met no link,
+/// else the walk's `leafOnly`: whether the links were only `abs` itself, or a chain ending there.
+pub(crate) fn refuse_network_links(abs: &Path) -> Result<Option<bool>, String> {
     let pieces =
         |p: &Path| -> Vec<PathBuf> { p.components().map(|c| c.as_os_str().into()).collect() };
     let mut queue: VecDeque<PathBuf> = pieces(abs).into();
     let mut cur = PathBuf::new();
     let mut hops = 0;
+    let mut leaf_only = false;
     while let Some(seg) = queue.pop_front() {
         match seg.components().next() {
             Some(Component::Normal(_)) => {}
@@ -65,25 +76,27 @@ pub(crate) fn refuse_network_links(abs: &Path) -> Result<(), String> {
             cur = next;
             continue;
         };
-        hops += 1;
-        if hops > MAX_LINK_HOPS {
-            return Ok(());
+        if hops == MAX_LINK_HOPS {
+            return Err(format!("symbolic link loop: {}", abs.display()));
         }
+        leaf_only = (hops == 0 || leaf_only) && queue.is_empty();
+        hops += 1;
         if is_network_path(&target) {
             return Err(format!("refusing network symbolic link: {}", abs.display()));
         }
         if target.has_root() {
-            cur = PathBuf::new();
+            // A target rooted without a drive stays on the link's own drive.
+            cur = drive_prefix(&cur);
         }
         let rest = std::mem::take(&mut queue);
         queue = pieces(&target).into_iter().chain(rest).collect();
     }
-    Ok(())
+    Ok((hops > 0).then_some(leaf_only))
 }
 
 /// The `.git` at `dot`: None when absent, else whether Git may be started on it. A real folder
 /// may; a link may not, nor anything unreadable; a file may when its `gitdir:` line names no
-/// network path.
+/// network path, directly or through a link on the way.
 fn dot_git_safe(dot: &Path) -> Option<bool> {
     let meta = match fs::symlink_metadata(dot) {
         Ok(m) => m,
@@ -96,9 +109,11 @@ fn dot_git_safe(dot: &Path) -> Option<bool> {
         .then(|| fs::read_to_string(dot).ok())
         .flatten();
     Some(text.is_some_and(|t| {
-        t.trim_end()
-            .strip_prefix("gitdir:")
-            .is_some_and(|p| !is_network_path(Path::new(p.trim())))
+        t.trim_end().strip_prefix("gitdir:").is_some_and(|p| {
+            let target = p.trim();
+            !is_network_path(Path::new(target))
+                && refuse_network_links(&dot.with_file_name(target)).is_ok()
+        })
     }))
 }
 
@@ -165,13 +180,23 @@ fn nested_dir_safe(root: &Path, dir: &Path, pending: &mut Vec<PathBuf>) -> io::R
 }
 
 /// `hasRealAncestors`: each folder between the root and a listed file is a real folder, not a
-/// link, so a tracked path is never opened through a link the tree gained later.
+/// link, so a tracked path is never opened through a link the tree gained later. A path that
+/// is rooted, names a network share, holds a NUL, or has a `..` or a drive segment anywhere
+/// is refused before any folder is read; on Windows `\` separates segments as `/` does.
 pub(crate) fn real_ancestors(root: &Path, rel: &str, seen: &mut HashMap<PathBuf, bool>) -> bool {
+    let listed = Path::new(rel);
+    let seps: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
     let mut segs: Vec<&str> = rel
-        .split('/')
+        .split(seps)
         .filter(|s| !s.is_empty() && *s != ".")
         .collect();
-    if segs.pop().is_none() || segs.contains(&"..") {
+    let drive = |s: &str| matches!(s.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
+    if rel.contains('\0')
+        || listed.has_root()
+        || is_network_path(listed)
+        || segs.iter().any(|s| *s == ".." || drive(s))
+        || segs.pop().is_none()
+    {
         return false;
     }
     let mut cur = root.to_path_buf();
@@ -390,7 +415,9 @@ mod tests {
         symlink("loop", dir.join("loop")).expect("link");
         symlink("smb://server/share", dir.join("net")).expect("link");
         symlink(dir.join("net"), dir.join("to-net")).expect("link");
-        assert_eq!(refuse_network_links(&dir.join("rel/more")), Ok(()));
+        assert_eq!(refuse_network_links(&dir.join("rel/more")), Ok(Some(false)));
+        assert_eq!(refuse_network_links(&dir.join("real")), Ok(None));
+        assert_eq!(refuse_network_links(&dir.join("abs")), Ok(Some(true)));
         let err = refuse_network_links(&dir.join("loop")).expect_err("loop");
         assert!(err.starts_with("symbolic link loop: "), "{err}");
         // The TypeScript follows 16 links on the way and refuses the 17th.
@@ -399,7 +426,7 @@ mod tests {
             let prev = dir.join(format!("hop{}", i - 1));
             symlink(prev, dir.join(format!("hop{i}"))).expect("link");
         }
-        assert_eq!(refuse_network_links(&dir.join("hop16")), Ok(()));
+        assert_eq!(refuse_network_links(&dir.join("hop16")), Ok(Some(true)));
         let err = refuse_network_links(&dir.join("hop17")).expect_err("17 links");
         assert!(err.starts_with("symbolic link loop: "), "{err}");
         let err = refuse_network_links(&dir.join("to-net/repo")).expect_err("network");
