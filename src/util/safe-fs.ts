@@ -303,9 +303,13 @@ export function existsInside(base: string, target: string): boolean {
 // Git keeps every byte of a pointer file except trailing CRs and LFs (setup.c get_common_dir_noenv
 // and read_gitfile_raw), so a canonical value is one Git reads as the same path: one optional
 // trailing LF, no other CR, LF or NUL, no surrounding whitespace and no byte that failed to decode.
-function canonicalPointer(raw: string): string | null {
+// On Windows Git reads a rooted value without a drive (`\common`) on its working folder's drive and
+// a drive without a root (`C:common`) against that drive's current folder, neither of which
+// resolvePointerTarget knows, so both are refused.
+export function canonicalPointer(raw: string, pathSep = sep): string | null {
   const value = raw.endsWith("\n") ? raw.slice(0, -1) : raw;
-  return value === value.trim() && !/[\r\n\0\uFFFD]/.test(value) ? value : null;
+  if (value !== value.trim() || /[\r\n\0\uFFFD]/.test(value)) return null;
+  return pathSep === "\\" && /^(?:[\\/](?![\\/])|[A-Za-z]:(?![\\/]))/.test(value) ? null : value;
 }
 
 // read_gitfile_raw requires "gitdir: " at the first byte.

@@ -12,7 +12,7 @@ import { assertNoUncProbes, NETWORK_SAMPLES, plantSymlink, withFsProbes, workflo
 import { buildGraph } from "../src/graph/build.js";
 import { readGraph } from "../src/graph/write.js";
 import { mainWorktreeRoot } from "../src/graph/seed.js";
-import { walkDir } from "../src/ingest/fs.js";
+import { hasSafeGitMetadata, walkDir } from "../src/ingest/fs.js";
 import { discoverScopes, discoverWorkspaceChildren } from "../src/graph/scopes.js";
 import { checkoutRoot, childCheckouts, remoteKey, repoPlace } from "../src/notes/home.js";
 import { refsStamp } from "../src/notes/branches.js";
@@ -475,25 +475,28 @@ function setupNestedWalkFixture(root: string): { outside: string; parent: string
   return { outside, parent, subUncSym, nestedSym };
 }
 
-test("walkDir skips nested repos with UNC gitdir pointers or symlinked .git without probing UNC", (t) => {
+test("walkDir falls back for nested repos with UNC gitdir pointers or symlinked .git without probing UNC", (t) => {
   const root = tmpRepo("net-nested-git");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { outside, parent, subUncSym, nestedSym } = setupNestedWalkFixture(root);
 
   withFsProbes((probed) => {
+    // An unsafe nested pointer keeps Git from running at all: the filesystem walk lists the
+    // children's files as the parent's own and follows no pointer.
+    assert.equal(hasSafeGitMetadata(parent), false);
     const walkedBase = walkDir(parent, undefined, { followSubmodules: true, followNestedRepos: true });
     assert.equal(walkedBase.some((p) => p.endsWith("root.ts")), true);
     assert.equal(walkedBase.some((p) => p.endsWith("ok.ts")), true);
-    assert.equal(walkedBase.some((p) => p.endsWith("unc-file.ts") || p.endsWith("unc-common.ts")), false);
-    assert.equal(probed.some((p) => p.includes("nested-unc") && !p.endsWith(`${sep}.git`)), false, `unexpected probes: ${JSON.stringify(probed)}`);
+    assert.equal(walkedBase.some((p) => p.endsWith("unc-file.ts")), true);
 
     const hasUncSubSym = plantSymlink(t, "\\\\0.0.0.0\\share\\git", join(subUncSym, ".git"), "dir");
     const hasNestedSym = hasUncSubSym && plantSymlink(t, join(outside, ".git"), join(nestedSym, ".git"), "dir");
     if (hasUncSubSym) {
       const walkedSym = walkDir(parent, undefined, { followSubmodules: true, followNestedRepos: true });
-      assert.equal(walkedSym.some((p) => p.endsWith("sub-file.ts")), false);
-      if (hasNestedSym) assert.equal(walkedSym.some((p) => p.endsWith("nested-sym.ts")), false);
-      assert.equal(probed.some((p) => p.includes("sub-unc-sym") || p.includes("nested-sym")), false, `unexpected probes: ${JSON.stringify(probed)}`);
+      assert.equal(walkedSym.some((p) => p.endsWith("secret.ts")), false);
+      if (hasNestedSym) assert.equal(walkedSym.some((p) => p.endsWith("nested-sym.ts")), true);
+      const through = [outside, join(subUncSym, ".git") + sep, join(nestedSym, ".git") + sep];
+      assert.equal(probed.some((p) => through.some((x) => p.startsWith(x))), false, `unexpected probes: ${JSON.stringify(probed)}`);
     }
     assertNoUncProbes(probed);
   });

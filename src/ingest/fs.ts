@@ -2,7 +2,7 @@
  * Filesystem walking used by `init`/`check` to enumerate a repo's source files.
  */
 import { findProgram, spawnSync } from "../util/program.js";
-import { type Stats, lstatSync, readdirSync, statSync } from "node:fs";
+import { type Dirent, type Stats, lstatSync, readdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isNetworkPath } from "../util/paths.js";
 import { readCommonGitDir, readGitDirPointer, readSmall, resolvePointerTarget, safeLstat, statOptional, walkSafeRealpath } from "../util/safe-fs.js";
@@ -351,17 +351,17 @@ function isSafeGitMetaDir(gitDir: string, worktreeRoot: string): boolean {
 
 function resolveSafeGitContext(root: string): GitMetaContext | null {
   if (!root || isNetworkPath(root)) return null;
-  let cur = resolve(root);
-  if (isNetworkPath(cur)) return null;
+  const start = resolve(root);
+  if (isNetworkPath(start)) return null;
+  let cur = start;
   while (true) {
     const dot = join(cur, ".git");
     const st = statOptional(dot);
     if (st === null) return null;
     if (st) {
-      if (st.isDirectory()) return isSafeGitMetaDir(dot, cur) ? { gitDir: dot, worktreeRoot: cur } : null;
-      if (!st.isFile()) return null;
-      const gitDir = readGitDirPointer(dot, cur, false, true);
-      return gitDir && isSafeGitMetaDir(gitDir, cur) ? { gitDir, worktreeRoot: cur } : null;
+      let gitDir: string | null = dot;
+      if (!st.isDirectory()) gitDir = st.isFile() ? readGitDirPointer(dot, cur, false, true) : null;
+      return gitDir && isSafeGitMetaDir(gitDir, cur) && hasSafeNestedGits(start) ? { gitDir, worktreeRoot: cur } : null;
     }
     const parent = dirname(cur);
     if (parent === cur) return null;
@@ -369,7 +369,7 @@ function resolveSafeGitContext(root: string): GitMetaContext | null {
   }
 }
 
-/** Verify the nearest ancestor `.git` governing `root` is not a symlink or unsafe pointer. */
+/** Verify the nearest ancestor `.git` governing `root`, and every `.git` below `root`, is not a symlink or unsafe pointer. */
 export function hasSafeGitMetadata(root: string): boolean {
   return resolveSafeGitContext(root) !== null;
 }
@@ -404,6 +404,29 @@ function hasSafeChildGit(abs: string): boolean {
   const gitDir = readGitDirPointer(dot, abs, true, true);
   if (!gitDir) return false;
   return !safeLstat(gitDir) || isSafeGitMetaDir(gitDir, abs);
+}
+
+const MAX_NESTED_GIT_SCAN_DIRS = 100_000;
+
+/** Whether every directory below `root` that has a `.git` passes the child check. Git's `--others`
+ * scan opens the metadata such a `.git` names before any child check runs (dir.c treat_directory,
+ * setup.c is_nonbare_repository_dir), so it must pass first. Git cannot list a directory this
+ * process cannot, so an unreadable one hides nothing; more than `maxDirs` directories fails closed. */
+export function hasSafeNestedGits(root: string, maxDirs = MAX_NESTED_GIT_SCAN_DIRS): boolean {
+  const pending = [root];
+  for (let scanned = 0; pending.length > 0; scanned++) {
+    if (scanned === maxDirs) return false;
+    const dir = pending.pop()!;
+    if (dir !== root && safeLstat(join(dir, ".git")) && !hasSafeChildGit(dir)) return false;
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) if (e.isDirectory() && e.name !== ".git") pending.push(join(dir, e.name));
+  }
+  return true;
 }
 
 // core.multiPackIndex=false: Git joins multi-pack-index pack names to the pack directory unchecked.

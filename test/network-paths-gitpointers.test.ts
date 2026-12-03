@@ -2,18 +2,24 @@
  * Git pointer files (commondir and the `.git` file) are accepted only in a canonical form Git reads
  * byte for byte as preflight does; anything else makes hasSafeGitMetadata fail closed.
  */
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { tmpRepo } from "./helpers.js";
-import { gitOk, initCleanRepo } from "./network-paths-fixtures.js";
-import { hasSafeGitMetadata, walkDir } from "../src/ingest/fs.js";
+import { gitOk, initCleanRepo, plantSymlink } from "./network-paths-fixtures.js";
+import { hasSafeGitMetadata, hasSafeNestedGits, walkDir } from "../src/ingest/fs.js";
+import { canonicalPointer } from "../src/util/safe-fs.js";
 
 const COMMIT = ["-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "init"];
 
-// Each value names another path to Git, which strips only trailing CRs and LFs.
-const nonCanonical = (v: string) => [` ${v}\n`, `${v} \n`, `${v}\r\n`, `\t${v}\n`, `${v}\t\n`];
+// Git strips only trailing CRs and LFs and stops at a NUL, so whitespace and an embedded LF name
+// another path to Git; a CR, a NUL or a second trailing LF reads as the same path and is refused
+// conservatively.
+const nonCanonical = (v: string) => [
+  ` ${v}\n`, `${v} \n`, `${v}\r\n`, `\t${v}\n`, `${v}\t\n`, `${v}\0x\n`, `${v}\nx\n`, `${v}\n\n`,
+];
 
 function assertPointer(file: string, value: string, checkout: string, prefix = ""): void {
   rmSync(file, { force: true }); // Windows refuses to overwrite the hidden .git file Git writes.
@@ -93,5 +99,68 @@ test("hasSafeGitMetadata accepts only canonical commondir and gitdir pointers in
   if (process.platform !== "win32") {
     plantSpaceCommonDir(linkedGitDir, join(root, "outside-objects"));
     assert.equal(hasSafeGitMetadata(wt), false);
+  }
+});
+
+test("hasSafeGitMetadata checks every nested .git before Git's --others scan opens its metadata (S3)", (t) => {
+  const root = tmpRepo("net-gitptr-nested");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = initCleanRepo(root, "repo");
+  writeFileSync(join(repo, ".gitignore"), "ignored.ts\n");
+  writeFileSync(join(repo, "ignored.ts"), "export const no = 1;\n");
+  initCleanRepo(join(repo, "deps"), "clone");
+  const usesGit = () => !walkDir(repo).some((f) => f.endsWith("ignored.ts"));
+  assert.equal(hasSafeGitMetadata(repo), true);
+  assert.equal(usesGit(), true);
+
+  // An untracked child names metadata outside the repository.
+  const meta = join(root, "meta");
+  mkdirSync(join(meta, "refs"), { recursive: true });
+  mkdirSync(join(meta, "objects"));
+  writeFileSync(join(meta, "HEAD"), "ref: refs/heads/main\n");
+  const child = join(repo, "a", "child");
+  mkdirSync(child, { recursive: true });
+  writeFileSync(join(child, ".git"), `gitdir: ${meta}\n`);
+  assert.equal(hasSafeGitMetadata(repo), true);
+
+  writeFileSync(join(meta, "commondir"), " .\n");
+  assert.equal(hasSafeGitMetadata(repo), false);
+  assert.equal(usesGit(), false);
+  rmSync(join(meta, "commondir"));
+
+  // The child's own walk is bounded, and a directory Git cannot list hides nothing from it.
+  assert.equal(hasSafeNestedGits(repo, 1), false);
+  const origReaddir = fs.readdirSync;
+  mock.method(fs, "readdirSync", ((p: fs.PathLike, opts?: object) => {
+    if (String(p).endsWith("deps")) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    return origReaddir(p, opts as never);
+  }) as typeof fs.readdirSync);
+  syncBuiltinESMExports();
+  try {
+    assert.equal(hasSafeNestedGits(repo), true);
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+
+  // The reported specimen: the child's HEAD is a symlink out of its metadata.
+  rmSync(join(meta, "HEAD"));
+  writeFileSync(join(root, "outside-head"), "ref: refs/heads/main\n");
+  if (!plantSymlink(t, join(root, "outside-head"), join(meta, "HEAD"), "file")) return;
+  assert.equal(hasSafeGitMetadata(repo), false);
+  assert.equal(usesGit(), false);
+});
+
+test("canonicalPointer refuses Windows values without both a drive and a root (S4)", () => {
+  // Checkout C:\wt, gitdir D:\meta: Git reads commondir \common on C:, preflight would check D:.
+  for (const bad of ["\\common\n", "/common", "C:common\n", "d:meta"]) {
+    assert.equal(canonicalPointer(bad, "\\"), null, JSON.stringify(bad));
+  }
+  for (const ok of ["C:\\common\n", "D:/meta", "..\\..\n", "worktrees/wt"]) {
+    assert.equal(canonicalPointer(ok, "\\"), ok.replace(/\n$/, ""), JSON.stringify(ok));
+  }
+  // POSIX Git reads the same bytes as an ordinary relative name or a rooted path.
+  for (const ok of ["\\common\n", "/common\n", "C:common"]) {
+    assert.equal(canonicalPointer(ok, "/"), ok.replace(/\n$/, ""), JSON.stringify(ok));
   }
 });
