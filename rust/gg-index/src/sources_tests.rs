@@ -119,13 +119,6 @@ fn extensions_are_normalised() {
     assert_eq!(norm_ext("\u{85}.ts"), ".\u{85}.ts");
 }
 
-#[cfg(not(unix))]
-#[test]
-fn is_loop_is_false_off_unix() {
-    let err = std::io::Error::from_raw_os_error(1921);
-    assert!(!crate::source_safety::is_loop(&err));
-}
-
 #[cfg(windows)]
 #[test]
 fn pre_epoch_mtime_with_subsecond_ticks_normalises_nanoseconds() {

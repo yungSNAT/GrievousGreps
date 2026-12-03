@@ -98,36 +98,19 @@ fn refuse_network_links(abs: &Path) -> Result<Option<bool>, String> {
 
 /// `canonicalWalkRoot`: a root reached through a link is replaced by its real path, so Git
 /// and the `.git` checks see the folder Git works in. A root that is only a link to a
-/// file stays as given. A network root is refused.
+/// file stays as given.
 pub(crate) fn canonical_walk_root(abs: &Path) -> Result<PathBuf, String> {
     let Some(leaf_only) = refuse_network_links(abs)? else {
         return Ok(abs.to_path_buf());
     };
-    let real = fs::canonicalize(abs).map_err(|e| {
-        if is_loop(&e) {
-            format!("symbolic link loop: {}", abs.display())
-        } else {
-            format!("broken symbolic link: {}", abs.display())
-        }
-    })?;
-    let real = unverbatim(&real);
     let broken = |_| format!("broken symbolic link: {}", abs.display());
+    let real = unverbatim(&fs::canonicalize(abs).map_err(broken)?);
     let is_dir = fs::metadata(&real).map_err(broken)?.is_dir();
     Ok(if is_dir || !leaf_only {
         real
     } else {
         abs.to_path_buf()
     })
-}
-
-#[cfg(unix)]
-pub(crate) fn is_loop(e: &std::io::Error) -> bool {
-    e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
-}
-
-#[cfg(not(unix))]
-pub(crate) fn is_loop(_: &std::io::Error) -> bool {
-    false
 }
 
 /// The `.git` at `dot`: None when absent, else whether Git may be started on it. A real folder
@@ -412,11 +395,7 @@ mod tests {
             .arg(target)
             .output()
             .expect("cmd");
-        assert!(
-            made.status.success(),
-            "{}",
-            String::from_utf8_lossy(&made.stderr)
-        );
+        assert!(made.status.success(), "mklink /J failed");
     }
 
     /// The hop bound: a chain of 16 links is followed, the 17th is a loop, and on Windows a

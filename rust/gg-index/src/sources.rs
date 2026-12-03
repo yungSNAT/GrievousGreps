@@ -41,9 +41,6 @@
 //!   aliases, cloud-file placeholders, deduplicated files) are not treated as links where
 //!   Node/libuv marks every `FILE_ATTRIBUTE_REPARSE_POINT` entry a link.
 //! - Verbatim-path dots: `resolve` keeps `.` segments inside a `\\?\` verbatim path.
-//! - `ELOOP` mapping: `is_loop` is always `false` off Unix, whereas libuv maps
-//!   `ERROR_CANT_RESOLVE_FILENAME` (1921) to `ELOOP`, so a looping root link reports
-//!   `broken symbolic link` rather than `symbolic link loop`.
 //! - Unpaired surrogates: `to_string_lossy` emits 1 U+FFFD where Node's WTF-8 decoding
 //!   emits 3.
 //! - Program lookup (`program.rs`): Windows PATH trimming and quoted `;` splitting, and
