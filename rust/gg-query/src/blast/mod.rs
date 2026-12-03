@@ -352,6 +352,7 @@ struct WalkSummary {
     declared_seeds: Vec<NodeV1>,
     impacted: Vec<Impacted>,
     origins: HashMap<String, HashSet<String>>,
+    file_cache: HashMap<String, Option<Vec<String>>>,
 }
 
 fn walk_changed_files(
@@ -359,7 +360,6 @@ fn walk_changed_files(
     seed_ctx: &SeedContext<'_>,
     changed: &[ChangedFile],
     depth: usize,
-    file_cache: &mut HashMap<String, Option<Vec<String>>>,
 ) -> io::Result<WalkSummary> {
     let file_nodes: HashMap<&str, &NodeV1> = seed_ctx
         .nodes
@@ -380,7 +380,7 @@ fn walk_changed_files(
             continue;
         };
         let mut acc = SeedAccum {
-            cache: file_cache,
+            cache: &mut summary.file_cache,
             seeds: &mut summary.seeds,
             declared: &mut summary.declared_seeds,
         };
@@ -435,7 +435,6 @@ fn compute_blast_report_io(
             unresolved_calls: s.all_unresolved_calls()?,
         })
     })?;
-    let mut file_cache: HashMap<String, Option<Vec<String>>> = HashMap::new();
     let removed = build_removed_squashed(&changed);
     let seed_ctx = SeedContext {
         nodes: &snap.nodes,
@@ -443,29 +442,19 @@ fn compute_blast_report_io(
         root,
         seed_all_on_empty_ranges: opts.seed_all_on_empty_ranges,
     };
-    let walk = walk_changed_files(store, &seed_ctx, &changed, opts.depth, &mut file_cache)?;
+    let walk = walk_changed_files(store, &seed_ctx, &changed, opts.depth)?;
     let seeds = &walk.seed_nodes_by_file;
     let tests = optional_tests(store, &snap.nodes, seeds, &changed, opts.tests)?;
-    Ok(walk.finish(
-        &snap,
-        root,
-        out_dir,
-        &mut file_cache,
-        changed,
-        basis,
-        opts.depth,
-        tests,
-    ))
+    Ok(walk.finish(&snap, root, out_dir, changed, basis, opts.depth, tests))
 }
 
 impl WalkSummary {
     #[allow(clippy::too_many_arguments)]
     fn finish(
-        self,
+        mut self,
         snap: &GraphSnapshot,
         root: &Path,
         out_dir: &Path,
-        file_cache: &mut HashMap<String, Option<Vec<String>>>,
         changed: Vec<ChangedFile>,
         basis: String,
         depth: usize,
@@ -489,7 +478,7 @@ impl WalkSummary {
             &self.declared_seeds,
             &changed,
             root,
-            file_cache,
+            &mut self.file_cache,
         );
         BlastReport {
             basis,
