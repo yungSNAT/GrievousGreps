@@ -211,8 +211,21 @@ test("hasSafeGitMetadata refuses a pointer whose link target or realpath may not
     assert.equal(usesGit(), false);
   };
 
-  // A realpath through a folder named U+FFFD is refused on every runner.
+  // A path through a folder named U+FFFD, or a realpath holding one, is refused on every runner.
   assert.equal(hasSafeGitMetadata(initCleanRepo(join(root, "\uFFFD"), "repo")), false);
+  assert.equal(hasSafeGitMetadata(repo), true);
+  const origRealpath = fs.realpathSync;
+  mock.method(fs, "realpathSync", Object.assign(
+    (p: fs.PathLike) => `${origRealpath(p)}\uFFFD`,
+    { native: origRealpath.native },
+  ) as typeof fs.realpathSync);
+  syncBuiltinESMExports();
+  try {
+    assert.equal(hasSafeGitMetadata(repo), false);
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 
   // The twin the decoded target names, outside the walk root and safe.
   const twin = join(root, "\uFFFD-meta");

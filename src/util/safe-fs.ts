@@ -181,7 +181,7 @@ export function walkSafeRealpath(
   allowSameShare = false,
   refuseUndecoded = false,
 ): { path: string; leafOnly: boolean } {
-  const state = initWalk(targetPath, allowSameShare);
+  const state = initWalk(undecodedGuard(targetPath, refuseUndecoded, targetPath), allowSameShare);
   let { cur, queue } = state;
   let hops = 0;
   let leafOnly = false;
@@ -205,8 +205,8 @@ export function walkSafeRealpath(
   return { path: undecodedGuard(path, refuseUndecoded, state.abs), leafOnly };
 }
 
-// Node decodes bytes that are not valid UTF-8 (or UTF-16 on Windows) to U+FFFD, so a link target or
-// realpath holding it may name another path than the one Git opens; `refuse` throws on it.
+// Node decodes bytes that are not valid UTF-8 (or UTF-16 on Windows) to U+FFFD, so a path, link
+// target or realpath holding it may name another path than the one Git opens; `refuse` throws on it.
 function undecodedGuard(path: string, refuse: boolean, abs: string): string {
   if (refuse && path.includes("\uFFFD")) throw new Error(`refusing undecodable path: ${abs}`);
   return path;
