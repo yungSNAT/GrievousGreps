@@ -7,8 +7,7 @@
  * lives here so the two surfaces quote the same lines: a comment that disagreed
  * with the page it links to would be worse than one that said less.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileInside } from "../util/safe-fs.js";
 import { deployFormatOf } from "../graph/deploy.js";
 import type { Evidence, EvidenceLine } from "../viz/assemble.js";
 import type { Impacted, Seed } from "./blast.js";
@@ -362,9 +361,10 @@ export function fileReader(root: string | undefined): (path: string) => string[]
     if (hit !== undefined) return hit;
     let lines: string[] | null = null;
     try {
-      lines = readFileSync(join(root, path), "utf8").split("\n");
+      const text = readFileInside(root, path);
+      lines = text === null ? null : text.split("\n");
     } catch {
-      // Deleted, renamed under us, or unreadable: no snippet, no failure.
+      // Outside repo, symlink, deleted, or unreadable: no snippet, no failure.
       lines = null;
     }
     cache.set(path, lines);
