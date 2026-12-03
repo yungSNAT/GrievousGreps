@@ -197,6 +197,8 @@ fn oversized_git_output_falls_back_to_the_file_system() {
     write(&root, "a.ts", 1);
     write(&root, "lib/l.ts", 1);
     fs::write(root.join(".gitignore"), "lib/\n").expect("ignore");
+    // Git is started only under a `.git`, as `hasSafeGitMetadata` requires.
+    fs::create_dir(root.join(".git")).expect("dot git");
     let make_git = |name: &str, body: &str| {
         let bin = scratch(name);
         let exe = bin.join("git");
