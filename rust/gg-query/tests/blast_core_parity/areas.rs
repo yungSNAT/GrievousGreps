@@ -6,7 +6,9 @@ use gg_query::blast::{BlastOptions, compute_blast_report};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use crate::helpers::{build_store, deleted, edge, file_node, modified, run_blast, sym_node};
+use crate::helpers::{
+    build_store, calls, deleted, edge, file_node, funcs, modified, run_blast, sym_node,
+};
 
 fn concepts_and_seeding_graph() -> Value {
     json!({
@@ -190,28 +192,33 @@ fn blast_multi_file_merge_modules_and_unresolved() {
 }
 
 fn coarsen_existing_parent_graph() -> Value {
+    let files = [
+        "src/a/x.ts",
+        "src/a/deep/y.ts",
+        "src/b/x.ts",
+        "src/c/x.ts",
+        "src/d/x.ts",
+        "src/e/x.ts",
+        "m1/u.ts",
+        "m2/v.ts",
+        "test/a.test.ts",
+        "test/b.test.ts",
+    ];
+    let mut nodes: Vec<Value> = files.iter().map(|p| file_node(p, "L1-L3")).collect();
+    nodes.extend(funcs(&[
+        ("fa", "src/a/x.ts", "L1-L3"),
+        ("fdeep", "src/a/deep/y.ts", "L1-L3"),
+        ("fb", "src/b/x.ts", "L1-L3"),
+        ("fc", "src/c/x.ts", "L1-L3"),
+        ("mu", "m1/u.ts", "L1-L3"),
+        ("mv", "m2/v.ts", "L1-L3"),
+        ("ta", "test/a.test.ts", "L1-L3"),
+        ("tb", "test/b.test.ts", "L1-L3"),
+    ]));
     json!({
         "meta": { "nodeCount": 0, "edgeCount": 0 },
-        "nodes": [
-            file_node("src/a/x.ts", "L1-L3"), file_node("src/a/deep/y.ts", "L1-L3"),
-            file_node("src/b/x.ts", "L1-L3"), file_node("src/c/x.ts", "L1-L3"),
-            file_node("src/d/x.ts", "L1-L3"), file_node("src/e/x.ts", "L1-L3"),
-            file_node("m1/u.ts", "L1-L3"), file_node("m2/v.ts", "L1-L3"),
-            file_node("test/a.test.ts", "L1-L3"), file_node("test/b.test.ts", "L1-L3"),
-            sym_node("fa", "fa", "function", "src/a/x.ts", "L1-L3", None),
-            sym_node("fdeep", "fdeep", "function", "src/a/deep/y.ts", "L1-L3", None),
-            sym_node("fb", "fb", "function", "src/b/x.ts", "L1-L3", None),
-            sym_node("fc", "fc", "function", "src/c/x.ts", "L1-L3", None),
-            sym_node("mu", "mu", "function", "m1/u.ts", "L1-L3", None),
-            sym_node("mv", "mv", "function", "m2/v.ts", "L1-L3", None),
-            sym_node("ta", "ta", "function", "test/a.test.ts", "L1-L3", None),
-            sym_node("tb", "tb", "function", "test/b.test.ts", "L1-L3", None),
-        ],
-        "edges": [
-            edge("mu", "fb", "calls", "extracted"), edge("mv", "fb", "calls", "extracted"),
-            edge("mu", "fa", "calls", "extracted"), edge("ta", "fa", "calls", "extracted"),
-            edge("tb", "fb", "calls", "extracted"),
-        ],
+        "nodes": nodes,
+        "edges": calls(&[("mu", "fb"), ("mv", "fb"), ("mu", "fa"), ("ta", "fa"), ("tb", "fb")]),
         "unresolvedCalls": []
     })
 }

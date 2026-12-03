@@ -2,7 +2,9 @@
 
 use serde_json::{Value, json};
 
-use crate::helpers::{build_store, edge, file_node, method_node, modified, run_blast, sym_node};
+use crate::helpers::{
+    build_store, calls, edge, file_node, method_node, modified, run_blast, sym_node,
+};
 
 fn call_shapes_graph() -> Value {
     json!({
@@ -24,17 +26,11 @@ fn call_shapes_graph() -> Value {
             file_node("src/missing_caller.ts", "L1-L3"),
             sym_node("miss_edited", "missEdited", "function", "src/missing_caller.ts", "L1-L3", None),
         ],
-        "edges": [
-            edge("shapes", "alpha", "calls", "extracted"),
-            edge("non_calls", "alpha", "calls", "extracted"),
-            edge("m_unedited", "widget", "calls", "extracted"),
-            edge("m_edited", "widget", "calls", "extracted"),
-            edge("alias_c", "alpha", "calls", "extracted"),
-            edge("alias_c", "empty_name", "calls", "extracted"),
-            edge("bad_caller", "alpha", "calls", "extracted"),
-            edge("short_c", "alpha", "calls", "extracted"),
-            edge("miss_edited", "alpha", "calls", "extracted"),
-        ],
+        "edges": calls(&[
+            ("shapes", "alpha"), ("non_calls", "alpha"), ("m_unedited", "widget"),
+            ("m_edited", "widget"), ("alias_c", "alpha"), ("alias_c", "empty_name"),
+            ("bad_caller", "alpha"), ("short_c", "alpha"), ("miss_edited", "alpha"),
+        ]),
         "unresolvedCalls": []
     })
 }

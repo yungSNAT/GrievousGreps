@@ -116,6 +116,21 @@ pub fn edge(source: &str, target: &str, relation: &str, confidence: &str) -> Val
     })
 }
 
+/// Exported functions named after their ids, from `(id, path, span)`.
+pub fn funcs(rows: &[(&str, &str, &str)]) -> Vec<Value> {
+    rows.iter()
+        .map(|&(id, path, span)| sym_node(id, id, "function", path, span, None))
+        .collect()
+}
+
+/// Extracted `calls` edges from `(source, target)` pairs.
+pub fn calls(pairs: &[(&str, &str)]) -> Vec<Value> {
+    pairs
+        .iter()
+        .map(|&(source, target)| edge(source, target, "calls", "extracted"))
+        .collect()
+}
+
 pub fn hunk(start: usize, end: usize, lines: &[(&'static str, &str)]) -> Hunk {
     let mut n = start;
     let built = lines

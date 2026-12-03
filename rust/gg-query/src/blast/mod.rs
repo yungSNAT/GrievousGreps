@@ -444,13 +444,8 @@ fn compute_blast_report_io(
         seed_all_on_empty_ranges: opts.seed_all_on_empty_ranges,
     };
     let walk = walk_changed_files(store, &seed_ctx, &changed, opts.depth, &mut file_cache)?;
-    let tests = optional_tests(
-        store,
-        &snap.nodes,
-        &walk.seed_nodes_by_file,
-        &changed,
-        opts.tests,
-    )?;
+    let seeds = &walk.seed_nodes_by_file;
+    let tests = optional_tests(store, &snap.nodes, seeds, &changed, opts.tests)?;
     Ok(walk.finish(
         &snap,
         root,
