@@ -64,6 +64,15 @@ test("hasSafeGitMetadata refuses an alternate store whose own alternates escape 
   assert.equal(hasSafeGitMetadata(repo), false);
 });
 
+// The fallback walk ignores .gitignore, so leaving ignored.ts out proves Git produced the listing.
+function assertGitWalk(repo: string): void {
+  writeFileSync(join(repo, ".gitignore"), "ignored.ts\n");
+  writeFileSync(join(repo, "ignored.ts"), "export const no = 1;\n");
+  const walked = walkDir(repo);
+  assert.equal(walked.some((f) => f.endsWith("ok.ts")), true);
+  assert.equal(walked.some((f) => f.endsWith("ignored.ts")), false);
+}
+
 const COMMIT = ["-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "init"];
 
 test("hasSafeGitMetadata accepts an alternates file only when it is empty or line feeds only, at every level (R9-B3b)", (t) => {
@@ -108,7 +117,7 @@ test("hasSafeGitMetadata accepts an alternates file only when it is empty or lin
   }
 });
 
-test("hasSafeGitMetadata accepts repacked objects, a split commit-graph and a multi-pack-index (I3)", (t) => {
+test("hasSafeGitMetadata accepts repacked objects, a split commit-graph and a multi-pack-index (I3, I4)", (t) => {
   const root = tmpRepo("net-gitmeta-packed");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = initCleanRepo(root, "repo");
@@ -121,10 +130,10 @@ test("hasSafeGitMetadata accepts repacked objects, a split commit-graph and a mu
   assert.equal(readdirSync(join(objects, "info", "commit-graphs")).some((n) => n.endsWith(".graph")), true);
   assert.equal(readdirSync(join(objects, "pack")).includes("multi-pack-index"), true);
   assert.equal(hasSafeGitMetadata(repo), true);
-  assert.equal(walkDir(repo).some((f) => f.endsWith("ok.ts")), true);
+  assertGitWalk(repo);
 });
 
-test("the ls-files Git flags stop Git reading a multi-pack-index, so its pack names cannot escape (S1)", (t) => {
+test("the ls-files Git flags stop Git reading a multi-pack-index, so its pack names cannot escape (S1, I4)", (t) => {
   const root = tmpRepo("net-gitmeta-midx");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = initCleanRepo(root, "repo");
@@ -142,5 +151,5 @@ test("the ls-files Git flags stop Git reading a multi-pack-index, so its pack na
   assert.equal(guarded.status, 0, guarded.stderr);
   assert.doesNotMatch(guarded.stderr, /multi-pack-index/);
   assert.equal(hasSafeGitMetadata(repo), true);
-  assert.equal(walkDir(repo).some((f) => f.endsWith("ok.ts")), true);
+  assertGitWalk(repo);
 });

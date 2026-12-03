@@ -337,7 +337,8 @@ function isSafeMetaSubdir(dir: string, rel: string): boolean {
 }
 
 function isSafeGitMetaDir(gitDir: string, worktreeRoot: string): boolean {
-  const safeGitDir = readCommonGitDir(gitDir);
+  // Pointers are read canonically: one Git reads as another path fails closed.
+  const safeGitDir = readCommonGitDir(gitDir, false, true);
   if (!safeGitDir) return false;
   for (const dir of new Set([gitDir, safeGitDir])) {
     if (!isSafeTopMetaDir(dir, worktreeRoot)) return false;
@@ -359,7 +360,7 @@ function resolveSafeGitContext(root: string): GitMetaContext | null {
     if (st) {
       if (st.isDirectory()) return isSafeGitMetaDir(dot, cur) ? { gitDir: dot, worktreeRoot: cur } : null;
       if (!st.isFile()) return null;
-      const gitDir = readGitDirPointer(dot, cur, false);
+      const gitDir = readGitDirPointer(dot, cur, false, true);
       return gitDir && isSafeGitMetaDir(gitDir, cur) ? { gitDir, worktreeRoot: cur } : null;
     }
     const parent = dirname(cur);
@@ -400,7 +401,7 @@ function hasSafeChildGit(abs: string): boolean {
   const st = safeLstat(dot);
   if (st?.isDirectory()) return isSafeGitMetaDir(dot, abs);
   if (!st?.isFile()) return false;
-  const gitDir = readGitDirPointer(dot, abs, true);
+  const gitDir = readGitDirPointer(dot, abs, true, true);
   if (!gitDir) return false;
   return !safeLstat(gitDir) || isSafeGitMetaDir(gitDir, abs);
 }

@@ -300,17 +300,33 @@ export function existsInside(base: string, target: string): boolean {
   }
 }
 
-/** Parse a `.git` file's `gitdir:` target in linear time, refusing symlinks and network targets. */
-export function readGitDirPointer(dotGitPath: string, baseDir: string, allowMissing = false): string | null {
+// Git keeps every byte of a pointer file except trailing CRs and LFs (setup.c get_common_dir_noenv
+// and read_gitfile_raw), so a canonical value is one Git reads as the same path: one optional
+// trailing LF, no other CR, LF or NUL, no surrounding whitespace and no byte that failed to decode.
+function canonicalPointer(raw: string): string | null {
+  const value = raw.endsWith("\n") ? raw.slice(0, -1) : raw;
+  return value === value.trim() && !/[\r\n\0\uFFFD]/.test(value) ? value : null;
+}
+
+// read_gitfile_raw requires "gitdir: " at the first byte.
+function canonicalGitDirTarget(raw: string): string | null {
+  return raw.startsWith("gitdir: ") ? canonicalPointer(raw.slice("gitdir: ".length)) : null;
+}
+
+/** Parse a `.git` file's `gitdir:` target in linear time, refusing symlinks and network targets.
+ * `canonical` also refuses any value Git would read as a different path. */
+export function readGitDirPointer(dotGitPath: string, baseDir: string, allowMissing = false, canonical = false): string | null {
   const raw = readSmall(dotGitPath, 4096);
   if (raw === null) return null;
-  const line = raw.split(/\r?\n/).find((l) => l.startsWith("gitdir:"));
-  const target = line?.slice("gitdir:".length).trim();
+  const target = canonical
+    ? canonicalGitDirTarget(raw)
+    : raw.split(/\r?\n/).find((l) => l.startsWith("gitdir:"))?.slice("gitdir:".length).trim();
   return target ? resolvePointerTarget(baseDir, target, allowMissing) : null;
 }
 
-/** Resolve `<gitDir>/commondir`, falling back to `gitDir` when absent and returning null on symlinks, errors or network targets. */
-export function readCommonGitDir(gitDir: string, requireFile = false): string | null {
+/** Resolve `<gitDir>/commondir`, falling back to `gitDir` when absent and returning null on symlinks, errors or network targets.
+ * `canonical` also refuses any value Git would read as a different path. */
+export function readCommonGitDir(gitDir: string, requireFile = false, canonical = false): string | null {
   const safeGitDir = resolvePointerTarget(gitDir, ".");
   if (!safeGitDir) return null;
   const path = join(safeGitDir, "commondir");
@@ -319,7 +335,8 @@ export function readCommonGitDir(gitDir: string, requireFile = false): string | 
   if (!st) return requireFile ? null : safeGitDir;
   const raw = readSmall(path, 4096);
   if (raw === null) return null;
-  const rel = raw.trim();
+  const rel = canonical ? canonicalPointer(raw) : raw.trim();
+  if (rel === null) return null;
   if (!rel) return requireFile ? null : safeGitDir;
   return resolvePointerTarget(safeGitDir, rel);
 }
