@@ -243,9 +243,9 @@ function parseGitConfigValue(rest: string): string | null {
 }
 
 function isSafeWorktreeValue(dir: string, val: string, worktreeRoot: string): boolean {
-  const expected = resolvePointerTarget(worktreeRoot, ".", false);
+  const expected = resolvePointerTarget(worktreeRoot, ".", false, true);
   if (!expected || !val) return false;
-  const resolved = resolvePointerTarget(dir, val, false);
+  const resolved = resolvePointerTarget(dir, val, false, true);
   return Boolean(resolved && relative(expected, resolved) === "");
 }
 

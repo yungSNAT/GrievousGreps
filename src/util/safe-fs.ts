@@ -121,11 +121,12 @@ function stepSymlink(
   queue: string[],
   hops: number,
   shareRoot: string | null,
+  refuseUndecoded: boolean,
 ): { cur: string; queue: string[]; hops: number } {
   if (hops + 1 > MAX_SYMLINK_HOPS) {
     throw Object.assign(new Error(`symbolic link loop: ${abs}`), { code: "ELOOP" });
   }
-  const rawTarget = readlinkSync(next);
+  const rawTarget = undecodedGuard(readlinkSync(next), refuseUndecoded, abs);
   if (isNetworkPath(rawTarget)) {
     const sameParts = shareRoot ? sameShareParts(shareRoot, rawTarget) : null;
     if (!sameParts) throw new Error(`refusing network symbolic link: ${abs}`);
@@ -178,6 +179,7 @@ export function walkSafeRealpath(
   targetPath: string,
   onlyIfLeafSymlink = false,
   allowSameShare = false,
+  refuseUndecoded = false,
 ): { path: string; leafOnly: boolean } {
   const state = initWalk(targetPath, allowSameShare);
   let { cur, queue } = state;
@@ -194,12 +196,20 @@ export function walkSafeRealpath(
     }
     if (!st.isSymbolicLink()) { cur = next; continue; }
     leafOnly = (hops === 0 || leafOnly) && queue.length === 0;
-    const stepped = stepSymlink(next, state.abs, cur, queue, hops, state.shareRoot);
+    const stepped = stepSymlink(next, state.abs, cur, queue, hops, state.shareRoot, refuseUndecoded);
     cur = stepped.cur;
     queue = stepped.queue;
     hops = stepped.hops;
   }
-  return { path: finishRealpath(cur, state.abs, onlyIfLeafSymlink, hops > 0, state.shareRoot), leafOnly };
+  const path = finishRealpath(cur, state.abs, onlyIfLeafSymlink, hops > 0, state.shareRoot);
+  return { path: undecodedGuard(path, refuseUndecoded, state.abs), leafOnly };
+}
+
+// Node decodes bytes that are not valid UTF-8 (or UTF-16 on Windows) to U+FFFD, so a link target or
+// realpath holding it may name another path than the one Git opens; `refuse` throws on it.
+function undecodedGuard(path: string, refuse: boolean, abs: string): string {
+  if (refuse && path.includes("\uFFFD")) throw new Error(`refusing undecodable path: ${abs}`);
+  return path;
 }
 
 /**
@@ -269,11 +279,12 @@ export function readSmall(path: string, max = MAX_SMALL_READ): string | null {
   }
 }
 
-export function resolvePointerTarget(baseDir: string, target: string, allowMissing = false): string | null {
+/** `strict` refuses any link target or realpath that may not have decoded losslessly. */
+export function resolvePointerTarget(baseDir: string, target: string, allowMissing = false, strict = false): string | null {
   if (!target || isNetworkPath(target)) return null;
   try {
     const raw = isAbsolute(target) ? (sep === "\\" && !/^(?:[A-Za-z]:|[\\/]{2}\?[\\/][A-Za-z]:)/.test(target) ? parse(resolve(baseDir)).root + target.slice(1) : target) : `${baseDir}${sep}${target}`;
-    const real = safeRealpath(raw, allowMissing);
+    const real = walkSafeRealpath(raw, allowMissing, false, strict).path;
     const st = lstatSync(real, { throwIfNoEntry: false });
     return st ? (st.isDirectory() ? real : null) : (allowMissing ? real : null);
   } catch {
@@ -325,13 +336,13 @@ export function readGitDirPointer(dotGitPath: string, baseDir: string, allowMiss
   const target = canonical
     ? canonicalGitDirTarget(raw)
     : raw.split(/\r?\n/).find((l) => l.startsWith("gitdir:"))?.slice("gitdir:".length).trim();
-  return target ? resolvePointerTarget(baseDir, target, allowMissing) : null;
+  return target ? resolvePointerTarget(baseDir, target, allowMissing, canonical) : null;
 }
 
 /** Resolve `<gitDir>/commondir`, falling back to `gitDir` when absent and returning null on symlinks, errors or network targets.
  * `canonical` also refuses any value Git would read as a different path. */
 export function readCommonGitDir(gitDir: string, requireFile = false, canonical = false): string | null {
-  const safeGitDir = resolvePointerTarget(gitDir, ".");
+  const safeGitDir = resolvePointerTarget(gitDir, ".", false, canonical);
   if (!safeGitDir) return null;
   const path = join(safeGitDir, "commondir");
   const st = statOptional(path);
@@ -342,7 +353,7 @@ export function readCommonGitDir(gitDir: string, requireFile = false, canonical 
   const rel = canonical ? canonicalPointer(raw) : raw.trim();
   if (rel === null) return null;
   if (!rel) return requireFile ? null : safeGitDir;
-  return resolvePointerTarget(safeGitDir, rel);
+  return resolvePointerTarget(safeGitDir, rel, false, canonical);
 }
 
 function resolveParentTarget(base: string, target: string): { abs: string; parent: string } {

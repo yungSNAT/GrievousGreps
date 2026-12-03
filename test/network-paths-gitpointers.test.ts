@@ -186,3 +186,54 @@ test("canonicalPointer refuses Windows values without both a drive and a root (S
     assert.equal(canonicalPointer(ok, "/"), ok.replace(/\n$/, ""), JSON.stringify(ok));
   }
 });
+
+// Git opens a link's target and a realpath by their bytes, so one Node decoded to U+FFFD may name
+// another directory than preflight checks; any such path fails closed (S7).
+test("hasSafeGitMetadata refuses a pointer whose link target or realpath may not have decoded (S7)", (t) => {
+  const root = tmpRepo("net-gitptr-undecoded");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = initCleanRepo(root, "repo");
+  writeFileSync(join(repo, ".gitignore"), "ignored.ts\n");
+  writeFileSync(join(repo, "ignored.ts"), "export const no = 1;\n");
+  initCleanRepo(join(repo, "deps"), "clone");
+  const usesGit = () => !walkDir(repo).some((f) => f.endsWith("ignored.ts"));
+  const child = join(repo, "a", "child");
+  mkdirSync(child, { recursive: true });
+  const plantMeta = (dir: string | Buffer) => {
+    const at = (name: string) => (typeof dir === "string" ? join(dir, name) : Buffer.concat([dir, Buffer.from(`/${name}`)]));
+    mkdirSync(at("refs"), { recursive: true });
+    mkdirSync(at("objects"));
+    writeFileSync(at("HEAD"), "ref: refs/heads/main\n");
+  };
+  const refuses = (link: string) => {
+    writeFileSync(join(child, ".git"), `gitdir: ${link}\n`);
+    assert.equal(hasSafeGitMetadata(repo), false);
+    assert.equal(usesGit(), false);
+  };
+
+  // A realpath through a folder named U+FFFD is refused on every runner.
+  assert.equal(hasSafeGitMetadata(initCleanRepo(join(root, "\uFFFD"), "repo")), false);
+
+  // The twin the decoded target names, outside the walk root and safe.
+  const twin = join(root, "\uFFFD-meta");
+  plantMeta(twin);
+  if (process.platform === "linux") {
+    // The reported specimen: the real target's commondir leads outward. macOS refuses the byte;
+    // Windows names are UTF-16.
+    const real = Buffer.concat([Buffer.from(`${root}/`), Buffer.from([0xff]), Buffer.from("-meta")]);
+    plantMeta(real);
+    fs.symlinkSync(join(root, "outside-common"), Buffer.concat([real, Buffer.from("/commondir")]));
+    fs.symlinkSync(real, join(root, "byte-link"));
+    refuses(join(root, "byte-link"));
+  }
+
+  // The safe control passes, then a literal U+FFFD target is refused as a possible decoding.
+  const safe = join(root, "meta");
+  plantMeta(safe);
+  if (!plantSymlink(t, safe, join(root, "safe-link"), "dir")) return;
+  writeFileSync(join(child, ".git"), `gitdir: ${join(root, "safe-link")}\n`);
+  assert.equal(hasSafeGitMetadata(repo), true);
+  assert.equal(usesGit(), true);
+  fs.symlinkSync(twin, join(root, "literal-link"), "dir");
+  refuses(join(root, "literal-link"));
+});
