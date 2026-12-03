@@ -281,6 +281,16 @@ mod tests {
         fs::remove_dir_all(&dir).expect("clean up");
     }
 
+    #[test]
+    fn an_empty_or_climbing_listed_path_is_refused() {
+        let mut seen = HashMap::new();
+        let root = Path::new("absent-root");
+        assert!(!real_ancestors(root, "", &mut seen));
+        assert!(!real_ancestors(root, "./", &mut seen));
+        assert!(!real_ancestors(root, "a/../b.ts", &mut seen));
+        assert!(real_ancestors(root, "b.ts", &mut seen));
+    }
+
     #[cfg(unix)]
     #[test]
     fn links_are_followed_hop_by_hop_and_network_targets_refused() {
