@@ -1,14 +1,15 @@
 name: gg-index
 
 # rust/gg-index, the staged native Rust indexing engine. Its own workflow until it
-# joins ci.yml; nothing outside rust/gg-index and the TypeScript it matches can
-# change its result.
+# joins ci.yml. The paths below are rust/gg-index and the TypeScript its parity scripts
+# import or compare it with; a file those import in turn (the graph types, ids and state
+# helpers) is not listed, so a change only there does not start this workflow.
 on:
   push:
     branches: [main]
-    paths: ["rust/gg-index/**", "src/graph/write.ts", "src/util/safe-fs.ts", "src/graph/source-files.ts", "src/graph/extract.ts", "src/graph/extract-cache.ts", "src/graph/fingerprint.ts", "src/graph/generic.ts", "src/graph/container.ts", "src/graph/deploy.ts", ".gitattributes", ".github/workflows/gg-index.yml"]
+    paths: ["rust/gg-index/**", "src/graph/write.ts", "src/ingest/fs.ts", "src/util/safe-fs.ts", "src/util/paths.ts", "src/util/program.ts", "src/graph/source-files.ts", "src/graph/extract.ts", "src/graph/extract-cache.ts", "src/graph/fingerprint.ts", "src/graph/generic.ts", "src/graph/container.ts", "src/graph/deploy.ts", ".gitattributes", ".github/workflows/gg-index.yml"]
   pull_request:
-    paths: ["rust/gg-index/**", "src/graph/write.ts", "src/util/safe-fs.ts", "src/graph/source-files.ts", "src/graph/extract.ts", "src/graph/extract-cache.ts", "src/graph/fingerprint.ts", "src/graph/generic.ts", "src/graph/container.ts", "src/graph/deploy.ts", ".gitattributes", ".github/workflows/gg-index.yml"]
+    paths: ["rust/gg-index/**", "src/graph/write.ts", "src/ingest/fs.ts", "src/util/safe-fs.ts", "src/util/paths.ts", "src/util/program.ts", "src/graph/source-files.ts", "src/graph/extract.ts", "src/graph/extract-cache.ts", "src/graph/fingerprint.ts", "src/graph/generic.ts", "src/graph/container.ts", "src/graph/deploy.ts", ".gitattributes", ".github/workflows/gg-index.yml"]
   workflow_dispatch:
 
 concurrency:

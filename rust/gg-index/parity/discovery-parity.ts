@@ -237,6 +237,35 @@ function bytesCases(work: string): TreeCase[] {
   });
 }
 
+/**
+ * Index entries `git update-index` refuses but `git ls-files` prints: a gitlink named `..`
+ * (Git would start in the parent), a rooted path, a drive segment and a climbing path. Both
+ * sides list only the file named plainly. The index carries an all-zero checksum, which Git
+ * accepts unverified.
+ */
+function craftedCase(work: string): TreeCase {
+  const outer = join(work, "crafted-outer");
+  const root = join(outer, "inner");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(outer, "o.ts"), "x");
+  writeFileSync(join(root, "i.ts"), "x");
+  git(outer, "init", "-q");
+  git(root, "init", "-q");
+  const entries: [number, string][] = [[0o160000, ".."], [0o100644, "/etc/hosts"], [0o100644, "C:x/y.ts"], [0o100644, "d/../i.ts"], [0o100644, "i.ts"]];
+  const parts = [Buffer.from("DIRC"), Buffer.from([0, 0, 0, 2]), Buffer.alloc(4)];
+  parts[2].writeUInt32BE(entries.length);
+  for (const [mode, name] of [...entries].sort((a, b) => Buffer.compare(Buffer.from(a[1]), Buffer.from(b[1])))) {
+    const head = Buffer.alloc(62);
+    head.writeUInt32BE(mode, 24);
+    Buffer.from("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "hex").copy(head, 40);
+    head.writeUInt16BE(name.length, 60);
+    const entry = Buffer.concat([head, Buffer.from(name)]);
+    parts.push(entry, Buffer.alloc(8 - (entry.length % 8)));
+  }
+  writeFileSync(join(root, ".git", "index"), Buffer.concat([...parts, Buffer.alloc(20)]));
+  return { root, outDir: join(root, "graft"), includes: [], subs: true, nested: false, onlyDirs: [], exts: [] };
+}
+
 const NON_ASCII = ["ü", "日本", "😀", " ", "é", "\u0000"];
 function text(): string {
   return `${pick(["a", "b c", "\"q\"", "\\"])}${rand() < 0.4 ? pick(NON_ASCII) : ""}`;
@@ -309,7 +338,7 @@ try {
   const paths = Array.from({ length: 2000 }, () => `${pick(["", "a/", "a\\b\\", "deep/x/", "x/"])}${pick(["", ...PREFIXES])}${fileName()}${pick(["", "", "", ...SUFFIXES])}`);
   compare("classify", 0, JSON.stringify(paths.map(tsClassify)), checked(run(["classify"], paths.join("\0"))), "per path");
   if (kinds.has("sources")) {
-    const cases = [submoduleCase(work), ...bytesCases(work)];
+    const cases = [submoduleCase(work), ...bytesCases(work), craftedCase(work)];
     for (let i = 0; i < count; i++) cases.push(makeTree(work, i));
     trees = cases.length;
     cases.forEach((c, i) => compare("sources", i, tsSources(c), rsSources(c), c.root));
