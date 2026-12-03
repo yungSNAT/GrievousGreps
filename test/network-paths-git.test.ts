@@ -154,7 +154,14 @@ test("gitdir and commondir reject symlinked target dirs, broken/cyclic links, an
     assert.equal(readGitDirPointer(join(wt, ".git"), wt), null);
   }
   if (process.platform === "win32" && /^[A-Za-z]:/.test(validDir)) {
-    const verbatim = realpathSync(`\\\\?\\${validDir}`);
+    // Node 22's realpathSync throws EISDIR on a verbatim drive path that later releases resolve. The reader makes the
+    // same call and refuses what it cannot resolve, so expect what this host resolves, or null where it cannot.
+    let verbatim: string | null = null;
+    try {
+      verbatim = realpathSync(`\\\\?\\${validDir}`);
+    } catch {
+      /* this Node cannot resolve a verbatim path */
+    }
     writeFileSync(join(wt, ".git"), `gitdir: \\\\?\\${validDir}\n`);
     assert.equal(readGitDirPointer(join(wt, ".git"), wt), verbatim);
     writeFileSync(join(wt, ".git"), `gitdir: //?/${validDir.replaceAll("\\", "/")}\n`);
