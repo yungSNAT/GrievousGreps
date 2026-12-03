@@ -171,9 +171,9 @@ test("hasSafeGitMetadata rejects unsafe config keys, unclosed sections, and unsa
   writeFileSync(cfgPath, origCfg);
 
   mkdirSync(join(repo, ".git", "objects", "pack2"), { recursive: true });
-  writeFileSync(altPath, "\n \t\n");
+  writeFileSync(altPath, "\n\n");
   assert.equal(hasSafeGitMetadata(repo), true);
-  for (const badAlt of ["pack2\n", "# comment\n", "//0.0.0.0/share/objs\n", "../../outside\n"]) {
+  for (const badAlt of ["\n \t\n", "pack2\n","# comment\n", "//0.0.0.0/share/objs\n", "../../outside\n"]) {
     writeFileSync(altPath, badAlt);
     assert.equal(hasSafeGitMetadata(repo), false, badAlt);
   }

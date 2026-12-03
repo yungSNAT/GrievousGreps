@@ -304,15 +304,16 @@ function isSafeTopMetaDir(dir: string, worktreeRoot: string): boolean {
   return true;
 }
 
-// An alternate store brings its own loose objects, packs and nested alternates, so only a blank
-// alternates file is accepted.
-function isSafeObjectsInfoEntry(name: string, entry: string, st: Stats): boolean {
+// An alternate store brings its own loose objects, packs and nested alternates, so an alternates
+// file at any level is accepted only when it names no path: empty or line feeds only, because Git
+// keeps every other byte, a lone space included, as a pathname.
+function isSafeAlternatesEntry(name: string, entry: string, st: Stats): boolean {
   const lower = name.toLowerCase();
   if (lower === "http-alternates") return false;
   if (lower !== "alternates") return true;
   if (!st.isFile()) return false;
   const raw = readSmall(entry);
-  return raw !== null && raw.trim() === "";
+  return raw !== null && /^\n*$/.test(raw);
 }
 
 // Every leaf under info/ and objects/ (loose objects in objects/xx/ included) must be a real entry:
@@ -330,7 +331,7 @@ function isSafeMetaSubdir(dir: string, rel: string): boolean {
     if (!st || st.isSymbolicLink()) return false;
     const childRel = `${rel}/${name}`;
     if (st.isDirectory() && (childRel.split("/").length > MAX_GIT_META_DEPTH || !isSafeMetaSubdir(dir, childRel))) return false;
-    if (rel.toLowerCase() === "objects/info" && !isSafeObjectsInfoEntry(name, entry, st)) return false;
+    if (!isSafeAlternatesEntry(name, entry, st)) return false;
   }
   return true;
 }
@@ -404,7 +405,9 @@ function hasSafeChildGit(abs: string): boolean {
   return !safeLstat(gitDir) || isSafeGitMetaDir(gitDir, abs);
 }
 
-const GIT_SAFE_FLAGS = [
+// core.multiPackIndex=false: Git joins multi-pack-index pack names to the pack directory unchecked.
+export const GIT_SAFE_FLAGS = [
+  "-c", "core.multiPackIndex=false",
   "-c", "core.excludesFile=",
   "-c", "core.attributesFile=",
   "-c", "core.hooksPath=",
