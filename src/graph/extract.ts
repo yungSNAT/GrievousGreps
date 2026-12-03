@@ -88,6 +88,8 @@ export interface TsModule {
   stars: string[];
   /** `export { a as b }`, `export default a`. */
   exports: { exported: string; local: string }[];
+  /** `const O = { a, b: c }` at the top of the module: O's keys and the names they hold. */
+  objects?: { local: string; key: string; value: string }[];
 }
 
 export interface PythonExports {
@@ -1474,6 +1476,8 @@ function tsSpecifier(source: SyntaxNode | null): string | null {
 function collectTsModule(root: SyntaxNode): TsModule | null {
   const out: TsModule = { imports: [], reexports: [], stars: [], exports: [] };
   for (const node of root.namedChildren) {
+    const statement = node.type === "export_statement" ? node.childForFieldName("declaration") : node;
+    if (statement?.type === "lexical_declaration" && statement.children[0]!.type === "const") collectTsObjects(statement, out);
     if (node.type === "import_statement") {
       const specifier = tsSpecifier(node.childForFieldName("source"));
       const clause = node.namedChildren.find((c) => c.type === "import_clause");
@@ -1522,6 +1526,23 @@ function collectTsModule(root: SyntaxNode): TsModule | null {
     }
   }
   return out.imports.length || out.reexports.length || out.stars.length || out.exports.length ? out : null;
+}
+
+/** `const O = { a, b: c }`: each key, and the name it holds, which a call `O.b()` reaches. */
+function collectTsObjects(declaration: SyntaxNode, out: TsModule): void {
+  for (const item of declaration.namedChildren) {
+    const local = item.childForFieldName("name");
+    const value = item.childForFieldName("value");
+    if (local?.type !== "identifier" || value?.type !== "object") continue;
+    for (const prop of value.namedChildren) {
+      const key = prop.type === "pair" ? prop.childForFieldName("key")! : prop;
+      const held = prop.type === "pair" ? prop.childForFieldName("value")! : prop;
+      const named = key.type === "property_identifier" || key.type === "shorthand_property_identifier";
+      if (named && (held.type === "identifier" || held.type === "shorthand_property_identifier")) {
+        (out.objects ??= []).push({ local: local.text, key: key.text, value: held.text });
+      }
+    }
+  }
 }
 
 /** The names before a call's last one, if it is a plain dotted name: `a.b.f` is [a, b]. */
@@ -2235,6 +2256,16 @@ function describe(node: SyntaxNode, ctx: WalkCtx): DefDescriptor | null {
     // `Store.get` would make every call to it ambiguous, and resolveTypedMember drops those.
     if (isRepeatedTsSignature(node, nameNode.text)) return null;
     return { name: nameNode.text, kind: "method", headerEnd: node.endIndex, hashNode: node, owner };
+  }
+
+  // TS: a class field holding a function (`request = (…) => …`) is a method of the class, so
+  // the calls in its body have a caller and `this.request()` has a node to land on.
+  if ((ctx.lang === "typescript" || ctx.lang === "tsx") && node.type === "public_field_definition") {
+    const value = node.childForFieldName("value");
+    const nameNode = node.childForFieldName("name");
+    if (value && FUNCTION_VALUE_TYPES.has(value.type) && (nameNode?.type === "property_identifier" || nameNode?.type === "private_property_identifier")) {
+      return { name: nameNode.text, kind: "method", headerEnd: value.childForFieldName("body")!.startIndex, hashNode: node };
+    }
   }
 
   const mapped = ctx.kinds[node.type];
