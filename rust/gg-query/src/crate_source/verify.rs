@@ -252,7 +252,10 @@ pub(super) fn resolve_registry(
     };
 
     let reg_src = cargo_home.join("registry").join("src");
-    let Ok(entries) = fs::read_dir(&reg_src) else {
+    let Ok((reg_src_safe, _)) = crate::safe_io::resolve_dir_no_network(&reg_src) else {
+        return ResolveOutcome::NotCached;
+    };
+    let Ok(entries) = fs::read_dir(&reg_src_safe) else {
         return ResolveOutcome::NotCached;
     };
     let mut scanned = 0_usize;

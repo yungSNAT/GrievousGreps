@@ -5,10 +5,12 @@
  * bounded resolution from a workspace's `Cargo.lock` to the exact local Cargo
  * registry, git checkout or path source directory.
  */
-import { realpathSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
+import { isNetworkPath, joinPreservingRoot } from "../util/paths.js";
+import { safeRealpathAllowSameShare } from "../util/safe-fs.js";
 import { TOML_OPTIONS } from "./cargo-targets.js";
 import {
   containedRealpath,
@@ -94,14 +96,14 @@ function resolveCargoHome(overrideDir?: string): string {
 
 function discoverLockfiles(repoCanon: string, explicit?: string): string[] {
   if (explicit) {
-    const joined = isAbsolute(explicit) ? explicit : join(repoCanon, explicit);
+    const joined = isAbsolute(explicit) || isNetworkPath(explicit) ? explicit : joinPreservingRoot(repoCanon, explicit);
     const canon = containedRealpath(joined, repoCanon);
     if (!canon || !statSync(canon).isFile()) {
       throw new Error(`lockfile ${explicit} is missing or escapes repository root ${repoCanon}`);
     }
     return [canon];
   }
-  const rootLock = join(repoCanon, "Cargo.lock");
+  const rootLock = joinPreservingRoot(repoCanon, "Cargo.lock");
   const rootCanon = containedRealpath(rootLock, repoCanon);
   if (rootCanon && statSync(rootCanon).isFile()) {
     return [rootCanon];
@@ -137,7 +139,7 @@ function scanLockfiles(
   const subdirs: string[] = [];
   for (const entry of scanned.entries) {
     if (entry.isSymbolicLink()) continue;
-    const full = join(dir, entry.name);
+    const full = joinPreservingRoot(dir, entry.name);
     if (entry.isFile() && entry.name === "Cargo.lock") {
       const canon = containedRealpath(full, repoCanon);
       if (canon) {
@@ -237,7 +239,7 @@ function buildMatchEntry(
 export function resolveCrateSource(opts: CrateSourceOptions): CrateSourceReport {
   validateCrateName(opts.crateName);
   if (opts.version !== undefined) validateVersion(opts.version);
-  const repoCanon = realpathSync(resolve(opts.repo));
+  const repoCanon = safeRealpathAllowSameShare(opts.repo);
   const cargoHome = resolveCargoHome(opts.cargoHome);
   const lockfiles = discoverLockfiles(repoCanon, opts.lockfile);
 

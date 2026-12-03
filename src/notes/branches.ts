@@ -16,8 +16,10 @@
  * and so does one whose pull request was closed.
  */
 import { execFileSync, spawn } from "../util/program.js";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { lstatSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { isNetworkPath } from "../util/paths.js";
+import { readCommonGitDir, readGitDirPointer, safeRealpath } from "../util/safe-fs.js";
 import { brand } from "../brand.js";
 import { graftCliPath } from "../claude/paths.js";
 import { cacheDir, readJson, writeJsonAtomic } from "../util/state.js";
@@ -244,19 +246,14 @@ export function refreshBranches(
 
 /** The checkout's shared git dir: `.git`, or for a linked worktree the main one's. Read, never spawned. */
 function commonGitDir(repo: string): string | null {
+  if (!repo || isNetworkPath(repo)) return null;
   const dot = join(repo, ".git");
   try {
-    if (statSync(dot).isDirectory()) return dot;
-    const line = readFileSync(dot, "utf8").split("\n").find((l) => l.startsWith("gitdir:"));
-    const pointer = line?.slice("gitdir:".length).trim();
-    if (!pointer) return null;
-    // Git writes either pointer relative to the file holding it, or absolute.
-    const gitDir = resolve(repo, pointer);
-    try {
-      return resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trim());
-    } catch {
-      return gitDir;
-    }
+    const st = lstatSync(dot);
+    if (st.isDirectory()) return safeRealpath(dot);
+    if (!st.isFile()) return null;
+    const gitDir = readGitDirPointer(dot, repo);
+    return gitDir ? readCommonGitDir(gitDir) : null;
   } catch {
     return null;
   }
@@ -274,14 +271,19 @@ export function refsStamp(repo: string): string {
   let newest = 0;
   const walk = (p: string, depth: number) => {
     try {
-      const st = statSync(p);
+      const st = lstatSync(p);
+      if (st.isSymbolicLink()) return;
       newest = Math.max(newest, st.mtimeMs);
       if (st.isDirectory() && depth < 6) for (const e of readdirSync(p)) walk(join(p, e), depth + 1);
     } catch {
       /* gone, or never there */
     }
   };
-  walk(join(dir, "refs", "remotes"), 0);
+  try {
+    if (lstatSync(join(dir, "refs")).isDirectory()) walk(join(dir, "refs", "remotes"), 0);
+  } catch {
+    /* no refs */
+  }
   for (const f of ["packed-refs", "FETCH_HEAD"]) walk(join(dir, f), 6);
   return String(Math.round(newest));
 }
