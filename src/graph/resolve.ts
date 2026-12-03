@@ -1494,7 +1494,8 @@ interface TsCtx {
 
 type TsTarget = { module: string } | { packages: TsPackage[]; rest: string };
 /** `scoped`: found by name inside the imported package, not by following its exports. */
-type TsName = NodeV1 | TsTarget | { scoped: NodeV1 } | "outside" | "undecided" | "unmapped";
+/** `object`: a module's `const O = { … }`, whose keys a dotted call walks into. */
+type TsName = NodeV1 | TsTarget | { scoped: NodeV1 } | { object: string; local: string } | "outside" | "undecided" | "unmapped";
 
 function tsRepoPaths(byId: Map<string, NodeV1>): Set<string> {
   const out = new Set<string>();
@@ -1618,6 +1619,7 @@ function followTsLocal(name: string, file: string, ctx: TsCtx, seen: Set<string>
     .filter((n) => n.id.replace(/~\d+$/, "") === `${file}#${name}` && (n.kind === "function" || n.kind === "class"));
   if (own.length === 1) return own[0];
   const bound = ctx.modules.get(file)?.imports.find((i) => i.local === name);
+  if (!own.length && !bound && ctx.modules.get(file)?.objects?.some((o) => o.local === name)) return { object: file, local: name };
   if (own.length > 1 || !bound) return "undecided";
   const target = tsModuleOf(bound.specifier, file, ctx);
   if (bound.name === "*" || typeof target === "string") return target;
@@ -1646,6 +1648,7 @@ function followTsExport(name: string, file: string, ctx: TsCtx, seen = new Set<s
     return typeof target === "string" ? target : followTsTarget(name, target, ctx, new Set(seen));
   });
   const identity = (t: Exclude<TsName, string>): string =>
+    "object" in t ? `${t.object}\0${t.local}` :
     "id" in t ? t.id : "module" in t ? t.module : "scoped" in t ? t.scoped.id : `${t.packages[0].dir}\0${t.rest}`;
   const found = new Map(through.filter((t) => typeof t !== "string").map((t) => [identity(t), t]));
   if (found.size === 1) return [...found.values()][0];
@@ -1665,6 +1668,13 @@ function followTsCall(path: string[], name: string, file: string, ctx: TsCtx): N
   let at = followTsLocal(path[0], file, ctx, seen);
   for (const part of [...path.slice(1), name]) {
     if (at === "unmapped") return at;
+    if (typeof at !== "string" && "object" in at) {
+      // `O.b()` with `const O = { b: c }` calls whatever `c` names in O's module.
+      const { object, local } = at;
+      const held = ctx.modules.get(object)!.objects!.find((o) => o.local === local && o.key === part);
+      at = held ? followTsLocal(held.value, object, ctx, new Set(seen)) : "undecided";
+      continue;
+    }
     if (typeof at === "string" || "id" in at || "scoped" in at) return "outside";
     at = followTsTarget(part, at, ctx, new Set(seen));
   }
