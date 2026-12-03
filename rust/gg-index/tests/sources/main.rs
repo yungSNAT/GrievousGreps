@@ -2,6 +2,7 @@
 //! `listSourceStats` (src/graph/source-files.ts). The parity harness compares it with the
 //! TypeScript on generated trees; these tests hold the safety properties one by one.
 
+mod crafted;
 mod support;
 
 use std::fs;

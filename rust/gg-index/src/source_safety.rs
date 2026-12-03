@@ -281,14 +281,101 @@ mod tests {
         fs::remove_dir_all(&dir).expect("clean up");
     }
 
+    /// A real temporary root holding a folder `a`.
+    fn temp_root(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(dir.join("a")).expect("mkdir");
+        dir
+    }
+
     #[test]
     fn an_empty_or_climbing_listed_path_is_refused() {
+        let root = temp_root("gg-index-ancestors");
         let mut seen = HashMap::new();
-        let root = Path::new("absent-root");
-        assert!(!real_ancestors(root, "", &mut seen));
-        assert!(!real_ancestors(root, "./", &mut seen));
-        assert!(!real_ancestors(root, "a/../b.ts", &mut seen));
-        assert!(real_ancestors(root, "b.ts", &mut seen));
+        for bad in [
+            "",
+            "./",
+            "..",
+            "a/..",
+            "a/../b.ts",
+            "a/b/..",
+            "/a/b.ts",
+            "//server/share/x.ts",
+            r"\\server\share\x.ts",
+            "C:x/y.ts",
+            "a/C:/y.ts",
+            "a/b\0.ts",
+        ] {
+            assert!(!real_ancestors(&root, bad, &mut seen), "{bad:?}");
+        }
+        for good in ["b.ts", "./b.ts", "a/b.ts", "a/./b.ts"] {
+            assert!(real_ancestors(&root, good, &mut seen), "{good:?}");
+        }
+        fs::remove_dir_all(&root).expect("clean up");
+    }
+
+    /// Windows spells a separator `\` too, so a listed path climbs, names a drive or reaches a
+    /// link through it; a junction needs no right to make.
+    #[cfg(windows)]
+    #[test]
+    fn backslash_and_drive_spellings_are_refused_on_windows() {
+        let root = temp_root("gg-index-ancestors-win");
+        let outside = root.join("outside");
+        fs::create_dir(&outside).expect("mkdir");
+        junction(&root.join("d"), &outside);
+        let mut seen = HashMap::new();
+        for bad in [
+            r"d\x.ts",
+            r"..\x.ts",
+            r"a\..\x.ts",
+            r"C:\x.ts",
+            r"\x.ts",
+            r"a\C:\x.ts",
+        ] {
+            assert!(!real_ancestors(&root, bad, &mut seen), "{bad:?}");
+        }
+        assert!(
+            !real_ancestors(&root, "d/x.ts", &mut seen),
+            "forward slashes too"
+        );
+        assert!(real_ancestors(&root, r"a\b.ts", &mut seen));
+        fs::remove_dir_all(&root).expect("clean up");
+    }
+
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("cmd");
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+    }
+
+    /// The hop bound: a chain of 16 links is followed, the 17th is a loop, and on Windows a
+    /// network link past the bound is not followed whatever the target.
+    #[cfg(windows)]
+    #[test]
+    fn network_links_past_the_hop_bound_are_not_followed() {
+        let dir = temp_root("gg-index-hops-win");
+        std::os::windows::fs::symlink_dir(r"\\server\share\x", dir.join("net")).expect("link");
+        let mut prev = dir.join("net");
+        for i in 1..=40 {
+            let link = dir.join(format!("j{i}"));
+            junction(&link, &prev);
+            prev = link;
+        }
+        let err = refuse_network_links(&dir.join("j15")).expect_err("network");
+        assert!(err.starts_with("refusing network symbolic link: "), "{err}");
+        let err = refuse_network_links(&dir.join("j40")).expect_err("past the bound");
+        assert!(err.starts_with("symbolic link loop: "), "{err}");
+        fs::remove_dir_all(&dir).expect("clean up");
     }
 
     #[cfg(unix)]
@@ -304,7 +391,17 @@ mod tests {
         symlink("smb://server/share", dir.join("net")).expect("link");
         symlink(dir.join("net"), dir.join("to-net")).expect("link");
         assert_eq!(refuse_network_links(&dir.join("rel/more")), Ok(()));
-        assert_eq!(refuse_network_links(&dir.join("loop")), Ok(()));
+        let err = refuse_network_links(&dir.join("loop")).expect_err("loop");
+        assert!(err.starts_with("symbolic link loop: "), "{err}");
+        // The TypeScript follows 16 links on the way and refuses the 17th.
+        fs::create_dir(dir.join("hop0")).expect("mkdir");
+        for i in 1..=17 {
+            let prev = dir.join(format!("hop{}", i - 1));
+            symlink(prev, dir.join(format!("hop{i}"))).expect("link");
+        }
+        assert_eq!(refuse_network_links(&dir.join("hop16")), Ok(()));
+        let err = refuse_network_links(&dir.join("hop17")).expect_err("17 links");
+        assert!(err.starts_with("symbolic link loop: "), "{err}");
         let err = refuse_network_links(&dir.join("to-net/repo")).expect_err("network");
         assert!(err.starts_with("refusing network symbolic link: "), "{err}");
         let dot = dir.join("real/.git");
