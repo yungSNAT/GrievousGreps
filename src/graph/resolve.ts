@@ -762,6 +762,16 @@ export function resolveEdges(
           const ours = crate === undefined || crate === "." ? [] : (ownerMethod.get(`${recvType}.${e.name}`) ?? []).filter((c) => c.path.startsWith(`${crate}/`));
           if (ours.length === 1) hit = { id: ours[0].id, confidence: "likely" };
         }
+        // Several impls of the type in this file define the name: `self.f()` takes its own block's.
+        const namesakes = ownerMethod.get(`${recvType}.${e.name}`);
+        if (hit === "ambiguous" && e.rustSelfImpl && namesakes) {
+          const [from, to] = e.rustSelfImpl;
+          const mine = namesakes.filter((c) => {
+            const [start, end] = c.span.match(/\d+/g)!.map(Number);
+            return c.path === e.file && from <= start! && end! <= to;
+          });
+          if (mine.length === 1) hit = { id: mine[0].id, confidence: "extracted" };
+        }
         for (const bound of e.rustBounds ?? []) {
           hit ??= typedGrade(resolveTypedMember(bound, e.name!, e.file, ownerMethod, classParents, classTraits, e.argCount), bound);
         }

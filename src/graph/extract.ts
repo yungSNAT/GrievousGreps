@@ -152,6 +152,8 @@ export interface RawEdge {
   rustTemplate?: boolean;
   /** `Self::f` inside a trait impl's own `f`: the inherent `f` if there is one, else itself. */
   rustSelfInImpl?: boolean;
+  /** `self.f()` in an impl block that defines `f`: the block's first and last lines. */
+  rustSelfImpl?: [number, number];
   /** What a file's `use` lines bring in, for the traits whose methods it can call. */
   rustUseNames?: { names: string[]; glob: boolean };
   /** `impl Tr for T`: the trait's name, and the type's, or `*` for a blanket impl. */
