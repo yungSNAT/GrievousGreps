@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::lockfile::contained_canonical;
+use super::lockfile::{contained_canonical, is_network_path};
 use super::manifest::{MAX_MANIFEST_BYTES, ReadFileError, read_bounded_regular_file};
 use super::verify::{ResolveOutcome, SearchResult, VerifiedDir, find_verified_crates_under};
 
@@ -61,6 +61,9 @@ fn resolve_git_dir_pointer(
     let Some(target) = text.trim().strip_prefix("gitdir:").map(str::trim) else {
         return Ok(None);
     };
+    if is_network_path(Path::new(target)) {
+        return Ok(None);
+    }
     let joined = if Path::new(target).is_absolute() {
         PathBuf::from(target)
     } else {
@@ -145,7 +148,10 @@ fn repo_slug_from_url(url: &str) -> Option<String> {
 }
 
 fn collect_git_repo_dirs(git_root: &Path) -> Result<Vec<(String, PathBuf)>, ResolveOutcome> {
-    let Ok(entries) = fs::read_dir(git_root) else {
+    let Ok((safe_root, _)) = crate::safe_io::resolve_dir_no_network(git_root) else {
+        return Err(ResolveOutcome::NotCached);
+    };
+    let Ok(entries) = fs::read_dir(&safe_root) else {
         return Err(ResolveOutcome::NotCached);
     };
     let mut scanned = 0_usize;

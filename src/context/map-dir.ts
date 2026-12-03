@@ -13,11 +13,11 @@
  * rebuilds what's already on disk.
  */
 import { execFileSync } from "../util/program.js";
-import { existsSync, mkdirSync, renameSync } from "node:fs";
+import { lstatSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { repoWiredForTrail } from "../brand.js";
 import { ignoreInTrailDir } from "../notes/repo-trail.js";
-import { resolveInside } from "../util/safe-fs.js";
+import { existsInside, resolveInside, safeRealpath } from "../util/safe-fs.js";
 
 /** The map's folder in a repo on trail, relative to the repo. */
 export const TRAIL_MAP_DIR = join(".trail", "cache");
@@ -31,8 +31,15 @@ export const GRAFT_MAP_DIR = "graft";
  */
 export function mapDirFor(root: string): string {
   const trail = join(root, TRAIL_MAP_DIR);
-  if (existsSync(trail)) return trail;
-  if (!existsSync(join(root, ".trail", "learnings")) && !repoWiredForTrail(root)) return join(root, GRAFT_MAP_DIR);
+  try {
+    // A committed `.trail` symlink must still resolve to `.trail/cache` so callers
+    // fail at `assertRealContextDir` without probing inside `.trail`.
+    if (root && lstatSync(join(safeRealpath(root, true), ".trail"), { throwIfNoEntry: false })?.isSymbolicLink()) return trail;
+  } catch {
+    return join(root, GRAFT_MAP_DIR);
+  }
+  if (existsInside(root, TRAIL_MAP_DIR)) return trail;
+  if (!existsInside(root, join(".trail", "learnings")) && !repoWiredForTrail(root)) return join(root, GRAFT_MAP_DIR);
   moveOldMap(root, trail);
   return trail;
 }
@@ -48,8 +55,7 @@ export function isTrailMapDir(root: string, dir: string): boolean {
  * it was shared), since moving it would delete committed files.
  */
 function moveOldMap(root: string, to: string): void {
-  const from = join(root, GRAFT_MAP_DIR);
-  if (!existsSync(join(from, "INDEX.md")) && !existsSync(join(from, ".graph"))) return;
+  if (!existsInside(root, join(GRAFT_MAP_DIR, "INDEX.md")) && !existsInside(root, join(GRAFT_MAP_DIR, ".graph"))) return;
   try {
     execFileSync("git", ["ls-files", "--error-unmatch", "--", "graft/INDEX.md"], { cwd: root, stdio: "ignore", timeout: 3000, windowsHide: true });
     return;
@@ -58,7 +64,7 @@ function moveOldMap(root: string, to: string): void {
   }
   try {
     // Committed links are never crossed: not `graft` itself, nor `.trail` or `.trail/cache`.
-    resolveInside(root, from);
+    const from = resolveInside(root, GRAFT_MAP_DIR);
     resolveInside(root, to);
     mkdirSync(join(root, ".trail"), { recursive: true });
     ignoreInTrailDir(root, "cache/");

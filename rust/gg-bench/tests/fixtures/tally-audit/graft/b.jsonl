@@ -1,0 +1,9 @@
+not json
+
+123
+{"type": "user", "message": {"role": "user", "content": "Who calls main?"}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "[graft] tokens saved ≈ 300"}, {"type": "text", "text": "a \"quoted\" [graft] tokens saved ≈ 700"}]}]}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}, {"type": "text", "text": "Found 2.\nGRAFT  Saved ≈ 0.9K Tok over 4 Calls"}]}}
+{"type": "user", "message": {"role": "user", "content": "Again."}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "[graft] tokens saved ≈ 10"}]}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "graft saved 10 tokens (1 call)"}]}}

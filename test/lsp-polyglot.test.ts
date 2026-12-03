@@ -9,7 +9,7 @@ import type { GraphV1, NodeV1 } from "../src/graph/types.js";
 // Real stdio LSP peers, installed on an isolated PATH. Each rejects documents
 // from other languages and records requests before replying, with no sleeps.
 const fakeServer = `#!${process.execPath}
-import { createMessageConnection, StreamMessageReader, StreamMessageWriter } from ${JSON.stringify(import.meta.resolve("vscode-jsonrpc/node.js"))};
+import { createMessageConnection, StreamMessageReader, StreamMessageWriter } from ${JSON.stringify(import.meta.resolve("vscode-jsonrpc/node"))};
 import { appendFileSync, existsSync } from "node:fs";
 import { basename, extname } from "node:path";
 import { fileURLToPath } from "node:url";

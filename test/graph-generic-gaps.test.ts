@@ -30,6 +30,8 @@ describe("registry lookups", () => {
     assert.equal(java.name, "java");
     assert.ok(java.exts.includes(".java"));
     assert.equal(java, GENERIC_LANGS.find((l) => l.name === "java"));
+    assert.equal(java, genericLangOf("src/Main.java"), "the .java breadth row is the native fallback");
+    assert.equal(fallbackLangOf("typescript").wasm, "typescript");
 
     const go = fallbackLangOf("go" as never);
     assert.deepEqual(go, { name: "go", exts: [], wasm: "go", bundledTags: ["go"] });
@@ -244,6 +246,29 @@ describe("extractGeneric", () => {
     const total = r.nodes.find((n) => n.name === "total");
     assert.equal(total?.owner, "Shop.Checkout");
     assert.equal(total?.arity, 1);
+  });
+
+  test("Elixir resolves grouped self aliases and qualified modules, leaving dynamic receivers untyped", () => {
+    const src = `defmodule Ledger do
+  alias __MODULE__.{Reader, Writer}
+
+  def journal(item, handler) do
+    Reader.read(item)
+    __MODULE__.Writer.write(item)
+    Writer.flush()
+    handler.process(item)
+    :erlang.processes()
+  end
+end`;
+    const result = extractGeneric("lib/ledger.ex", src, "elixir");
+    const calls = edgesOf(result)
+      .filter((edge) => edge.relation === "calls" && edge.source === "lib/ledger.ex#journal" && edge.recvType)
+      .map((edge) => [edge.name, edge.recvType, edge.argCount]);
+    assert.deepEqual(calls, [
+      ["read", "Ledger.Reader", 1],
+      ["write", "Ledger.Writer", 1],
+      ["flush", "Ledger.Writer", 0],
+    ]);
   });
 
   test("gleam imports and qualified calls are pinned to their module", () => {

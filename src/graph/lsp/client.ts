@@ -16,7 +16,7 @@ import {
   StreamMessageReader,
   StreamMessageWriter,
   type MessageConnection,
-} from "vscode-jsonrpc/node.js";
+} from "vscode-jsonrpc/node";
 
 export interface LspPosition { line: number; character: number } // 0-indexed
 export interface LspRange { start: LspPosition; end: LspPosition }
@@ -118,12 +118,12 @@ export class LspClient {
     return this.ready && this.proc.stdin.writable && !this.proc.stdin.destroyed;
   }
 
-  /** A request with a timeout so a wedged server can't hang the whole build. */
-  private call<T>(method: string, params: unknown): Promise<T> {
+  /** Bound each request by both its caller's budget and the per-request timeout. */
+  private call<T>(method: string, params: unknown, timeoutMs = this.callTimeoutMs): Promise<T> {
     if (!this.canWrite()) return Promise.resolve(null as T);
     return new Promise<T>((resolve) => {
       let done = false;
-      const t = setTimeout(() => { if (!done) { done = true; resolve(null as T); } }, this.callTimeoutMs);
+      const t = setTimeout(() => { if (!done) { done = true; resolve(null as T); } }, Math.min(Math.ceil(timeoutMs), this.callTimeoutMs));
       this.conn.sendRequest<T>(method, params).then(
         (r) => { if (!done) { done = true; clearTimeout(t); resolve(r); } },
         () => { if (!done) { done = true; clearTimeout(t); resolve(null as T); } },
@@ -179,21 +179,24 @@ export class LspClient {
    * ready. Returns true once ready (or false at the cap). */
   async waitUntilReady(abs: string, pos: LspPosition, maxMs = 90000): Promise<boolean> {
     this.didOpen(abs);
-    const deadline = Date.now() + maxMs;
-    while (Date.now() < deadline) {
-      const items = await this.prepareCallHierarchy(abs, pos);
+    const deadline = performance.now() + maxMs;
+    for (;;) {
+      const probeBudget = deadline - performance.now();
+      if (!(probeBudget > 0)) return false;
+      const items = await this.prepareCallHierarchy(abs, pos, probeBudget);
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) return false;
       if (items.length) return true;
-      await new Promise((r) => setTimeout(r, 2000));
+      await new Promise((r) => setTimeout(r, Math.min(2000, Math.ceil(remaining))));
     }
-    return false;
   }
 
-  async prepareCallHierarchy(abs: string, pos: LspPosition): Promise<CallHierarchyItem[]> {
+  async prepareCallHierarchy(abs: string, pos: LspPosition, timeoutMs?: number): Promise<CallHierarchyItem[]> {
     if (!this.ready) return [];
     const r = await this.call<CallHierarchyItem[] | null>("textDocument/prepareCallHierarchy", {
       textDocument: { uri: uriOf(abs) },
       position: pos,
-    });
+    }, timeoutMs);
     return r ?? [];
   }
 

@@ -9,7 +9,7 @@
 
 <div align="center">
 
-[![tests](https://github.com/yungSNAT/GrievousGreps/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/GrievousGreps/actions/workflows/ci.yml) [![Codecov](https://codecov.io/gh/yungSNAT/GrievousGreps/graph/badge.svg)](https://codecov.io/gh/yungSNAT/GrievousGreps) [![CodeQL](https://github.com/yungSNAT/GrievousGreps/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/yungSNAT/GrievousGreps/actions/workflows/codeql.yml) [![OSV-Scanner](https://github.com/yungSNAT/GrievousGreps/actions/workflows/osv-scanner.yml/badge.svg?branch=main)](https://github.com/yungSNAT/GrievousGreps/actions/workflows/osv-scanner.yml) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=EquityBot_GrievousGreps&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=EquityBot_GrievousGreps) [![Codacy code quality](https://app.codacy.com/project/badge/Grade/bd4014dc59804ad5af9125a492369d2c)](https://app.codacy.com/gh/yungSNAT/GrievousGreps/dashboard)<br>
+[![tests](https://github.com/yungSNAT/GrievousGreps/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/GrievousGreps/actions/workflows/ci.yml) [![Codecov](https://codecov.io/gh/yungSNAT/GrievousGreps/graph/badge.svg)](https://codecov.io/gh/yungSNAT/GrievousGreps) [![CodeQL](https://github.com/yungSNAT/GrievousGreps/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/yungSNAT/GrievousGreps/actions/workflows/codeql.yml) [![OSV-Scanner](https://github.com/yungSNAT/GrievousGreps/actions/workflows/osv-scanner.yml/badge.svg?branch=main)](https://github.com/yungSNAT/GrievousGreps/actions/workflows/osv-scanner.yml) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=EquityBot_GrievousGreps&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=EquityBot_GrievousGreps) [![Codacy code quality](https://app.codacy.com/project/badge/Grade/bd4014dc59804ad5af9125a492369d2c)](https://app.codacy.com/gh/yungSNAT/GrievousGreps/dashboard)<br> [![VirusTotal lookup](.github/assets/badges/virustotal.svg)](https://www.virustotal.com/gui/home/search)
 [![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/yungSNAT/GrievousGreps.svg)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/GrievousGreps) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16136/badge)](https://www.bestpractices.dev/projects/16136)<br>
 [![node: 22.3+](.github/assets/badges/node.svg)](https://nodejs.org/) [![licence: MIT](.github/assets/badges/licence.svg)](LICENSE) [![fork of: Trail-Code](.github/assets/badges/fork-of.svg)](https://github.com/trailhq/Trail-Code)
 
@@ -23,7 +23,21 @@ On the 21 public repositories its fixes were tuned on, its [measured recall](#me
 
 ## Install
 
-GrievousGreps has no npm package, so npm builds it from this repository. You need Node 22.3 or later, plus git and a C++ toolchain for the native grammars.
+On Linux and macOS, you can run [install.sh](install.sh) to install `trail` and `graft` into `~/.local/bin`:
+
+```bash
+curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh
+```
+
+Check your environment first without changing anything (`--check`), or force a build from source (`--from-source`):
+
+```bash
+curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh -s -- --check
+```
+
+Once a GitHub release is published, `install.sh` verifies the release archive's SHA-256 checksum and archive entries (rejecting absolute paths, `..` traversal and non-regular entries) and runs `--version` before replacing any existing files. Until the first GitHub release is published, `install.sh` falls back to cloning and building from source with `npm ci --ignore-scripts` and `npm run build` (`--release-only` disables that fallback).
+
+GrievousGreps has no npm package yet, so building from source with `install.sh` needs Node 22.3 or later, `npm` and `git`: it installs dependencies with `npm ci --ignore-scripts` and copies the bundled prebuilt `.wasm` grammars, so no C++ toolchain is needed.
 
 GrievousGreps provides `trail` and `graft`, and each upstream package provides one of them, so first remove any upstream copy, and any copy installed under this package's earlier name, `@equitybot/grievousgreps` (then run `trail init` again in each repository that uses it, so its hooks find the new name):
 

@@ -67,6 +67,9 @@ test("the new version's number is past every kept one, and a next that says anot
   const { b, ref } = saved();
   mkdirSync(join(versionsDir(ref), "v4"), { recursive: true });
   writeFileSync(join(versionsDir(ref), "v4", "SKILL.md"), "kept\n");
+  mkdirSync(join(versionsDir(ref), "notes"));
+  writeFileSync(join(versionsDir(ref), "v10"), "not a directory\n");
+  assert.deepEqual(listVersions(ref), [4]);
   assert.equal(nextVersion(ref, 1), 5);
   assert.deepEqual(write(b, ref, changed(2)), { ok: false, why: "changed" });
   assert.deepEqual(write(b, ref, changed(5)), { ok: true, version: 5 });
@@ -173,6 +176,32 @@ test("R8 under a race: a reader in the write's window never finishes it, so a wr
   }
   assert.equal(readFileSync(ref.file, "utf8"), v1, "the old file is back");
   assert.equal(getSkillState(ref.id, b.env)!.hash, skillHash(v1), "and the state still says it is Trail's own, not a hand edit");
+});
+
+test("a failed state update restores the previous skill and scripts after replacement", () => {
+  const { b, ref } = saved();
+  const previous = readFileSync(ref.file, "utf8");
+  const scripts = join(ref.dir, "scripts");
+  const stamp = readFileSync(join(scripts, "stamp.sh"), "utf8");
+  const helper = { file: "pack.sh", from: "/tmp/x/pack.sh", content: "#!/bin/sh\nnpm pack\n" };
+  const replacement = { ...changed(2), helpers: [helper] };
+  let installed = false;
+  VERSION_SEAMS.beforeState = () => {
+    installed = existsSync(join(scripts, helper.file)) && readFileSync(ref.file, "utf8") === renderSkillMd(replacement);
+    throw new Error("fixture state write failed");
+  };
+  try {
+    assert.deepEqual(write(b, ref, replacement, "replace"), { ok: false, why: "io" });
+  } finally {
+    VERSION_SEAMS.beforeState = undefined;
+  }
+  assert.equal(installed, true);
+  assert.equal(readFileSync(ref.file, "utf8"), previous);
+  assert.deepEqual(readdirSync(scripts), ["stamp.sh"]);
+  assert.equal(readFileSync(join(scripts, "stamp.sh"), "utf8"), stamp);
+  const state = getSkillState(ref.id, b.env);
+  assert.deepEqual([state?.hash, state?.pendingWrite], [skillHash(previous), null]);
+  assert.ok(!readLedger(ref.id, b.env).some((row) => row.event === "changed"));
 });
 
 test("a busy store lock writes nothing", () => {

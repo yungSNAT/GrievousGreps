@@ -19,6 +19,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { existsInside, readFileInside, safeRealpath } from "./util/safe-fs.js";
 
 export type Brand = "trail" | "graft";
 
@@ -101,11 +102,16 @@ export function inBrand(text: string, b: Brand = brand()): string {
  * teammate's agent speaks the same name whichever command they installed.
  */
 export function repoWiredForTrail(dir: string): boolean {
-  if (existsSync(join(dir, ".trail", "hook.cjs"))) return true;
-  if (existsSync(join(dir, ".claude", "helpers", "trail-hooks.cjs")) || existsSync(join(dir, ".claude", "skills", "trail", "SKILL.md"))) return true;
+  if (!dir) return false;
   try {
-    const settings = readFileSync(join(dir, ".claude", "settings.json"), "utf8");
-    return settings.includes("trail-hooks.cjs") || settings.includes("/.trail/hook.cjs");
+    const safe = safeRealpath(dir, true);
+    if (
+      existsInside(safe, join(".trail", "hook.cjs")) ||
+      existsInside(safe, join(".claude", "helpers", "trail-hooks.cjs")) ||
+      existsInside(safe, join(".claude", "skills", "trail", "SKILL.md"))
+    ) return true;
+    const settings = readFileInside(safe, join(".claude", "settings.json"));
+    return settings !== null && (settings.includes("trail-hooks.cjs") || settings.includes("/.trail/hook.cjs"));
   } catch {
     return false;
   }

@@ -102,17 +102,14 @@ fn runnable(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o111) != 0
+        meta.is_file() && (meta.permissions().mode() & 0o111) != 0
     }
     #[cfg(not(unix))]
     {
-        true
+        meta.is_file()
     }
 }
 
@@ -379,6 +376,10 @@ pub fn locate_program(name: &str, cwd: &Path) -> Result<PathBuf, String> {
                 .unwrap_or_else(|| p.to_path_buf());
             let mut dirs = vec![dir.clone()];
             if let Ok(r) = fs::canonicalize(&dir) {
+                dirs.push(r);
+            }
+            // The parent as written too: on POSIX `lk/../bin` is beside the folder lk points to.
+            if let Some(Ok(r)) = p.parent().map(fs::canonicalize) {
                 dirs.push(r);
             }
             if runnable(p) && rules.allows(p, &dirs) {

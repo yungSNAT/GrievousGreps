@@ -83,7 +83,7 @@ pub(super) struct WalkContext {
 
 impl WalkContext {
     pub(super) fn open(root: &Path) -> Option<Self> {
-        let walk_root = canonical_walk_root(root);
+        let walk_root = canonical_walk_root(root)?;
         let (anchor, canon_root) = anchor_root(&walk_root).ok()?;
         Some(Self {
             walk_root,
@@ -134,21 +134,18 @@ fn skipped_path(rel: &str, includes: &HashSet<String>) -> bool {
     })
 }
 
-fn canonical_walk_root(dir: &Path) -> PathBuf {
-    let Ok(meta) = fs::symlink_metadata(dir) else {
-        return dir.to_path_buf();
-    };
-    if !meta.file_type().is_symlink() {
-        return dir.to_path_buf();
+fn canonical_walk_root(dir: &Path) -> Option<PathBuf> {
+    let (resolved, leaf_is_symlink) = crate::safe_io::resolve_dir_no_network(dir).ok()?;
+    if !leaf_is_symlink {
+        return fs::metadata(&resolved)
+            .ok()
+            .is_some_and(|m| m.is_dir())
+            .then(|| dir.to_path_buf());
     }
-    let Ok(real) = fs::canonicalize(dir) else {
-        return dir.to_path_buf();
-    };
-    if fs::metadata(&real).is_ok_and(|m| m.is_dir()) {
-        real
-    } else {
-        dir.to_path_buf()
-    }
+    let real = fs::canonicalize(&resolved).ok()?;
+    (!crate::crate_source::is_network_path(&real)
+        && fs::metadata(&real).ok().is_some_and(|m| m.is_dir()))
+    .then_some(real)
 }
 
 /// Verify containment through an anchored handle open and return leaf metadata.

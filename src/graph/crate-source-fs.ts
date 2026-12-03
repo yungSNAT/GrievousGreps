@@ -18,8 +18,11 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { dirname, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
+import { containedRelativeParts, isNetworkPath, joinPreservingRoot, parseUncShare, sameShareParts } from "../util/paths.js";
+import { safeRealpath, safeRealpathAllowSameShare } from "../util/safe-fs.js";
+import { TOML_OPTIONS } from "./cargo-targets.js";
 
 export const MAX_LOCKFILE_BYTES = 16 * 1024 * 1024;
 export const MAX_MANIFEST_BYTES = 256 * 1024;
@@ -73,10 +76,25 @@ export function readDirIncremental(
   }
 }
 
+function resolveBoundary(candidate: string, boundary: string): string | null {
+  if (!isNetworkPath(boundary)) return safeRealpath(boundary);
+  return parseUncShare(boundary) && sameShareParts(boundary, candidate) ? safeRealpathAllowSameShare(boundary) : null;
+}
+
 export function containedRealpath(candidate: string, boundary: string): string | null {
   try {
-    const canonBound = realpathSync(boundary);
-    const canonCand = realpathSync(candidate);
+    const canonBound = resolveBoundary(candidate, boundary);
+    if (!canonBound) return null;
+    const parts = containedRelativeParts(boundary, candidate) ?? containedRelativeParts(canonBound, candidate);
+    if (!parts) return null;
+    let cur = canonBound;
+    for (const [i, part] of parts.entries()) {
+      cur = joinPreservingRoot(cur, part);
+      const lst = lstatSync(cur, { throwIfNoEntry: false });
+      if (!lst || lst.isSymbolicLink()) return null;
+      if (i < parts.length - 1 && !lst.isDirectory()) return null;
+    }
+    const canonCand = isNetworkPath(canonBound) ? safeRealpathAllowSameShare(cur) : realpathSync(cur);
     if (canonCand === canonBound) return canonCand;
     const prefix = canonBound.endsWith(sep) ? canonBound : `${canonBound}${sep}`;
     return canonCand.startsWith(prefix) ? canonCand : null;
@@ -131,7 +149,7 @@ function readManifestIdentity(manifestPath: string): { name: string; version?: s
     return null;
   }
   try {
-    const parsed = parseToml(raw) as { package?: { name?: unknown; version?: unknown } };
+    const parsed = parseToml(raw, TOML_OPTIONS) as { package?: { name?: unknown; version?: unknown } };
     const name = typeof parsed.package?.name === "string" ? parsed.package.name : null;
     if (!name) return null;
     const ver = parsed.package?.version;
@@ -145,19 +163,21 @@ function readManifestIdentity(manifestPath: string): { name: string; version?: s
   }
 }
 
-function resolveWorkspaceVersion(crateDir: string, boundary: string): string | null {
-  let canonBound: string;
-  let cur: string;
+export function resolveWorkspaceVersion(crateDir: string, boundary: string): string | null {
+  let canonBound: string | null;
   try {
-    canonBound = realpathSync(boundary);
-    cur = realpathSync(crateDir);
+    canonBound = resolveBoundary(crateDir, boundary);
   } catch {
     return null;
   }
+  if (!canonBound) return null;
+  const start = containedRealpath(crateDir, boundary);
+  if (!start) return null;
+  let cur = start;
   const boundPrefix = canonBound.endsWith(sep) ? canonBound : `${canonBound}${sep}`;
   for (let i = 0; i < 8; i++) {
     if (cur !== canonBound && !cur.startsWith(boundPrefix)) break;
-    const candidate = join(cur, "Cargo.toml");
+    const candidate = joinPreservingRoot(cur, "Cargo.toml");
     let exists = false;
     try {
       lstatSync(candidate);
@@ -188,7 +208,7 @@ function resolveWorkspaceVersion(crateDir: string, boundary: string): string | n
       }
       let parsed: { workspace?: { package?: { version?: unknown } } };
       try {
-        parsed = parseToml(raw) as { workspace?: { package?: { version?: unknown } } };
+        parsed = parseToml(raw, TOML_OPTIONS) as { workspace?: { package?: { version?: unknown } } };
       } catch (err) {
         throw new WorkspaceManifestParseError(
           `malformed workspace manifest ${manifest}: ${err instanceof Error ? err.message : String(err)}`,
@@ -225,7 +245,7 @@ export function verifyManifestIdentity(
   } catch {
     return null;
   }
-  const canonManifest = containedRealpath(join(canonDir, "Cargo.toml"), canonDir);
+  const canonManifest = containedRealpath(joinPreservingRoot(canonDir, "Cargo.toml"), canonDir);
   if (!canonManifest) return null;
   try {
     if (!lstatSync(canonManifest).isFile()) return null;
@@ -237,7 +257,7 @@ export function verifyManifestIdentity(
   const actualVersion = ident.version ?? (ident.workspaceVersion ? resolveWorkspaceVersion(canonDir, boundary) : null);
   if (actualVersion !== expectedVersion) return null;
 
-  const canonSrc = containedRealpath(join(canonDir, "src"), canonDir);
+  const canonSrc = containedRealpath(joinPreservingRoot(canonDir, "src"), canonDir);
   let srcDir: string | undefined;
   if (canonSrc) {
     try {

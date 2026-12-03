@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use gg_bench::lsp::{Ask, LspOptions, run};
 use gg_bench::run::select_repos;
@@ -154,7 +155,21 @@ impl Fixture {
 #[test]
 fn call_hierarchy_answers_are_named_by_their_definition_and_scored() {
     let f = fixture();
-    let report = run(&f.options(Ask::Calls, &[])).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_gg-bench"))
+        .args(["lsp", "--language", "Python", "--verbose", "--bench"])
+        .arg(&f.bench)
+        .arg("--work")
+        .arg(&f.work)
+        .args(["--", "node"])
+        .arg(&f.server)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = String::from_utf8(output.stdout).unwrap();
     let (first, rest) = report.split_once("\n\n").unwrap();
     assert!(
         first.starts_with("Server: `node ") && first.contains("` (fake-ls 0.1), asked for calls, "),

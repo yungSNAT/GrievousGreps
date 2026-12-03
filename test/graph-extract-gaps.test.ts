@@ -1,26 +1,11 @@
-import { test, describe, before, after, mock } from "node:test";
+import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { extractFile, type ExtractResult } from "../src/graph/extract.js";
-import { parseDepth, warmDepthGrammars } from "../src/graph/depth-parser.js";
+import { parseDepth } from "../src/graph/depth-parser.js";
 import { contentHash } from "../src/util/id.js";
+import { offlineDepthGrammars, symbol } from "./extract-helpers.js";
 
-let restoreFetch: (() => void) | undefined;
-
-before(async () => {
-  const fetchMock = mock.method(globalThis, "fetch", async () => {
-    assert.fail("Graph extraction must work offline");
-  });
-  restoreFetch = () => fetchMock.mock.restore();
-  await warmDepthGrammars(["typescript", "python", "java", "php", "go", "kotlin"]);
-});
-
-after(() => restoreFetch?.());
-
-function symbol(result: ExtractResult, id: string) {
-  const node = result.nodes.find((n) => n.id === id);
-  assert.ok(node, `Missing node ${id}`);
-  return node;
-}
+offlineDepthGrammars(["typescript", "python", "java", "php", "go", "kotlin"]);
 
 function callsFrom(result: ExtractResult, source: string) {
   return result.rawEdges.filter((e) => e.relation === "calls" && e.source === source);
@@ -420,13 +405,35 @@ class Renderer {
         $formatter->prefix();
         $formatter?->suffix();
         self::trimOutput();
+        \App\Text\Formatter::normalise();
+        ($callback())->prepare();
+        ($callback)::reset();
         $callback();
         return \App\text\escape("hello");
     }
 }
 `, "php");
-  assert.deepEqual(callsFrom(result, `${file}#Renderer.render`).map((e) => [e.name, e.viaMember]), [
-    ["prefix", true], ["suffix", true], ["trimOutput", true], ["escape", false],
+  assert.deepEqual(callsFrom(result, `${file}#Renderer.render`).map((e) => [e.name, e.viaMember, e.recvType]), [
+    ["prefix", true, "Formatter"], ["suffix", true, "Formatter"], ["trimOutput", true, "Renderer"],
+    ["normalise", true, "Formatter"], ["prepare", true, undefined], ["reset", true, undefined],
+    ["escape", false, undefined],
+  ]);
+});
+
+test("Go types one-hop method receivers and leaves other expressions untyped", () => {
+  const file = "worker.go";
+  const result = extractFile(file, `package worker
+type Client struct{}
+type Pool struct { client Client }
+type Service struct { client Client; pool Pool }
+func (s *Service) Run() {
+  s.client.Flush()
+  s.pool.client.Reset()
+  (&s.client).Restart()
+}
+`, "go");
+  assert.deepEqual(callsFrom(result, `${file}#Service.Run`).map((e) => [e.name, e.viaMember, e.recvType]), [
+    ["Flush", true, "Client"], ["Reset", true, undefined], ["Restart", true, undefined],
   ]);
 });
 

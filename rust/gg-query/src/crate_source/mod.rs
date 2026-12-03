@@ -6,6 +6,7 @@
 
 mod git;
 mod lockfile;
+mod lockfile_net;
 mod manifest;
 #[cfg(test)]
 mod toml_parity_tests;
@@ -23,6 +24,7 @@ use serde::Serialize;
 
 use git::resolve_git;
 use lockfile::{LockPackage, discover_lockfiles, parse_cargo_lock};
+pub(crate) use lockfile_net::{is_network_path, parse_unc_share, verify_canon_preserving_share};
 use verify::{ResolveOutcome, resolve_path_crate, resolve_registry};
 
 const MAX_RESULTS: usize = 16;
@@ -269,16 +271,38 @@ fn build_match_entry(
     })
 }
 
+fn resolve_repo_canon_with<R, C>(
+    repo: &Path,
+    resolve_dir: R,
+    mut canon_fn: C,
+) -> Result<PathBuf, String>
+where
+    R: FnOnce(&Path) -> std::io::Result<(PathBuf, bool)>,
+    C: FnMut(&Path) -> std::io::Result<PathBuf>,
+{
+    let (safe_repo, _) =
+        resolve_dir(repo).map_err(|e| format!("cannot resolve repo {}: {e}", repo.display()))?;
+    let canon =
+        canon_fn(&safe_repo).map_err(|e| format!("cannot resolve repo {}: {e}", repo.display()))?;
+    verify_canon_preserving_share(repo, canon, canon_fn)
+        .map_err(|e| format!("cannot resolve repo {}: {e}", repo.display()))
+}
+
+fn resolve_repo_canon(repo: &Path) -> Result<PathBuf, String> {
+    resolve_repo_canon_with(repo, crate::safe_io::resolve_dir_allow_same_share, |p| {
+        fs::canonicalize(p)
+    })
+}
+
 /// Resolve a crate's locked source location(s) from `Cargo.lock`.
 pub fn resolve_crate_source(args: &CrateSourceArgs<'_>) -> Result<CrateSourceReport, String> {
     validate_crate_name(args.crate_name)?;
     if let Some(v) = args.version {
         validate_version(v)?;
     }
-    let repo_canon = fs::canonicalize(args.repo)
-        .map_err(|e| format!("cannot resolve repo {}: {e}", args.repo.display()))?;
+    let repo_canon = resolve_repo_canon(args.repo)?;
     let cargo_home = resolve_cargo_home(args.cargo_home)?;
-    let lockfiles = discover_lockfiles(&repo_canon, args.lockfile)?;
+    let lockfiles = discover_lockfiles(args.repo, &repo_canon, args.lockfile)?;
 
     let mut exact_hits: Vec<(LockPackage, PathBuf)> = Vec::new();
     let mut canon_hits: Vec<(LockPackage, PathBuf)> = Vec::new();
@@ -396,3 +420,71 @@ pub fn format_crate_source_json(report: &CrateSourceReport) -> Result<String, St
 
 #[cfg(test)]
 mod unit_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_repo_canon_with;
+    use std::cell::Cell;
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn resolve_repo_canon_handles_same_share_and_rejects_cross_share_before_canonicalize() {
+        let calls = Cell::new(0usize);
+        let canon = |p: &Path| {
+            calls.set(calls.get() + 1);
+            Ok(p.to_path_buf())
+        };
+        let ok = resolve_repo_canon_with(
+            Path::new("//host/share/repo"),
+            |p| Ok((p.to_path_buf(), false)),
+            canon,
+        )
+        .unwrap();
+        assert_eq!(ok, PathBuf::from("//host/share/repo"));
+        assert_eq!(calls.get(), 1);
+
+        let escaped = resolve_repo_canon_with(
+            Path::new("//host/share/repo"),
+            |p| Ok((p.to_path_buf(), false)),
+            |_| Ok(PathBuf::from("//evil/share/repo")),
+        )
+        .unwrap_err();
+        assert!(escaped.contains("resolved outside UNC share"));
+
+        let local_to_unc = resolve_repo_canon_with(
+            Path::new("repo"),
+            |p| Ok((p.to_path_buf(), false)),
+            |_| Ok(PathBuf::from("//evil/share/repo")),
+        )
+        .unwrap_err();
+        assert!(local_to_unc.contains("resolved to network path"));
+
+        let pre_err = resolve_repo_canon_with(
+            Path::new("//host/share/cross-link"),
+            |_| Err(io::Error::new(io::ErrorKind::InvalidInput, "cross-share")),
+            canon,
+        )
+        .unwrap_err();
+        assert!(pre_err.contains("cannot resolve repo"));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn resolve_repo_canon_rejects_local_escape_outside_unc_share() {
+        let err = resolve_repo_canon_with(
+            Path::new("//host/share/repo"),
+            |p| Ok((p.to_path_buf(), false)),
+            |p| {
+                let s = if p == Path::new("//host/share") {
+                    "/host/share"
+                } else {
+                    "/other/repo"
+                };
+                Ok(PathBuf::from(s))
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("resolved outside UNC share"));
+    }
+}

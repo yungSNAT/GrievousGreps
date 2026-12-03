@@ -1,7 +1,7 @@
 import { test, describe, before, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { existsSync, fstatSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, fstatSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 import {
@@ -160,6 +160,52 @@ describe("private filesystem helpers", () => {
     assert.deepEqual(result, { ok: true, value: 9 });
     assert.equal(readFileSync(path, "utf8"), "committed");
     assert.equal(existsSync(lock), false);
+  });
+
+  test("withLock recovers an expired lock whose takeover guard was abandoned", () => {
+    const dir = join(root, "abandoned-takeover");
+    mkdirSync(dir);
+    const path = join(dir, "state.txt");
+    const lock = `${path}.lock`;
+    const guard = `${lock}.steal`;
+    const old = new Date(Date.now() - 60_000);
+    for (const entry of [lock, guard]) {
+      writeFileSync(entry, "abandoned");
+      utimesSync(entry, old, old);
+    }
+
+    const result = withLock(path, () => {
+      assert.ok(readFileSync(lock, "utf8").startsWith(`${process.pid} `));
+      return "recovered";
+    }, 1_000);
+
+    assert.deepEqual(result, { ok: true, value: "recovered" });
+    assert.deepEqual(readdirSync(dir), []);
+  });
+
+  test("withLock leaves a held lock alone when its metadata cannot be read", () => {
+    const path = join(root, "unreadable-lock-metadata");
+    const lock = `${path}.lock`;
+    writeFileSync(lock, "held\n");
+    const realLstatSync = fs.lstatSync;
+    const lstat = mock.method(fs, "lstatSync", (...args: Parameters<typeof realLstatSync>) => {
+      if (args[0] === lock) {
+        throw Object.assign(new Error("simulated failure reading lock metadata"), { code: "EACCES" });
+      }
+      return realLstatSync(...args);
+    });
+
+    try {
+      syncBuiltinESMExports();
+      const result = withLock(path, () => assert.fail("a held lock must not run the callback"), 0);
+      assert.deepEqual(result, { ok: false });
+      assert.equal(lstat.mock.callCount(), 1);
+    } finally {
+      lstat.mock.restore();
+      syncBuiltinESMExports();
+    }
+
+    assert.equal(readFileSync(lock, "utf8"), "held\n");
   });
 
   test("withLock preserves the callback's result and leaves a lock it cannot verify", () => {
