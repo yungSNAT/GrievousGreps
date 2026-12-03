@@ -5,7 +5,7 @@ import { findProgram, spawnSync } from "../util/program.js";
 import { type Stats, lstatSync, readdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isNetworkPath } from "../util/paths.js";
-import { isPathInBase, readCommonGitDir, readGitDirPointer, readSmall, resolvePointerTarget, safeLstat, statOptional, walkSafeRealpath } from "../util/safe-fs.js";
+import { readCommonGitDir, readGitDirPointer, readSmall, resolvePointerTarget, safeLstat, statOptional, walkSafeRealpath } from "../util/safe-fs.js";
 
 /** Directories that are dependency/build output, never source. */
 export const SKIP_DIRS = new Set([
@@ -164,7 +164,9 @@ export function walkDir(
 }
 
 const MAX_GIT_META_ENTRIES = 2048;
-const GIT_META_SUBDIRS = ["info", "objects", "objects/info", "objects/pack"];
+const GIT_META_SUBDIRS = ["info", "objects"];
+// Deepest scanned metadata directory, e.g. objects/info/commit-graphs; anything deeper fails closed.
+const MAX_GIT_META_DEPTH = 3;
 const GIT_FILE_META_NAMES = new Set(["commondir", "config", "config.worktree", "head", "index"]);
 const GIT_CONFIG_META_NAMES = new Set(["config", "config.worktree"]);
 
@@ -273,18 +275,6 @@ function hasUnsafeGitConfig(raw: string, dir: string, worktreeRoot: string): boo
   return false;
 }
 
-function hasSafeAlternates(gitDir: string, safeGitDir: string, raw: string): boolean {
-  const objDir = join(gitDir, "objects");
-  const bases = new Set([gitDir, safeGitDir]);
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const target = resolvePointerTarget(objDir, trimmed, false);
-    if (!target || ![...bases].some((b) => isPathInBase(b, target))) return false;
-  }
-  return true;
-}
-
 function listBoundedMetaEntries(dirPath: string): string[] | null {
   try {
     const entries = readdirSync(dirPath);
@@ -311,16 +301,20 @@ function isSafeTopMetaDir(dir: string, worktreeRoot: string): boolean {
   return true;
 }
 
-function isSafeObjectsInfoEntry(name: string, entry: string, st: Stats, dir: string, safeGitDir: string): boolean {
+// An alternate store brings its own loose objects, packs and nested alternates, so only a blank
+// alternates file is accepted.
+function isSafeObjectsInfoEntry(name: string, entry: string, st: Stats): boolean {
   const lower = name.toLowerCase();
   if (lower === "http-alternates") return false;
   if (lower !== "alternates") return true;
   if (!st.isFile()) return false;
   const raw = readSmall(entry);
-  return raw !== null && hasSafeAlternates(dir, safeGitDir, raw);
+  return raw !== null && raw.trim() === "";
 }
 
-function isSafeMetaSubdir(dir: string, safeGitDir: string, rel: string): boolean {
+// Every leaf under info/ and objects/ (loose objects in objects/xx/ included) must be a real entry:
+// Git can open any of them, for example when it expands a sparse index.
+function isSafeMetaSubdir(dir: string, rel: string): boolean {
   const subDir = join(dir, rel);
   const dirSt = statOptional(subDir);
   if (dirSt === undefined) return true;
@@ -331,7 +325,9 @@ function isSafeMetaSubdir(dir: string, safeGitDir: string, rel: string): boolean
     const entry = join(subDir, name);
     const st = statOptional(entry);
     if (!st || st.isSymbolicLink()) return false;
-    if (rel === "objects/info" && !isSafeObjectsInfoEntry(name, entry, st, dir, safeGitDir)) return false;
+    const childRel = `${rel}/${name}`;
+    if (st.isDirectory() && (childRel.split("/").length > MAX_GIT_META_DEPTH || !isSafeMetaSubdir(dir, childRel))) return false;
+    if (rel.toLowerCase() === "objects/info" && !isSafeObjectsInfoEntry(name, entry, st)) return false;
   }
   return true;
 }
@@ -342,7 +338,7 @@ function isSafeGitMetaDir(gitDir: string, worktreeRoot: string): boolean {
   for (const dir of new Set([gitDir, safeGitDir])) {
     if (!isSafeTopMetaDir(dir, worktreeRoot)) return false;
     for (const rel of GIT_META_SUBDIRS) {
-      if (!isSafeMetaSubdir(dir, safeGitDir, rel)) return false;
+      if (!isSafeMetaSubdir(dir, rel)) return false;
     }
   }
   return true;
