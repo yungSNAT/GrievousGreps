@@ -300,6 +300,8 @@ test("hasSafeGitMetadata rejects unsafe core.worktree targets and malformed entr
     "[core]\n\tworktree = ..\\0",
     "[core]\n\tworktree = ..\\\"",
     "[core]\n\t\"bad\" = 1",
+    "[core]\n\tbare = false\rx",
+    "[core]\n\tbare = false\u2028x",
   ]) {
     writeFileSync(cfgPath, `${origCfg}\n${bad}\n`);
     withFsProbes((_probed, allProbed) => {

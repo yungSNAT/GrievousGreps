@@ -215,9 +215,12 @@ function skipConfigSection(line: string, start: number): { unsafe: boolean; next
 }
 
 function parseGitConfigValue(rest: string): string | null {
-  const match = /^[ \t]*=[ \t]*(.*)$/.exec(rest);
-  if (!match) return null;
-  const src = match[1];
+  const eq = /^[ \t]*=/.exec(rest);
+  if (!eq) return null;
+  let start = eq[0].length;
+  while (rest[start] === " " || rest[start] === "\t") start++;
+  const src = rest.slice(start);
+  if (/[\r\n\u2028\u2029]/.test(src)) return null;
   let out = "";
   let lastNonSpace = 0;
   let inQuote = false;

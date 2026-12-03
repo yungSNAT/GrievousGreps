@@ -102,7 +102,7 @@ export function assertNoUncProbes(probed: string[]): void {
 }
 
 export function gitOk(cwd: string, args: string[]): void {
-  assert.equal(spawnSync("git", args, { cwd, encoding: "utf8" }).status, 0);
+  assert.equal(spawnSync("git", args, { cwd, encoding: "utf8" }).status, 0); // NOSONAR: test fixture runs the developer's git, as every other test does
 }
 
 export function initCleanRepo(root: string, name: string): string {
