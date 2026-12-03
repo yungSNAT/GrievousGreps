@@ -279,7 +279,7 @@ export function readSmall(path: string, max = MAX_SMALL_READ): string | null {
   }
 }
 
-/** `strict` refuses any link target or realpath that may not have decoded losslessly. */
+/** `strict` refuses a path, link target or realpath that may not have decoded losslessly. */
 export function resolvePointerTarget(baseDir: string, target: string, allowMissing = false, strict = false): string | null {
   if (!target || isNetworkPath(target)) return null;
   try {
