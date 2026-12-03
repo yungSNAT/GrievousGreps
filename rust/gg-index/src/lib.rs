@@ -3,6 +3,7 @@
 //! Each stage matches the TypeScript output byte for byte before it is wired in.
 
 pub mod deploy;
+pub mod deploy_glob;
 pub mod extract_cache;
 pub mod fingerprint;
 pub mod json;
