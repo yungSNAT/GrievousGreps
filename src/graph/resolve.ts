@@ -488,23 +488,52 @@ export function resolveEdges(
     );
     return found.length === 1 ? found[0] : undefined;
   };
-  // Go: the method a member call reaches through a receiver of another package's type, or one holding a
-  // function's result, whose type is that function's first result, declared in the function's own package.
-  const goHeldTarget = (e: RawEdge): NodeV1 | undefined => {
+  // Go: the types each struct or interface embeds, by its folder and name, with the file that states them.
+  const goEmbedsOf = new Map<string, { type: string; file: string }[]>();
+  for (const e of rawEdges) {
+    const owner = e.goEmbeds && byId.get(e.source);
+    if (owner) for (const type of e.goEmbeds!) push(goEmbedsOf, `${posix.dirname(toPosixPath(owner.path))}\0${owner.name}`, { type, file: owner.path });
+  }
+  // Go: a type written in `file`, `T` in its own folder and `<import path>.T` in the folder that path names.
+  const goTypeAt = (type: string, file: string): { dir: string; type: string } | undefined => {
+    const dot = type.lastIndexOf(".");
+    const dir = dot < 0 ? posix.dirname(toPosixPath(file)) : goDirFrom(type.slice(0, dot), file);
+    return dir ? { dir, type: type.slice(dot + 1) } : undefined;
+  };
+  // Go: the method `name` of a type, its own or else one an embedded type promotes. Embedded types at one depth
+  // that both have it make the selector ambiguous, which Go rejects, so neither is taken.
+  const goMember = (dir: string, type: string, name: string, file: string, depth = 0): NodeV1 | undefined => {
+    const own = goMethodIn(dir, type, name, file);
+    if (own || depth >= 3) return own;
+    const promoted = new Set((goEmbedsOf.get(`${dir}\0${type}`) ?? []).flatMap((embed) => {
+      const at = goTypeAt(embed.type, embed.file);
+      return at ? (goMember(at.dir, at.type, name, file, depth + 1) ?? []) : [];
+    }));
+    return promoted.size === 1 ? [...promoted][0] : undefined;
+  };
+  // Go: the type a receiver starts as: this package's type by its name, another package's type, or what a
+  // function returns, its first result's type, declared in the function's own package.
+  const goStart = (e: Pick<RawEdge, "recvType" | "goResult" | "goType" | "file">): { dir: string; type: string } | undefined => {
+    if (e.recvType) return goTypeAt(e.recvType, e.file);
     if (e.goType) {
       const dir = goDirFrom(e.goType.specifier, e.file);
-      return dir ? goMethodIn(dir, e.goType.name, e.name!, e.file) : undefined;
+      return dir ? { dir, type: e.goType.name } : undefined;
     }
     const { fn, specifier } = e.goResult!;
     const found = specifier
       ? goPackageFunctions(specifier, fn, e.file)
       : (globalName.get(fn) ?? []).filter((n) => n.kind === "function" && n.path.endsWith(".go") && sameGoPackage(e.file, n.path));
-    const returns = found.length === 1 ? found[0]!.returns : undefined;
-    if (!returns) return undefined;
-    // `T` is in the function's own folder; `<import path>.T` in the folder that path names.
-    const dot = returns.lastIndexOf(".");
-    const dir = dot < 0 ? posix.dirname(toPosixPath(found[0]!.path)) : goDirFrom(returns.slice(0, dot), found[0]!.path);
-    return dir ? goMethodIn(dir, returns.slice(dot + 1), e.name!, e.file) : undefined;
+    return found.length === 1 && found[0]!.returns ? goTypeAt(found[0]!.returns, found[0]!.path) : undefined;
+  };
+  // Go: the method a member call reaches through a receiver of another package's type, one holding a
+  // function's result, or another call's result, each method in the chain typed by its first result.
+  const goHeldTarget = (e: RawEdge): NodeV1 | undefined => {
+    let at = goStart(e.goChain ? { ...e.goChain.start, file: e.file } : e);
+    for (const method of e.goChain?.methods ?? []) {
+      const step = at && goMember(at.dir, at.type, method, e.file);
+      at = step?.returns ? goTypeAt(step.returns, step.path) : undefined;
+    }
+    return at && goMember(at.dir, at.type, e.name!, e.file);
   };
 
   const tsModules = new Map<string, TsModule>();
@@ -711,7 +740,7 @@ export function resolveEdges(
         if (candidates.length === 1) add(e.source, candidates[0].id, "calls", "extracted");
         continue;
       }
-      if (e.goResult || e.goType) {
+      if (e.goResult || e.goType || e.goChain) {
         const hit = goHeldTarget(e);
         if (hit && hit.id !== e.source) add(e.source, hit.id, "calls", "inferred");
         continue;
@@ -762,6 +791,9 @@ export function resolveEdges(
           const ours = crate === undefined || crate === "." ? [] : (ownerMethod.get(`${recvType}.${e.name}`) ?? []).filter((c) => c.path.startsWith(`${crate}/`));
           if (ours.length === 1) hit = { id: ours[0].id, confidence: "likely" };
         }
+        // Go: a type without the method has it when a type it embeds does.
+        const promoted = !hit && recv && e.file.endsWith(".go") ? goMember(posix.dirname(toPosixPath(e.file)), recvType, e.name!, e.file) : undefined;
+        if (promoted) hit = { id: promoted.id, confidence: "inferred" };
         for (const bound of e.rustBounds ?? []) {
           hit ??= typedGrade(resolveTypedMember(bound, e.name!, e.file, ownerMethod, classParents, classTraits, e.argCount), bound);
         }

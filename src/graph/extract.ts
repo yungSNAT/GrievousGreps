@@ -226,6 +226,12 @@ export interface RawEdge {
   /** Go calls with viaMember: the receiver's type is another package's (`l *log.Logger`), so its
    * method is looked for in that package's folder only. */
   goType?: { name: string; specifier: string };
+  /** Go calls with viaMember on another call's result (`pkg.New().With().Log()`): where the
+   * receiver's type starts, and the methods called on it in turn, each step typed by its
+   * method's first result. */
+  goChain?: { start: Pick<RawEdge, "recvType" | "goResult" | "goType">; methods: string[] };
+  /** Go: the types a struct or interface embeds, `T` or `<import path>.T`, whose methods it promotes. */
+  goEmbeds?: string[];
   /** calls without viaMember: which kinds the bare-name match may resolve to.
    * Every other language's bare-name call is always a free function, so this
    * is absent for them (resolve.ts defaults to `["function"]`). R (Phase 4) is
@@ -845,6 +851,8 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
     const tsInterfaceDecl = (ctx.lang === "typescript" || ctx.lang === "tsx") && desc.kind === "interface";
     if (desc.kind === "class" || javaTypeDecl || kotlinTypeDecl || swiftTypeDecl || tsInterfaceDecl)
       edges.push(...heritageEdges(node, id, ctx));
+    const goEmbeds = ctx.lang === "go" && node.type === "type_spec" ? goEmbeddedTypes(node, ctx) : [];
+    if (goEmbeds.length) edges.push({ source: id, relation: "imports", file: ctx.rel, goEmbeds });
     if (ctx.lang === "php") edges.push(...phpAttributeReferenceEdges(node, id, ctx));
     if (ctx.lang === "java") edges.push(...javaAnnotationReferenceEdges(node, id, ctx));
 
@@ -1064,6 +1072,9 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
           const held = ctx.lang === "go" && bound ? goHeld(bound, ctx) : undefined;
           const recvType = held === undefined ? bound : undefined;
           const recvAttr = recvType || ctx.lang !== "python" ? undefined : pythonAttrReceiver(callee.receiver, ctx);
+          const operand = ctx.lang === "go" && callee.viaMember && !callee.receiver ? node.childForFieldName("function")?.childForFieldName("operand") : null;
+          const goChain = operand?.type === "call_expression" ? goChainOf(operand, ctx) : null;
+          if (goChain) callEdge.goChain = goChain;
           if (ctx.lang === "python" && !callee.receiver && (ctx.pythonLocalNames.some((s) => s.has(callee.name))
             || pythonCallHasLocalBinding(node, callee.name))) callEdge.pythonBound = true;
           edges.push(
@@ -2298,13 +2309,7 @@ function describeGo(node: SyntaxNode, ctx: WalkCtx): DefDescriptor | null {
     const name = node.childForFieldName("name")?.text;
     if (!name) return null;
     const body = node.childForFieldName("body");
-    const result = node.childForFieldName("result");
-    const first = result?.type === "parameter_list" ? result.namedChildren[0]?.childForFieldName("type") : result;
-    // A type of this package by its name; another package's (`pkg.T`) by its import path, `<path>.T`.
-    const type = goTypeName(first ?? null) ?? undefined;
-    const dot = type?.indexOf(".") ?? -1;
-    const from = dot < 0 ? undefined : ctx.goImports.get(type!.slice(0, dot));
-    const returns = dot < 0 ? type : from === undefined ? undefined : `${from}.${type!.slice(dot + 1)}`;
+    const returns = goResultType(node, ctx);
     return { name, kind: "function", headerEnd: body ? body.startIndex : node.endIndex, hashNode: node, returns };
   }
 
@@ -2321,6 +2326,7 @@ function describeGo(node: SyntaxNode, ctx: WalkCtx): DefDescriptor | null {
       kind: "method",
       headerEnd: body ? body.startIndex : node.endIndex,
       hashNode: node,
+      returns: goResultType(node, ctx),
     };
   }
 
@@ -2328,7 +2334,7 @@ function describeGo(node: SyntaxNode, ctx: WalkCtx): DefDescriptor | null {
     const name = node.childForFieldName("name")?.text;
     const owner = goInterfaceName(node);
     if (!name || !owner) return null;
-    return { name, kind: "method", headerEnd: node.endIndex, hashNode: node, owner };
+    return { name, kind: "method", headerEnd: node.endIndex, hashNode: node, owner, returns: goResultType(node, ctx) };
   }
 
   // `type Name <shape>` — one type_spec per name (grouped `type ( … )` yields several).
@@ -2345,6 +2351,60 @@ function describeGo(node: SyntaxNode, ctx: WalkCtx): DefDescriptor | null {
   }
 
   return null;
+}
+
+/** A Go type read off the file: this package's by its name, another package's (`pkg.T`) by its import
+ * path, `<path>.T`; undefined for one whose package no import names. */
+function goQualified(type: string | null, ctx: WalkCtx): string | undefined {
+  const dot = type?.indexOf(".") ?? -1;
+  if (dot < 0) return type ?? undefined;
+  const from = ctx.goImports.get(type!.slice(0, dot));
+  return from === undefined ? undefined : `${from}.${type!.slice(dot + 1)}`;
+}
+
+/** The type of a Go function's or method's first result. */
+function goResultType(node: SyntaxNode, ctx: WalkCtx): string | undefined {
+  const result = node.childForFieldName("result");
+  const first = result?.type === "parameter_list" ? result.namedChildren[0]?.childForFieldName("type") : result;
+  return goQualified(goTypeName(first ?? null), ctx);
+}
+
+/** The types a Go struct embeds (a field with no name) or an interface embeds (a type element of one type). */
+function goEmbeddedTypes(spec: SyntaxNode, ctx: WalkCtx): string[] {
+  const shape = spec.childForFieldName("type")!;
+  const fields = shape.type === "struct_type" ? shape.namedChildren.flatMap((list) => list.namedChildren) : [];
+  const elems = shape.type === "interface_type" ? shape.namedChildren : [];
+  const embedded = [
+    ...fields.filter((f) => f.type === "field_declaration" && !f.childForFieldName("name")).map((f) => f.childForFieldName("type")),
+    ...elems.filter((c) => c.type === "type_elem" && c.namedChildren.length === 1).map((c) => c.namedChildren[0]!),
+  ];
+  return embedded.flatMap((type) => goQualified(goTypeName(type), ctx) ?? []);
+}
+
+/** Go: a receiver that is another call's result, as where its type starts and the methods called from
+ * there; null when the start is no type this file can read. */
+function goChainOf(operand: SyntaxNode, ctx: WalkCtx): RawEdge["goChain"] | null {
+  const methods: string[] = [];
+  for (let at = operand; ;) {
+    const fn = at.childForFieldName("function")!;
+    if (fn.type === "identifier") {
+      const held = goHeld(`${at.startIndex}|${fn.text}()`, ctx);
+      return held ? { start: held, methods } : null;
+    }
+    if (fn.type !== "selector_expression") return null;
+    const head = fn.childForFieldName("operand")!;
+    const name = fn.childForFieldName("field")!.text;
+    const specifier = head.type === "identifier" && at.startIndex < (ctx.goLocals.get(head.text) ?? Infinity) ? ctx.goImports.get(head.text) : undefined;
+    if (specifier) return { start: { goResult: { fn: name, specifier } }, methods };
+    methods.unshift(name);
+    if (head.type === "call_expression") {
+      at = head;
+      continue;
+    }
+    const bound = resolveRecvType(goReceiver(head), ctx, at.startIndex);
+    const held = bound ? goHeld(bound, ctx) : null;
+    return bound && held !== null ? { start: held ?? { recvType: bound }, methods } : null;
+  }
 }
 
 /**
