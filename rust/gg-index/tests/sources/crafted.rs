@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use gg_index::sources::{Options, walk_dir};
 
 #[cfg(unix)]
-use crate::support::{Scratch, command};
-use crate::support::{exec, git, scratch, write};
+use crate::support::Scratch;
+use crate::support::{command, exec, git, scratch, write};
 
 const EMPTY_BLOB: [u8; 20] = [
     0xe6, 0x9d, 0xe2, 0x9b, 0xb2, 0xd1, 0xd6, 0x43, 0x4b, 0x8b, 0x29, 0xae, 0x77, 0x5a, 0xd8, 0xb2,
@@ -109,6 +109,31 @@ fn a_network_root_is_refused() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("refusing network path"), "{err}");
+}
+
+/// A link target rooted without a drive is read on the link's own drive, not the process's:
+/// the network link behind it is found whichever drive the process runs on.
+#[cfg(windows)]
+#[test]
+fn a_rooted_link_target_stays_on_the_links_drive() {
+    use std::os::windows::fs::symlink_dir;
+    let base = scratch("rooted-target");
+    symlink_dir(r"\\gg280-absent-host.invalid\share\x", base.join("net")).expect("link");
+    let net = base.join("net");
+    let net = net.to_str().expect("utf-8");
+    let drive = &net[..1];
+    symlink_dir(&net[2..], base.join("root")).expect("link");
+    let other = ('C'..='Z')
+        .map(|d| format!(r"{d}:\"))
+        .find(|p| !p.starts_with(drive) && Path::new(p).exists())
+        .expect("a second drive");
+    let out = command(&base.join("root"), &[])
+        .current_dir(other)
+        .output()
+        .expect("spawn");
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("refusing network symbolic link"), "{err}");
 }
 
 /// A root below a link is checked at its real path, where Git works: `.git` is looked up
