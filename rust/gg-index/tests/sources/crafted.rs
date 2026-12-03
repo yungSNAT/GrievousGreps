@@ -49,7 +49,7 @@ fn sorted(mut files: Vec<PathBuf>) -> Vec<PathBuf> {
 #[test]
 fn a_gitlink_named_dot_dot_never_starts_git_above_the_root() {
     let base = scratch("gitlink-dotdot");
-    let inner = base.join("outer/inner");
+    let inner = base.join("outer").join("inner");
     write(&base, "outer/o.ts", 1);
     write(&inner, "i.ts", 1);
     git(&base.join("outer"), &["init", "-q"]);
@@ -70,7 +70,7 @@ fn a_gitlink_named_dot_dot_never_starts_git_above_the_root() {
 #[test]
 fn backslash_and_absolute_entries_never_leave_the_root() {
     let base = scratch("entries-windows");
-    let root = base.join("a/root");
+    let root = base.join("a").join("root");
     write(&base, "outside/secret.ts", 1);
     write(&root, "ok.ts", 1);
     let junction = std::process::Command::new("cmd")
