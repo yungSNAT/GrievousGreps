@@ -7,6 +7,8 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::program::unverbatim;
+
 /// The most links followed on the way to the root, as `MAX_SYMLINK_HOPS` in
 /// src/util/safe-fs.ts: the next link is a loop, as there.
 const MAX_LINK_HOPS: usize = 16;
@@ -51,7 +53,7 @@ fn drive_prefix(p: &Path) -> PathBuf {
 /// hop by hop, and one whose target is a network path is refused before anything follows it. A
 /// chain of more than [`MAX_LINK_HOPS`] links is a loop. Ok holds `None` when `abs` met no link,
 /// else the walk's `leafOnly`: whether the links were only `abs` itself, or a chain ending there.
-pub(crate) fn refuse_network_links(abs: &Path) -> Result<Option<bool>, String> {
+fn refuse_network_links(abs: &Path) -> Result<Option<bool>, String> {
     let pieces =
         |p: &Path| -> Vec<PathBuf> { p.components().map(|c| c.as_os_str().into()).collect() };
     let mut queue: VecDeque<PathBuf> = pieces(abs).into();
@@ -92,6 +94,40 @@ pub(crate) fn refuse_network_links(abs: &Path) -> Result<Option<bool>, String> {
         queue = pieces(&target).into_iter().chain(rest).collect();
     }
     Ok((hops > 0).then_some(leaf_only))
+}
+
+/// `canonicalWalkRoot`: a root reached through a link is replaced by its real path, so Git
+/// and the `.git` checks see the folder Git works in. A root that is only a link to a
+/// file stays as given. A network root is refused.
+pub(crate) fn canonical_walk_root(abs: &Path) -> Result<PathBuf, String> {
+    let Some(leaf_only) = refuse_network_links(abs)? else {
+        return Ok(abs.to_path_buf());
+    };
+    let real = fs::canonicalize(abs).map_err(|e| {
+        if is_loop(&e) {
+            format!("symbolic link loop: {}", abs.display())
+        } else {
+            format!("broken symbolic link: {}", abs.display())
+        }
+    })?;
+    let real = unverbatim(&real);
+    let broken = |_| format!("broken symbolic link: {}", abs.display());
+    let is_dir = fs::metadata(&real).map_err(broken)?.is_dir();
+    Ok(if is_dir || !leaf_only {
+        real
+    } else {
+        abs.to_path_buf()
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn is_loop(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn is_loop(_: &std::io::Error) -> bool {
+    false
 }
 
 /// The `.git` at `dot`: None when absent, else whether Git may be started on it. A real folder

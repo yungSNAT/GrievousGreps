@@ -1,4 +1,5 @@
 use super::*;
+use crate::source_safety::is_loop;
 
 #[test]
 fn extname_follows_node() {

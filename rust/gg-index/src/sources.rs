@@ -58,10 +58,10 @@ use std::process::{Command, Stdio};
 
 use crate::deploy::deploy_format_of;
 use crate::json::js_number;
-use crate::program::{find_program, fold, real, unverbatim};
+use crate::program::{find_program, fold, real};
 use crate::source_files::parser_claims;
 use crate::source_safety::{
-    is_network_path, real_ancestors, refuse_network_links, safe_child_git, safe_git_context,
+    canonical_walk_root, is_network_path, real_ancestors, safe_child_git, safe_git_context,
 };
 
 /// `SKIP_DIRS`: dependency and build output, never source.
@@ -176,40 +176,6 @@ pub fn resolve(path: &Path) -> Result<PathBuf, String> {
         }
     }
     Ok(out)
-}
-
-/// `canonicalWalkRoot`: a root reached through a link is replaced by its real path, so Git
-/// and the `.git` checks see the folder Git works in. A root that is only a link to a
-/// file stays as given. A network root is refused.
-fn canonical_walk_root(abs: &Path) -> Result<PathBuf, String> {
-    let Some(leaf_only) = refuse_network_links(abs)? else {
-        return Ok(abs.to_path_buf());
-    };
-    let real = fs::canonicalize(abs).map_err(|e| {
-        if is_loop(&e) {
-            format!("symbolic link loop: {}", abs.display())
-        } else {
-            format!("broken symbolic link: {}", abs.display())
-        }
-    })?;
-    let real = unverbatim(&real);
-    let broken = |_| format!("broken symbolic link: {}", abs.display());
-    let is_dir = fs::metadata(&real).map_err(broken)?.is_dir();
-    Ok(if is_dir || !leaf_only {
-        real
-    } else {
-        abs.to_path_buf()
-    })
-}
-
-#[cfg(unix)]
-fn is_loop(e: &std::io::Error) -> bool {
-    e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
-}
-
-#[cfg(not(unix))]
-fn is_loop(_: &std::io::Error) -> bool {
-    false
 }
 
 /// `walkDir`: absolute paths of the repository's files, on the root as given.
