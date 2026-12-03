@@ -10,5 +10,6 @@ pub mod json;
 pub mod program;
 pub mod safe_write;
 pub mod source_files;
+mod source_safety;
 pub mod sources;
 pub mod wiring;

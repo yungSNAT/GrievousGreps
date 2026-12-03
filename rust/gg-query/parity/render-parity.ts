@@ -1,5 +1,5 @@
 /**
- * Records the TypeScript renderings `rust/gg-query/tests/blast_render_parity.rs` compares against.
+ * Records the TypeScript renderings `rust/gg-query/tests/blast_render_parity/` compares against.
  *
  *   TRAIL_INVOKED_AS=trail npx tsx rust/gg-query/parity/render-parity.ts --record rust/gg-query/tests/fixtures/render
  *

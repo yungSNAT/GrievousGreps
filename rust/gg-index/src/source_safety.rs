@@ -1,0 +1,305 @@
+//! The path-safety checks of the source walk (`hasSafeGitMetadata`, `hasSafeChildGit`,
+//! `hasSafeNestedGits`, `hasRealAncestors` in src/ingest/fs.ts and `walkSafeRealpath` in
+//! src/util/safe-fs.ts): what `sources` checks before it follows a link or starts Git.
+
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+/// The most links followed on the way to the root, as `MAX_SYMLINK_HOPS` in
+/// src/util/safe-fs.ts; past it the walk stops checking and the real path reports the loop.
+const MAX_LINK_HOPS: usize = 40;
+
+/// The largest `.git` file read for its `gitdir:` line.
+const MAX_GIT_FILE_BYTES: u64 = 4096;
+
+fn is_sep(b: u8) -> bool {
+    matches!(b, b'/' | b'\\')
+}
+
+/// `isNetworkPath` (src/util/paths.ts): a UNC share, a `\\.\` or `\??\` device path, or an
+/// `smb:`, `cifs:`, `nfs:` or non-local `file:` URL. A local `\\?\C:\` path is not one.
+fn is_network_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let b = raw.trim().as_bytes();
+    if b.len() >= 2 && is_sep(b[0]) && is_sep(b[1]) {
+        let local_verbatim = matches!(
+            b,
+            [_, _, b'?', s, drive, b':', ..]
+                if is_sep(*s) && drive.is_ascii_alphabetic() && b.get(6).is_none_or(|&c| is_sep(c))
+        );
+        return !local_verbatim;
+    }
+    if matches!(b, [s0, b'?', b'?', s3, ..] if is_sep(*s0) && is_sep(*s3)) {
+        return true;
+    }
+    let starts = |p: &str| b.len() >= p.len() && b[..p.len()].eq_ignore_ascii_case(p.as_bytes());
+    ["smb://", "cifs://", "nfs://"].into_iter().any(starts)
+        || (starts("file://") && b.get(7).is_none_or(|&c| !is_sep(c)))
+}
+
+/// `walkSafeRealpath` (src/util/safe-fs.ts), as a check: each link on the way to `abs` is read
+/// hop by hop, and one whose target is a network path is refused before anything follows it.
+pub(crate) fn refuse_network_links(abs: &Path) -> Result<(), String> {
+    let pieces =
+        |p: &Path| -> Vec<PathBuf> { p.components().map(|c| c.as_os_str().into()).collect() };
+    let mut queue: VecDeque<PathBuf> = pieces(abs).into();
+    let mut cur = PathBuf::new();
+    let mut hops = 0;
+    while let Some(seg) = queue.pop_front() {
+        match seg.components().next() {
+            Some(Component::Normal(_)) => {}
+            Some(Component::ParentDir) => {
+                cur.pop();
+                continue;
+            }
+            Some(Component::CurDir) | None => continue,
+            Some(_) => {
+                cur.push(&seg);
+                continue;
+            }
+        }
+        let next = cur.join(&seg);
+        let Ok(target) = fs::read_link(&next) else {
+            cur = next;
+            continue;
+        };
+        hops += 1;
+        if hops > MAX_LINK_HOPS {
+            return Ok(());
+        }
+        if is_network_path(&target) {
+            return Err(format!("refusing network symbolic link: {}", abs.display()));
+        }
+        if target.has_root() {
+            cur = PathBuf::new();
+        }
+        let rest = std::mem::take(&mut queue);
+        queue = pieces(&target).into_iter().chain(rest).collect();
+    }
+    Ok(())
+}
+
+/// The `.git` at `dot`: None when absent, else whether Git may be started on it. A real folder
+/// may; a link may not, nor anything unreadable; a file may when its `gitdir:` line names no
+/// network path.
+fn dot_git_safe(dot: &Path) -> Option<bool> {
+    let meta = match fs::symlink_metadata(dot) {
+        Ok(m) => m,
+        Err(e) => return (e.kind() != io::ErrorKind::NotFound).then_some(false),
+    };
+    if meta.is_dir() {
+        return Some(true);
+    }
+    let text = (meta.is_file() && meta.len() <= MAX_GIT_FILE_BYTES)
+        .then(|| fs::read_to_string(dot).ok())
+        .flatten();
+    Some(text.is_some_and(|t| {
+        t.trim_end()
+            .strip_prefix("gitdir:")
+            .is_some_and(|p| !is_network_path(Path::new(p.trim())))
+    }))
+}
+
+/// `hasSafeGitMetadata`, in part: the `.git` nearest the root, walking up, is safe to start
+/// Git on, and so is every `.git` below the root. Without that, Git is not started and the
+/// file system is walked.
+pub(crate) fn safe_git_context(root: &Path) -> bool {
+    root.ancestors()
+        .find_map(|dir| dot_git_safe(&dir.join(".git")))
+        .unwrap_or(false)
+        && safe_nested_gits(root, MAX_NESTED_GIT_SCAN_DIRS)
+}
+
+/// `hasSafeChildGit`, in part: a real folder whose own `.git` is safe to start Git on.
+pub(crate) fn safe_child_git(abs: &Path) -> bool {
+    fs::symlink_metadata(abs).is_ok_and(|m| m.is_dir())
+        && dot_git_safe(&abs.join(".git")) == Some(true)
+}
+
+/// `MAX_NESTED_GIT_SCAN_DIRS`: folders `safe_nested_gits` reads before it fails closed.
+const MAX_NESTED_GIT_SCAN_DIRS: usize = 100_000;
+
+/// `hasSafeNestedGits`: every folder below `root` holding a `.git` passes `safe_child_git`, as
+/// Git's `--others` scan reads the metadata such a `.git` names before any child check. A
+/// folder this process is denied hides nothing from Git either; any other error, a name that
+/// does not decode (it would be joined as U+FFFD, another path than Git opens) or more than
+/// `max_dirs` folders fails closed.
+fn safe_nested_gits(root: &Path, max_dirs: usize) -> bool {
+    let mut pending = vec![root.to_path_buf()];
+    let mut scanned = 0;
+    while let Some(dir) = pending.pop() {
+        if scanned == max_dirs {
+            return false;
+        }
+        scanned += 1;
+        match nested_dir_safe(root, &dir, &mut pending) {
+            Ok(true) => {}
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// One folder of `safe_nested_gits`: false on an unsafe `.git` or a name that does not
+/// decode; its subfolders other than `.git` are queued.
+fn nested_dir_safe(root: &Path, dir: &Path, pending: &mut Vec<PathBuf>) -> io::Result<bool> {
+    match fs::symlink_metadata(dir.join(".git")) {
+        Ok(_) if dir != root && !safe_child_git(dir) => return Ok(false),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_string_lossy().contains('\u{FFFD}') {
+            return Ok(false);
+        }
+        if name != ".git" && entry.file_type()?.is_dir() {
+            pending.push(entry.path());
+        }
+    }
+    Ok(true)
+}
+
+/// `hasRealAncestors`: each folder between the root and a listed file is a real folder, not a
+/// link, so a tracked path is never opened through a link the tree gained later.
+pub(crate) fn real_ancestors(root: &Path, rel: &str, seen: &mut HashMap<PathBuf, bool>) -> bool {
+    let mut segs: Vec<&str> = rel
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if segs.pop().is_none() || segs.contains(&"..") {
+        return false;
+    }
+    let mut cur = root.to_path_buf();
+    segs.into_iter().all(|seg| {
+        cur.push(seg);
+        *seen
+            .entry(cur.clone())
+            .or_insert_with(|| fs::symlink_metadata(&cur).is_ok_and(|m| m.is_dir()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_paths_are_told_from_local_ones() {
+        for p in [
+            "//server/share",
+            r"\\server\share",
+            r"\/server\share",
+            r"\\.\pipe\x",
+            r"\??\UNC\server\share",
+            "SMB://server/share",
+            "cifs://server/share",
+            "nfs://server/export",
+            "file://server/share",
+        ] {
+            assert!(is_network_path(Path::new(p)), "{p}");
+        }
+        for p in [
+            r"\\?\C:\repo",
+            r"\\?\C:",
+            "file:///tmp/x",
+            "/tmp/x",
+            "C:/repo",
+            "rel/x",
+        ] {
+            assert!(!is_network_path(Path::new(p)), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_git_file_naming_a_network_gitdir_is_unsafe() {
+        let dir = std::env::temp_dir().join(format!("gg-index-dotgit-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        let child = dir.join("child");
+        fs::create_dir_all(&child).expect("mkdir");
+        let dot = child.join(".git");
+        assert_eq!(dot_git_safe(&dot), None);
+        assert!(!safe_child_git(&child));
+        assert!(!safe_child_git(&dir.join("absent")));
+        fs::write(&dot, "gitdir: ../modules/child\n").expect("write");
+        assert_eq!(dot_git_safe(&dot), Some(true));
+        assert!(safe_child_git(&child));
+        for pointer in [
+            "gitdir: //server/share/x\n",
+            "gitdir: \\\\server\\share\\x",
+            "x",
+        ] {
+            fs::write(&dot, pointer).expect("write");
+            assert_eq!(dot_git_safe(&dot), Some(false), "{pointer}");
+            assert!(!safe_git_context(&child), "{pointer}");
+        }
+        fs::write(&dot, vec![b'x'; MAX_GIT_FILE_BYTES as usize + 1]).expect("write");
+        assert_eq!(dot_git_safe(&dot), Some(false));
+        fs::remove_file(&dot).expect("rm");
+        fs::create_dir(&dot).expect("mkdir .git");
+        assert!(!safe_git_context(&child.join("deeper")), "a missing root");
+        fs::create_dir(child.join("deeper")).expect("mkdir");
+        assert!(safe_git_context(&child.join("deeper")));
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn every_git_below_the_root_is_checked_and_the_scan_fails_closed() {
+        let dir = std::env::temp_dir().join(format!("gg-index-nested-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        let child = dir.join("a/child");
+        fs::create_dir_all(child.join(".git")).expect("mkdir");
+        fs::write(dir.join("f"), "x").expect("write");
+        let all = MAX_NESTED_GIT_SCAN_DIRS;
+        assert!(safe_nested_gits(&dir, all));
+        assert!(!safe_nested_gits(&dir, 1), "over the folder bound");
+        assert!(!safe_nested_gits(&dir.join("f"), all), "not a folder");
+        assert!(!safe_nested_gits(&dir.join("absent"), all), "absent");
+        fs::remove_dir(child.join(".git")).expect("rm");
+        fs::write(child.join(".git"), "gitdir: //server/share/x\n").expect("write");
+        assert!(
+            !safe_nested_gits(&dir, all),
+            "network gitdir below the root"
+        );
+        assert!(safe_nested_gits(&child, all), "the root's own .git");
+        fs::remove_file(child.join(".git")).expect("rm");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.join("locked");
+            fs::create_dir_all(locked.join("inner")).expect("mkdir");
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+            let safe = safe_nested_gits(&dir, all);
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("chmod");
+            assert!(safe, "a denied folder hides nothing from Git");
+        }
+        fs::create_dir(dir.join("d\u{fffd}")).expect("mkdir");
+        assert!(!safe_nested_gits(&dir, all), "a name that did not decode");
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_followed_hop_by_hop_and_network_targets_refused() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("gg-index-hops-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(dir.join("real")).expect("mkdir");
+        symlink(dir.join("real"), dir.join("abs")).expect("link");
+        symlink("./x/../abs", dir.join("rel")).expect("link");
+        symlink("loop", dir.join("loop")).expect("link");
+        symlink("smb://server/share", dir.join("net")).expect("link");
+        symlink(dir.join("net"), dir.join("to-net")).expect("link");
+        assert_eq!(refuse_network_links(&dir.join("rel/more")), Ok(()));
+        assert_eq!(refuse_network_links(&dir.join("loop")), Ok(()));
+        let err = refuse_network_links(&dir.join("to-net/repo")).expect_err("network");
+        assert!(err.starts_with("refusing network symbolic link: "), "{err}");
+        let dot = dir.join("real/.git");
+        symlink(dir.join("real"), &dot).expect("link");
+        assert_eq!(dot_git_safe(&dot), Some(false));
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
+}

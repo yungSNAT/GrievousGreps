@@ -21,7 +21,8 @@ if (!file) {
 const source = readFileSync(new URL("../../../src/blast/blast.ts", import.meta.url), "utf8");
 const literal = /^const TEST_PATH = \/(.+)\/([a-z]*);$/m.exec(source);
 if (!literal) throw new Error("TEST_PATH literal not found in src/blast/blast.ts");
-const testPath = new RegExp(literal[1], literal[2]);
+// The pattern is the TEST_PATH literal of this repository's own source, not outside input.
+const testPath = new RegExp(literal[1], literal[2]); // nosemgrep
 
 const table = JSON.parse(readFileSync(file, "utf8")) as {
   short: [string, unknown][];
