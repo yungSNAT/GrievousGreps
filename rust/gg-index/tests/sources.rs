@@ -546,3 +546,39 @@ fn a_missing_root_fails() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("nothing-here"));
 }
+
+/// Network paths: a root reached through a link whose target, at any hop, is a network path
+/// is refused before the link is followed, as `canonicalWalkRoot` refuses it.
+#[cfg(unix)]
+#[test]
+fn a_root_linked_to_a_network_path_is_refused() {
+    use std::os::unix::fs::symlink;
+    let base = scratch("root-unc");
+    symlink("//server/share/repo", base.join("mid")).expect("link");
+    let link = base.join("root");
+    symlink("./sub/../mid", &link).expect("link");
+    let out = exec(&link, &[]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("refusing network symbolic link"), "{err}");
+}
+
+/// Links: a tracked path under a folder that has since become a link is left out, as
+/// `hasRealAncestors` leaves it out, rather than opened through the link.
+#[cfg(unix)]
+#[test]
+fn a_tracked_path_under_a_folder_now_a_link_is_left_out() {
+    use std::os::unix::fs::symlink;
+    let base = scratch("ancestor-link");
+    let outside = base.join("outside");
+    write(&outside, "secret.ts", 1);
+    let root = base.join("root");
+    write(&root, "a.ts", 1);
+    write(&root, "d/secret.ts", 1);
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "--", "a.ts", "d"]);
+    fs::remove_dir_all(root.join("d")).expect("rm");
+    symlink(&outside, root.join("d")).expect("link");
+    assert_eq!(rels(&root, &[]), ["a.ts"]);
+    assert_eq!(rels(&root, &["--follow-nested-repos"]), ["a.ts"]);
+}
