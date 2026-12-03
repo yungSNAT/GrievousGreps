@@ -1,6 +1,8 @@
 import { mock, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import fs, { symlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import fs, { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import type { ParsedSkill } from "../src/skills/types.js";
 
@@ -97,4 +99,16 @@ export function assertNoUncProbes(probed: string[]): void {
     false,
     `unexpected UNC probes: ${JSON.stringify(probed)}`,
   );
+}
+
+export function gitOk(cwd: string, args: string[]): void {
+  assert.equal(spawnSync("git", args, { cwd, encoding: "utf8" }).status, 0);
+}
+
+export function initCleanRepo(root: string, name: string): string {
+  const repo = join(root, name);
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, "ok.ts"), "export const ok = 1;\n");
+  gitOk(repo, ["init", "-q"]);
+  return repo;
 }
