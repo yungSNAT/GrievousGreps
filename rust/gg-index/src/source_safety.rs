@@ -248,8 +248,8 @@ fn nested_dir_safe(root: &Path, dir: &Path, pending: &mut Vec<PathBuf>) -> io::R
 /// pushes, or None when the path is refused, before anything is read.
 ///
 /// Refused everywhere, as `hasRealAncestors` refuses them: an empty path, a NUL, a rooted or
-/// network path, and a `..` or drive (`C:`) segment. Refused on Windows, where Git never
-/// writes such a name: a `\`, which Windows (and `path.resolve`) reads as a separator, so a
+/// network path, and a `..` or drive (`C:`) segment. Refused on Windows, where Git for Windows
+/// never checks out such a name: a `\`, which Windows (and `path.resolve`) reads as a separator, so a
 /// segment holding one can be rooted, a UNC share or a device path that replaces the root
 /// when pushed; an empty or `.` segment, which Windows collapses so that the path no
 /// longer has the segments checked; and a segment `safe_component` refuses. Elsewhere `\`
