@@ -178,8 +178,6 @@ test("a Rust self.method() reaches its own impl block's method when another impl
 test("a Rust self.method() in a trait impl is not taken to be its block's own when an inherent impl defines it", () => {
   assert.deepEqual(rustCalls(FILES, "src/value.rs#take_char~3"), []);
 });
-<<<<<<< Updated upstream
-=======
 
 const MEASURE = `pub trait Measure {
     fn len(&self) -> usize;
@@ -226,4 +224,3 @@ test("a trait impl's self.method() is not its block's own when the type's inhere
   assert.deepEqual(rustCalls(files, "src/measure.rs#is_empty~2"), []);
   assert.deepEqual(rustCalls(files, "src/measure.rs#is_empty~3"), []);
 });
->>>>>>> Stashed changes
