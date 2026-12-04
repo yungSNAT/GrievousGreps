@@ -88,6 +88,8 @@ export interface TsModule {
   stars: string[];
   /** `export { a as b }`, `export default a`. */
   exports: { exported: string; local: string }[];
+  /** `const O = { a, b: c }` at the top of the module: O's keys and the names they hold. */
+  objects?: { local: string; key: string; value: string }[];
 }
 
 export interface PythonExports {
@@ -481,6 +483,8 @@ export interface WalkCtx {
   bindings: FileBindings; // variable/field -> type, for receiver-type lookups
   enclosingClass: string | null; // nearest enclosing class (py/ts `self`/`this`)
   goReceiverVar: string | null; // Go receiver var, e.g. `w` in `func (w *Worker)`
+  /** Python: the name a method's first parameter gives the instance, whatever it is (`__self`). */
+  pythonSelf?: string | null;
   importedSymbols: ReadonlyMap<string, { name: string; specifier: string }>;
   /** Python only: local name → the dotted module path it may bind, from
    * `import a.b as x` / `from a.b import c [as x]`. A call through such a name
@@ -872,6 +876,7 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
       parentId: id,
       enclosingClass,
       goReceiverVar: isGoMethod ? goReceiverVarOf(node) : ctx.goReceiverVar,
+      pythonSelf: ctx.lang === "python" && (desc.kind === "function" || desc.kind === "method") ? pythonSelfOf(node, desc.kind, ctx.pythonSelf) : ctx.pythonSelf,
       goLocals: ctx.lang === "go" && (desc.kind === "function" || desc.kind === "method") ? collectGoLocals(node) : ctx.goLocals,
       importedSymbols:
         desc.kind === "function" || desc.kind === "method"
@@ -1488,6 +1493,8 @@ function tsSpecifier(source: SyntaxNode | null): string | null {
 function collectTsModule(root: SyntaxNode): TsModule | null {
   const out: TsModule = { imports: [], reexports: [], stars: [], exports: [] };
   for (const node of root.namedChildren) {
+    const statement = node.type === "export_statement" ? node.childForFieldName("declaration") : node;
+    if (statement?.type === "lexical_declaration" && statement.children[0]!.type === "const") collectTsObjects(statement, out);
     if (node.type === "import_statement") {
       const specifier = tsSpecifier(node.childForFieldName("source"));
       const clause = node.namedChildren.find((c) => c.type === "import_clause");
@@ -1536,6 +1543,23 @@ function collectTsModule(root: SyntaxNode): TsModule | null {
     }
   }
   return out.imports.length || out.reexports.length || out.stars.length || out.exports.length ? out : null;
+}
+
+/** `const O = { a, b: c }`: each key, and the name it holds, which a call `O.b()` reaches. */
+function collectTsObjects(declaration: SyntaxNode, out: TsModule): void {
+  for (const item of declaration.namedChildren) {
+    const local = item.childForFieldName("name");
+    const value = item.childForFieldName("value");
+    if (local?.type !== "identifier" || value?.type !== "object") continue;
+    for (const prop of value.namedChildren) {
+      const key = prop.type === "pair" ? prop.childForFieldName("key")! : prop;
+      const held = prop.type === "pair" ? prop.childForFieldName("value")! : prop;
+      const named = key.type === "property_identifier" || key.type === "shorthand_property_identifier";
+      if (named && (held.type === "identifier" || held.type === "shorthand_property_identifier")) {
+        (out.objects ??= []).push({ local: local.text, key: key.text, value: held.text });
+      }
+    }
+  }
 }
 
 /** The names before a call's last one, if it is a plain dotted name: `a.b.f` is [a, b]. */
@@ -2251,6 +2275,16 @@ function describe(node: SyntaxNode, ctx: WalkCtx): DefDescriptor | null {
     return { name: nameNode.text, kind: "method", headerEnd: node.endIndex, hashNode: node, owner };
   }
 
+  // TS: a class field holding a function (`request = (…) => …`) is a method of the class, so
+  // the calls in its body have a caller and `this.request()` has a node to land on.
+  if ((ctx.lang === "typescript" || ctx.lang === "tsx") && node.type === "public_field_definition") {
+    const value = node.childForFieldName("value");
+    const nameNode = node.childForFieldName("name");
+    if (value && FUNCTION_VALUE_TYPES.has(value.type) && (nameNode?.type === "property_identifier" || nameNode?.type === "private_property_identifier")) {
+      return { name: nameNode.text, kind: "method", headerEnd: value.childForFieldName("body")!.startIndex, hashNode: node };
+    }
+  }
+
   const mapped = ctx.kinds[node.type];
   if (mapped) {
     const name = node.childForFieldName("name")?.text;
@@ -2419,6 +2453,19 @@ function goChainOf(operand: SyntaxNode, ctx: WalkCtx): RawEdge["goChain"] | null
     const held = bound ? goHeld(bound, ctx) : null;
     return bound && held !== null ? { start: held ?? { recvType: bound }, methods } : null;
   }
+}
+
+const PY_NAMED_PARAMS: ReadonlySet<string> = new Set(["typed_parameter", "default_parameter", "typed_default_parameter"]);
+
+/** Python: the name the instance has in a definition's body. A method's first parameter binds it, whatever its
+ * name, except in a `staticmethod`; a nested function sees its method's unless a parameter of its own hides it. */
+function pythonSelfOf(node: SyntaxNode, kind: Kind, outer: string | null | undefined): string | null {
+  // A splat (`*args`) keeps its star, so it is never taken for the instance.
+  const params = node.childForFieldName("parameters")!.namedChildren
+    .map((p) => (PY_NAMED_PARAMS.has(p.type) ? p.namedChildren[0]! : p).text);
+  if (kind === "function") return outer && !params.includes(outer) ? outer : null;
+  const decorators = node.parent?.type === "decorated_definition" ? node.parent.namedChildren.filter((c) => c.type === "decorator") : [];
+  return decorators.some((d) => d.text === "@staticmethod") ? null : (params[0] ?? null);
 }
 
 /**
@@ -3292,8 +3339,10 @@ function heritageEdges(node: SyntaxNode, classId: string, ctx: WalkCtx): RawEdge
   if (ctx.lang === "python") {
     const supers = node.childForFieldName("superclasses"); // argument_list
     for (const c of supers?.namedChildren ?? []) {
-      if (c.type === "identifier") {
-        edges.push({ source: classId, relation: "extends", name: c.text, file: ctx.rel });
+      // A generic base, `Field[str]`, is the class it subscripts.
+      const base = c.type === "subscript" ? c.childForFieldName("value")! : c;
+      if (base.type === "identifier") {
+        edges.push({ source: classId, relation: "extends", name: base.text, file: ctx.rel });
       }
     }
     return edges;

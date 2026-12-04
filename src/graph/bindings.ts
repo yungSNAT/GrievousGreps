@@ -244,7 +244,7 @@ export function goLiteralScope(node: SyntaxNode): string {
   return `@${node.startIndex}`;
 }
 
-type RecvCtx = Pick<WalkCtx, "scope" | "goLiterals" | "enclosingClass" | "goReceiverVar" | "lang" | "bindings" | "rSuperClass">;
+type RecvCtx = Pick<WalkCtx, "scope" | "goLiterals" | "enclosingClass" | "goReceiverVar" | "pythonSelf" | "lang" | "bindings" | "rSuperClass">;
 
 /** Resolves a call site's receiver text (from `calleeName`) to a bound type
  * name, given the enclosing walk state. `self`/`cls`/`this`/the Go receiver
@@ -262,6 +262,7 @@ export function resolveRecvType(
   if (!receiver) return undefined;
   if (receiver === "self" || receiver === "cls" || receiver === "this") return ctx.enclosingClass ?? undefined;
   if (receiver === "super") return ctx.rSuperClass ?? undefined;
+  if (ctx.lang === "python" && receiver === ctx.pythonSelf && ctx.enclosingClass) return ctx.enclosingClass;
   if (ctx.lang === "go" && receiver.includes(".")) return goFieldType(receiver, ctx, at);
   // A func literal's parameter or local in scope at the call hides the receiver and the enclosing scopes' names.
   const literal = ctx.lang === "go" && at !== undefined ? ctx.bindings.goAt(ctx.scope, ctx.goLiterals, receiver, at) : undefined;
