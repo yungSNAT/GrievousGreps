@@ -507,12 +507,12 @@ export function resolveEdges(
     let level = [{ dir, type }];
     let hidden = false;
     for (let depth = 0; depth <= 3 && level.length; depth++) {
-      const shapes = level.map((t) => goShapes.get(`${t.dir}\0${t.type}`));
+      const shapes = level.map((t) => goShapes.get(`${t.dir}\0${t.type}`) ?? []);
       const found = new Set(level.flatMap((t) => goMethodsIn(t.dir, t.type, name, file)));
-      const field = shapes.some((held) => held?.some((s) => s.shape.fields.includes(name)));
+      const field = shapes.some((held) => held.some((s) => s.shape.fields.includes(name)));
       if (found.size || field) return found.size === 1 && !field ? [...found][0] : undefined;
-      if (hidden || shapes.includes(undefined)) return undefined;
-      const held = shapes.flatMap((s) => s ?? []);
+      if (hidden || shapes.some((held) => !held.length)) return undefined;
+      const held = shapes.flat();
       const next = held.flatMap((s) => s.shape.embeds.map((embed) => goTypeAt(embed, s.file)));
       hidden = held.some((s) => s.shape.unread) || next.includes(undefined);
       level = next.flatMap((t) => t ?? []);
