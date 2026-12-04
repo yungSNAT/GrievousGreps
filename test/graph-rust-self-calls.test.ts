@@ -178,3 +178,52 @@ test("a Rust self.method() reaches its own impl block's method when another impl
 test("a Rust self.method() in a trait impl is not taken to be its block's own when an inherent impl defines it", () => {
   assert.deepEqual(rustCalls(FILES, "src/value.rs#take_char~3"), []);
 });
+<<<<<<< Updated upstream
+=======
+
+const MEASURE = `pub trait Measure {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool;
+}
+
+impl Measure for Bag {
+    fn len(&self) -> usize {
+        1
+    }
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl Measure for &Bag {
+    fn len(&self) -> usize {
+        2
+    }
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+`;
+
+const BAG = `pub struct Bag(Vec<u8>);
+`;
+const BAG_LEN = `${BAG}
+impl Bag {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+`;
+
+test("a trait impl's self.method() takes its own block's when every impl of the type is a trait impl in the file", () => {
+  const files = { "src/measure.rs": MEASURE, "src/bag.rs": BAG };
+  assert.deepEqual(rustCalls(files, "src/measure.rs#is_empty~2"), ["src/measure.rs#len~2"]);
+  assert.deepEqual(rustCalls(files, "src/measure.rs#is_empty~3"), ["src/measure.rs#len~3"]);
+});
+
+test("a trait impl's self.method() is not its block's own when the type's inherent impl in another file defines it", () => {
+  const files = { "src/measure.rs": MEASURE, "src/bag.rs": BAG_LEN };
+  assert.deepEqual(rustCalls(files, "src/measure.rs#is_empty~2"), []);
+  assert.deepEqual(rustCalls(files, "src/measure.rs#is_empty~3"), []);
+});
+>>>>>>> Stashed changes

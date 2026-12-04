@@ -762,9 +762,10 @@ export function resolveEdges(
           const ours = crate === undefined || crate === "." ? [] : (ownerMethod.get(`${recvType}.${e.name}`) ?? []).filter((c) => c.path.startsWith(`${crate}/`));
           if (ours.length === 1) hit = { id: ours[0].id, confidence: "likely" };
         }
-        // Several impls of the type in this file define the name: `self.f()` takes its own block's.
+        // Several impls of the type in this file define the name: `self.f()` takes its own block's,
+        // when every namesake is in this file, so the extractor's check for an inherent one saw them all.
         const namesakes = ownerMethod.get(`${recvType}.${e.name}`);
-        if (hit === "ambiguous" && e.rustSelfImpl && namesakes) {
+        if (hit === "ambiguous" && e.rustSelfImpl && namesakes?.every((c) => c.path === e.file)) {
           const [from, to] = e.rustSelfImpl;
           const mine = namesakes.filter((c) => {
             const [start, end] = c.span.match(/\d+/g)!.map(Number);
