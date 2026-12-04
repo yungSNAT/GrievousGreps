@@ -5,8 +5,8 @@
 //! Safety properties, each with a test in `tests/sources/` or `source_safety.rs`:
 //! - Containment: every path listed is under the root; a path Git or the walk yields
 //!   outside it is dropped, and the output directory is left out whether `--out-dir`
-//!   spells it through a linked root or through the target's real path (stricter than
-//!   TypeScript, which compares only lexically).
+//!   spells it through a linked root or through the target's real path, compared as text
+//!   (TypeScript compares only the first), so no link on the output path is read.
 //! - Links: only the root itself is unwrapped when it is a link to a folder; inside the
 //!   tree a link is never followed (Git's entries are `lstat`ed, the walk takes only real
 //!   files and folders), and a tracked path under a folder that is now a link is left out.
@@ -484,17 +484,13 @@ pub fn list_source_stats(
     let selected: Option<HashSet<String>> = (!opts.extensions.is_empty())
         .then(|| opts.extensions.iter().map(|e| norm_ext(e)).collect());
     let abs_out = resolve(out_dir)?;
-    let canon_out = match abs_out.strip_prefix(&requested) {
-        Ok(rel) => Some(canon_root.join(rel)),
-        Err(_) => real(&abs_out),
-    };
+    // Compared as text, as TypeScript compares it: a link on the output path is never read.
+    let canon_out = abs_out
+        .strip_prefix(&requested)
+        .map_or_else(|_| abs_out.clone(), |rel| canon_root.join(rel));
     let stat = |abs: PathBuf| -> Option<SourceStat> {
         let rel_path = abs.strip_prefix(&requested).ok()?;
-        if abs.starts_with(&abs_out)
-            || canon_out
-                .as_deref()
-                .is_some_and(|out| canon_root.join(rel_path).starts_with(out))
-        {
+        if abs.starts_with(&abs_out) || canon_root.join(rel_path).starts_with(&canon_out) {
             return None;
         }
         let text = abs.to_str()?;

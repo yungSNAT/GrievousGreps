@@ -220,6 +220,27 @@ fn a_linked_root_excludes_an_output_folder_by_its_real_path() {
     assert_eq!(run(), want, "through git ls-files");
 }
 
+/// The output folder is compared as text, as TypeScript compares it: a link the repository
+/// holds on the `--out-dir` path is never followed, so it cannot pull its target out.
+#[cfg(unix)]
+#[test]
+fn a_linked_output_folder_is_compared_as_text() {
+    let base = scratch("outlink");
+    let real = base.join("real");
+    write(&real, "src/a.ts", 1);
+    std::os::unix::fs::symlink("src", real.join("graft")).expect("link");
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&real, &link).expect("link");
+    let out = Command::new(env!("CARGO_BIN_EXE_gg-index"))
+        .args(["sources", "--root"])
+        .arg(&link)
+        .arg("--out-dir")
+        .arg(real.join("graft"))
+        .output()
+        .expect("spawn");
+    assert_eq!(parse_rows(out), ["src/a.ts"]);
+}
+
 /// An unreadable folder fails the walk outside Git, as `readdirSync` throws in TypeScript.
 #[cfg(unix)]
 #[test]
