@@ -1890,10 +1890,17 @@ function collectGoLocals(definition: SyntaxNode): Map<string, number> {
 }
 
 /** A Go receiver's binding that only resolve.ts can type: a call's result (`<at>|New()`,
- * `<at>|log.New()`, from bindings.ts's goCallResult) or another package's type (`log.Logger`).
+ * `<at>|log.New()`, or a chain `<at>|New().With()`, from bindings.ts's goCallResult) or another package's type (`log.Logger`).
  * Undefined for this package's own type; null when the name it rests on is no import, or a local
  * declared before `at` (or anywhere in this function, for a type) hides it. */
-function goHeld(bound: string, ctx: WalkCtx): Pick<RawEdge, "goResult" | "goType"> | null | undefined {
+function goHeld(bound: string, ctx: WalkCtx): Pick<RawEdge, "goResult" | "goType" | "goChain"> | null | undefined {
+  // A chain `<at>|New().With()` starts at its first call and goes on through the methods.
+  const [first, ...methods] = bound.endsWith("()") ? bound.slice(0, -2).split("().") : [bound];
+  const start = goHeldStart(methods.length ? `${first}()` : bound, ctx);
+  return start && methods.length ? { goChain: { start, methods } } : start;
+}
+
+function goHeldStart(bound: string, ctx: WalkCtx): Pick<RawEdge, "goResult" | "goType"> | null | undefined {
   if (bound.endsWith("()")) {
     const [at, call] = bound.split("|");
     const [pkg, fn] = call!.slice(0, -2).split(".");
@@ -2463,6 +2470,7 @@ function goChainOf(operand: SyntaxNode, ctx: WalkCtx): RawEdge["goChain"] | null
     }
     const bound = resolveRecvType(goReceiver(head), ctx, at.startIndex);
     const held = bound ? goHeld(bound, ctx) : null;
+    if (held?.goChain) return { start: held.goChain.start, methods: [...held.goChain.methods, ...methods] };
     return bound && held !== null ? { start: held ?? { recvType: bound }, methods } : null;
   }
 }
