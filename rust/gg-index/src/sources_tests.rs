@@ -96,6 +96,21 @@ fn an_entry_is_split_once_and_never_leaves_the_root() {
     fs::remove_dir_all(&root).expect("clean up");
 }
 
+/// Windows trims a trailing space or dot from the last name it opens, so `d ` is checked as
+/// `d` and `y.ts.` is opened as `y.ts`: an entry naming either is refused.
+#[cfg(windows)]
+#[test]
+fn a_segment_windows_would_trim_is_refused() {
+    let root = std::env::temp_dir().join(format!("gg-index-trim-{}", std::process::id()));
+    drop(fs::remove_dir_all(&root));
+    fs::create_dir_all(root.join("a/d")).expect("mkdir");
+    for bad in ["a/d /y.ts", "a/d./y.ts", "a/y.ts ", "a/y.ts.", "a/y.ts. "] {
+        assert_eq!(listed(&root, bad), None, "{bad:?}");
+    }
+    assert!(listed(&root, "a/d/y.ts").is_some());
+    fs::remove_dir_all(&root).expect("clean up");
+}
+
 #[test]
 fn stage_records_collapse_and_skip_what_is_not_a_record() {
     let out = "H 100644 aa 1\ta.ts\0x\0Hx\0H 100644 no-tab\0? \0? nested/\0\

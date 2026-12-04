@@ -29,8 +29,9 @@
 //!   its path, as `readdirSync` throws in TypeScript.
 //! - Names that are not UTF-8: Node decodes each folder entry lossily (U+FFFD) and opens
 //!   that spelling, which can be a sibling's name or a link. The port passes such a name
-//!   over and opens every name by its own spelling. Below a Git root any name containing U+FFFD keeps Git from starting, so the file system
-//!   is walked, as `hasSafeNestedGits` makes TypeScript walk it.
+//!   over and opens every name by its own spelling; on Windows it also passes over a name
+//!   `safe_component` refuses. Below a Git root any name containing U+FFFD keeps Git from
+//!   starting, so the file system is walked, as `hasSafeNestedGits` makes TypeScript walk it.
 //!
 //! Known Windows gaps (deferred to the Windows pass; CI parity tests Linux source
 //! discovery against TypeScript; `program.rs` handles `node_modules/.bin` case folding):
@@ -58,7 +59,7 @@ use crate::program::{find_program, fold, real};
 use crate::source_files::parser_claims;
 use crate::source_safety::{
     canonical_walk_root, is_network_path, listed_segments, real_ancestors, safe_child_git,
-    safe_git_context,
+    safe_component, safe_git_context,
 };
 
 /// `SKIP_DIRS`: dependency and build output, never source.
@@ -407,8 +408,8 @@ fn walk_filesystem(dir: &Path, includes: &HashSet<&str>) -> Result<Vec<PathBuf>,
             continue;
         };
         // The name typed is the name opened: one that is not UTF-8, whose lossy spelling Node
-        // would open instead, is passed over.
-        let Some(n) = name.to_str() else {
+        // would open instead, is passed over, and on Windows one `safe_component` refuses.
+        let Some(n) = name.to_str().filter(|n| safe_component(n)) else {
             continue;
         };
         let full = at.join(n);

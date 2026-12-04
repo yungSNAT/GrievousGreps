@@ -41,6 +41,13 @@ pub(crate) fn is_network_path(path: &Path) -> bool {
         || (starts("file://") && b.get(7).is_none_or(|&c| !is_sep(c)))
 }
 
+/// Whether Windows opens a path component as the name it is spelt with; always true
+/// elsewhere. Win32 trims a trailing space or dot from the last component, so a check would
+/// read another file than a longer path through that name reaches.
+pub(crate) fn safe_component(name: &str) -> bool {
+    !cfg!(windows) || !name.ends_with([' ', '.'])
+}
+
 /// The `C:` of a Windows path, else empty.
 fn drive_prefix(p: &Path) -> PathBuf {
     match p.components().next() {
@@ -62,6 +69,9 @@ fn refuse_network_links(abs: &Path) -> Result<Option<bool>, String> {
     let mut leaf_only = false;
     while let Some(seg) = queue.pop_front() {
         match seg.components().next() {
+            Some(Component::Normal(name)) if !safe_component(&name.to_string_lossy()) => {
+                return Err(format!("refusing path component: {}", abs.display()));
+            }
             Some(Component::Normal(_)) => {}
             Some(Component::ParentDir) => {
                 cur.pop();
@@ -187,8 +197,8 @@ fn nested_dir_safe(root: &Path, dir: &Path, pending: &mut Vec<PathBuf>) -> io::R
     }
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let name = entry.file_name();
-        if name.to_string_lossy().contains('\u{FFFD}') {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.contains('\u{FFFD}') || !safe_component(&name) {
             return Ok(false);
         }
         if name != ".git" && entry.file_type()?.is_dir() {
@@ -205,9 +215,10 @@ fn nested_dir_safe(root: &Path, dir: &Path, pending: &mut Vec<PathBuf>) -> io::R
 /// network path, and a `..` or drive (`C:`) segment. Refused on Windows, where Git never
 /// writes such a name: a `\`, which Windows (and `path.resolve`) reads as a separator, so a
 /// segment holding one can be rooted, a UNC share or a device path that replaces the root
-/// when pushed; and an empty or `.` segment, which Windows collapses so that the path no
-/// longer has the segments checked. Elsewhere `\` is a name character and empty and `.`
-/// segments are dropped, as `path.resolve` drops them.
+/// when pushed; an empty or `.` segment, which Windows collapses so that the path no
+/// longer has the segments checked; and a segment `safe_component` refuses. Elsewhere `\`
+/// is a name character and empty and `.` segments are dropped, as `path.resolve` drops
+/// them.
 pub(crate) fn listed_segments(rel: &str) -> Option<Vec<&str>> {
     let listed = Path::new(rel);
     let drive = |s: &str| matches!(s.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
@@ -221,7 +232,7 @@ pub(crate) fn listed_segments(rel: &str) -> Option<Vec<&str>> {
     }
     let mut segs = Vec::new();
     for s in rel.split('/') {
-        if s == ".." || drive(s) || (cfg!(windows) && collapsed(s)) {
+        if s == ".." || drive(s) || (cfg!(windows) && (collapsed(s) || !safe_component(s))) {
             return None;
         }
         if !collapsed(s) {
@@ -415,6 +426,21 @@ mod tests {
             "Git never writes a backslash"
         );
         fs::remove_dir_all(&root).expect("clean up");
+    }
+
+    /// Windows trims a trailing space or dot from the last name of a path, so `read_link` on
+    /// `d ` reads `d`, whilst a longer path still passes through the link `d `.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_windows_would_trim_is_refused_before_it_is_read() {
+        let dir = temp_root("gg-index-trim-win");
+        let link = PathBuf::from(format!(r"\\?\{}", dir.join("d ").display()));
+        std::os::windows::fs::symlink_dir(dir.join("a"), &link).expect("link");
+        let got = refuse_network_links(&dir.join("d ").join("sub"));
+        fs::remove_dir(&link).expect("rm link");
+        fs::remove_dir_all(&dir).expect("clean up");
+        let err = got.expect_err("trailing space");
+        assert!(err.starts_with("refusing path component: "), "{err}");
     }
 
     #[cfg(windows)]

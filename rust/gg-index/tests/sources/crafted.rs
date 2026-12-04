@@ -97,6 +97,25 @@ fn backslash_and_absolute_entries_never_leave_the_root() {
     );
 }
 
+/// Windows trims a trailing space or dot from the last name of a path, so a file named
+/// `s.ts ` would be statted through a link named `s.ts`: such a name is passed over. The
+/// real `s.ts ` is over the size bound, so only the link's small target could list it.
+#[cfg(windows)]
+#[test]
+fn a_name_windows_would_trim_is_passed_over() {
+    let base = scratch("trimmed-name");
+    write(&base, "outside/secret.ts", 25);
+    let root = base.join("root");
+    write(&root, "a.ts", 1);
+    let verbatim = PathBuf::from(format!(r"\\?\{}", root.join("s.ts ").display()));
+    fs::write(&verbatim, vec![b'x'; 1_000_001]).expect("write");
+    std::os::windows::fs::symlink_file(base.join("outside/secret.ts"), root.join("s.ts"))
+        .expect("link");
+    let got = walk_dir(&root, &Options::default()).expect("walk");
+    fs::remove_file(&verbatim).expect("rm");
+    assert_eq!(got, [root.join("a.ts")]);
+}
+
 /// A root named as a network path is refused as `canonicalWalkRoot` refuses it.
 #[test]
 fn a_network_root_is_refused() {
