@@ -802,6 +802,17 @@ export function resolveEdges(
         // Go: a type without the method has it when a type it embeds does.
         const promoted = !hit && recv && e.file.endsWith(".go") ? goMember(posix.dirname(toPosixPath(e.file)), recvType, e.name!, e.file) : undefined;
         if (promoted) hit = { id: promoted.id, confidence: "inferred" };
+        // Several impls of the type in this file define the name: `self.f()` takes its own block's,
+        // when every namesake is in this file, so the extractor's check for an inherent one saw them all.
+        const namesakes = ownerMethod.get(`${recvType}.${e.name}`);
+        if (hit === "ambiguous" && e.rustSelfImpl && namesakes?.every((c) => c.path === e.file)) {
+          const [from, to] = e.rustSelfImpl;
+          const mine = namesakes.filter((c) => {
+            const [start, end] = c.span.match(/\d+/g)!.map(Number);
+            return c.path === e.file && from <= start! && end! <= to;
+          });
+          if (mine.length === 1) hit = { id: mine[0].id, confidence: "extracted" };
+        }
         for (const bound of e.rustBounds ?? []) {
           hit ??= typedGrade(resolveTypedMember(bound, e.name!, e.file, ownerMethod, classParents, classTraits, e.argCount), bound);
         }
