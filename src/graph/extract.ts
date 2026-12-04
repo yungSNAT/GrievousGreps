@@ -230,8 +230,11 @@ export interface RawEdge {
    * receiver's type starts, and the methods called on it in turn, each step typed by its
    * method's first result. */
   goChain?: { start: Pick<RawEdge, "recvType" | "goResult" | "goType">; methods: string[] };
-  /** Go: the types a struct or interface embeds, `T` or `<import path>.T`, whose methods it promotes. */
-  goEmbeds?: string[];
+  /** Go: what a struct or interface holds by name. `embeds`: the types it embeds, `T` or `<import path>.T`,
+   * whose methods it promotes. `fields`: its fields' names, an embedded field's being its type's, any of which
+   * hides a deeper method of that name. `unread`: it embeds a type this file cannot name (a generic one, or one
+   * of a package no import names). */
+  goShape?: { embeds: string[]; fields: string[]; unread: boolean };
   /** calls without viaMember: which kinds the bare-name match may resolve to.
    * Every other language's bare-name call is always a free function, so this
    * is absent for them (resolve.ts defaults to `["function"]`). R (Phase 4) is
@@ -851,8 +854,8 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
     const tsInterfaceDecl = (ctx.lang === "typescript" || ctx.lang === "tsx") && desc.kind === "interface";
     if (desc.kind === "class" || javaTypeDecl || kotlinTypeDecl || swiftTypeDecl || tsInterfaceDecl)
       edges.push(...heritageEdges(node, id, ctx));
-    const goEmbeds = ctx.lang === "go" && node.type === "type_spec" ? goEmbeddedTypes(node, ctx) : [];
-    if (goEmbeds.length) edges.push({ source: id, relation: "imports", file: ctx.rel, goEmbeds });
+    const goShape = ctx.lang === "go" && node.type === "type_spec" ? goShapeOf(node, ctx) : null;
+    if (goShape) edges.push({ source: id, relation: "imports", file: ctx.rel, goShape });
     if (ctx.lang === "php") edges.push(...phpAttributeReferenceEdges(node, id, ctx));
     if (ctx.lang === "java") edges.push(...javaAnnotationReferenceEdges(node, id, ctx));
 
@@ -2369,16 +2372,24 @@ function goResultType(node: SyntaxNode, ctx: WalkCtx): string | undefined {
   return goQualified(goTypeName(first ?? null), ctx);
 }
 
-/** The types a Go struct embeds (a field with no name) or an interface embeds (a type element of one type). */
-function goEmbeddedTypes(spec: SyntaxNode, ctx: WalkCtx): string[] {
+/** What a Go struct or interface holds by name: the types a struct embeds (a field with no name) or an interface
+ * embeds (a type element of one type), and a struct's field names. Null for any other type. */
+function goShapeOf(spec: SyntaxNode, ctx: WalkCtx): RawEdge["goShape"] | null {
   const shape = spec.childForFieldName("type")!;
-  const fields = shape.type === "struct_type" ? shape.namedChildren.flatMap((list) => list.namedChildren) : [];
-  const elems = shape.type === "interface_type" ? shape.namedChildren : [];
-  const embedded = [
-    ...fields.filter((f) => f.type === "field_declaration" && !f.childForFieldName("name")).map((f) => f.childForFieldName("type")),
-    ...elems.filter((c) => c.type === "type_elem" && c.namedChildren.length === 1).map((c) => c.namedChildren[0]!),
-  ];
-  return embedded.flatMap((type) => goQualified(goTypeName(type), ctx) ?? []);
+  if (shape.type !== "struct_type" && shape.type !== "interface_type") return null;
+  const fields = shape.type === "struct_type" ? shape.namedChildren.flatMap((list) => list.namedChildren).filter((f) => f.type === "field_declaration") : [];
+  const anonymous = fields.filter((f) => !f.childForFieldName("name")).map((f) => f.childForFieldName("type")!);
+  const elems = shape.type === "interface_type" ? shape.namedChildren.filter((c) => c.type === "type_elem" && c.namedChildren.length === 1).map((c) => c.namedChildren[0]!) : [];
+  const named = [...anonymous, ...elems].map((type) => goQualified(goTypeName(type), ctx));
+  return {
+    embeds: named.flatMap((type) => type ?? []),
+    fields: [
+      ...fields.flatMap((f) => f.namedChildren.filter((c) => c.type === "field_identifier").map((c) => c.text)),
+      // An embedded field is named by its type: `*pkg.T` and `T[int]` are both `T`.
+      ...anonymous.map((type) => /^\*?(?:\w+\.)?(\w+)/.exec(type.text)![1]!),
+    ],
+    unread: named.includes(undefined),
+  };
 }
 
 /** Go: a receiver that is another call's result, as where its type starts and the methods called from

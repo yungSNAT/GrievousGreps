@@ -778,3 +778,106 @@ test("Go extraction: a method an embedded type promotes, and a method on another
   assert.deepEqual(callers("main.go#Entry.With"), ["main.go#Chain inferred", "main.go#Direct extracted"]);
   assert.deepEqual(callers("main.go#Entry.Log"), ["main.go#Chain inferred", "main.go#Param inferred", "main.go#Shadowed inferred"]);
 });
+
+// Every call edge of a graph as `source -> target grade`, sorted.
+const goCalls = (graph: GraphV1) =>
+  graph.edges
+    .filter((e) => e.relation === "calls")
+    .map((e) => `${e.source} -> ${e.target} ${e.confidence}`)
+    .sort();
+
+test("Go extraction: an embedded type this index cannot read hides a deeper method of the name", async () => {
+  const graph = await goModuleGraph({
+    // sync.Mutex.Lock sits at depth 1, locker.Lock at depth 2: Go calls the first.
+    "p/p.go":
+      'package p\n\nimport "sync"\n\n' +
+        "type locker struct{}\nfunc (locker) Lock() {}\ntype base struct{ locker }\n" +
+        "type T struct {\n\tsync.Mutex\n\tbase\n}\n" +
+        "func New() *T { return &T{} }\n" +
+        "func Use(t *T) { t.Lock() }\n" +
+        "func Held() { x := New(); x.Lock() }\n" +
+        "func Chained() { New().Lock() }\n",
+    "q/q.go": 'package q\n\nimport "example.com/app/p"\n\nfunc Cross(t *p.T) { t.Lock() }\n',
+    // A generic embedded type, an alias and a type of another module are no more readable.
+    "g/g.go":
+      "package g\n\ntype Box[T any] struct{ v T }\nfunc (b Box[T]) Len() int { return 0 }\n" +
+        "type Inner struct{}\nfunc (Inner) Len() int { return 1 }\ntype Mid struct{ Inner }\n" +
+        "type T struct {\n\tBox[int]\n\tMid\n}\nfunc Use(t T) { t.Len() }\n",
+    "a/a.go":
+      'package a\n\nimport "sync"\n\ntype M = sync.Mutex\n' +
+        "type locker struct{}\nfunc (locker) Lock() {}\ntype base struct{ locker }\n" +
+        "type T struct {\n\tM\n\tbase\n}\nfunc Use(t *T) { t.Lock() }\n",
+    "z/z.go":
+      'package z\n\nimport "go.uber.org/zap"\n\n' +
+        "type sync struct{}\nfunc (sync) Sync() error { return nil }\ntype base struct{ sync }\n" +
+        "type T struct {\n\t*zap.Logger\n\tbase\n}\nfunc Use(t *T) { t.Sync() }\n",
+    // A method beside an unread type at the same depth is still taken: Go would reject the selector if both had it.
+    "w/w.go":
+      'package w\n\nimport "sync"\n\ntype Base struct{}\nfunc (*Base) Reset() {}\n' +
+        "type W struct {\n\tsync.Mutex\n\t*Base\n}\nfunc Use(w *W) { w.Reset() }\n",
+  });
+  assert.deepEqual(goCalls(graph), [
+    "p/p.go#Held -> p/p.go#New extracted",
+    "p/p.go#Chained -> p/p.go#New extracted",
+    "w/w.go#Use -> w/w.go#Base.Reset inferred",
+  ].sort());
+});
+
+test("Go extraction: a field of the name hides the method an embedded type promotes", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\ntype Inner struct{}\nfunc (Inner) Log() {}\n" +
+        "type T struct {\n\tLog func()\n\tInner\n}\nfunc Use(t T) { t.Log() }\n" +
+        // The field is one level down, on the other branch from the method.
+        "type MidField struct{ Log func() }\ntype Deep struct{}\nfunc (Deep) Log() {}\ntype MidDeep struct{ Deep }\n" +
+        "type T2 struct {\n\tMidField\n\tMidDeep\n}\nfunc Use2(t T2) { t.Log() }\n" +
+        // In a chain the wrong step would type the next call as well.
+        "type Entry struct{}\nfunc (*Entry) Log() {}\ntype Other struct{}\nfunc (*Other) Log() {}\n" +
+        "func (Inner) Make() *Other { return nil }\n" +
+        "type S struct {\n\tMake func() *Entry\n\tInner\n}\nfunc UseS(s *S) { s.Make().Log() }\n" +
+        // An embedded field is named by its type, here a func type.
+        "type Hook func()\ntype Deeper struct{}\nfunc (Deeper) Hook() {}\n" +
+        "type H struct {\n\tHook\n\tDeeper\n}\nfunc UseH(h H) { h.Hook() }\n",
+  });
+  assert.deepEqual(goCalls(graph), []);
+});
+
+test("Go extraction: a type's own method declared once per platform is still its own", async () => {
+  const graph = await goModuleGraph({
+    "t.go":
+      "package p\n\ntype Inner struct{}\nfunc (Inner) Flush() {}\ntype T struct{ Inner }\n" +
+        "func New() *T { return &T{} }\nfunc (t *T) Me() *T { return t }\n" +
+        "func Direct(t *T) { t.Flush() }\nfunc Held() { x := New(); x.Flush() }\n" +
+        "func Chained() { New().Flush() }\nfunc Chained2() { New().Me().Flush() }\n",
+    "t_linux.go": "//go:build linux\n\npackage p\n\nfunc (t *T) Flush() {}\n",
+    "t_windows.go": "//go:build windows\n\npackage p\n\nfunc (t *T) Flush() {}\n",
+    "q/q.go": 'package q\n\nimport "example.com/app"\n\nfunc Cross(t *p.T) { t.Flush() }\nfunc CrossChain() { p.New().Flush() }\n',
+  });
+  assert.deepEqual(goCalls(graph), [
+    "t.go#Held -> t.go#New extracted",
+    "t.go#Chained -> t.go#New extracted",
+    "t.go#Chained2 -> t.go#New extracted",
+    "t.go#Chained2 -> t.go#T.Me inferred",
+  ].sort());
+});
+
+test("Go extraction: the shallowest embedded type with the method wins, however deep another branch has it", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\ntype Deep struct{}\nfunc (Deep) F() {}\ntype Mid struct{ Deep }\n" +
+        "type Shallow struct{}\nfunc (Shallow) F() {}\n" +
+        "type T struct {\n\tMid\n\tShallow\n}\nfunc Use(t T) { t.F() }\n",
+  });
+  assert.deepEqual(goCalls(graph), ["p.go#Use -> p.go#Shallow.F inferred"]);
+});
+
+test("Go extraction: a long call chain is typed without exhausting the stack", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\ntype Logger struct{}\ntype Entry struct{}\n" +
+        "func New() *Logger { return nil }\nfunc (l *Logger) With(k string) *Entry { return nil }\n" +
+        "func (e *Entry) With(k string) *Entry { return e }\nfunc (e *Entry) Log() {}\n" +
+        `func Chain() { New().With("a")${'.With("a")'.repeat(499)}.Log() }\n`,
+  });
+  assert.ok(goCalls(graph).includes("p.go#Chain -> p.go#Entry.Log inferred"));
+});

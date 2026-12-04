@@ -480,19 +480,18 @@ export function resolveEdges(
       .flatMap((f) => perFileName.get(f)?.get(name) ?? [])
       .filter((n) => n.kind === "function");
   };
-  // Go: the one method `type.name` declared in a package folder; its test files only for a call in that folder's.
-  const goMethodIn = (dir: string, type: string, name: string, file: string): NodeV1 | undefined => {
+  // Go: the methods `type.name` declared in a package folder; its test files only for a call in that folder's.
+  const goMethodsIn = (dir: string, type: string, name: string, file: string): NodeV1[] => {
     const ownTests = file.endsWith("_test.go") && posix.dirname(toPosixPath(file)) === dir;
-    const found = (ownerMethod.get(`${type}.${name}`) ?? []).filter(
+    return (ownerMethod.get(`${type}.${name}`) ?? []).filter(
       (n) => posix.dirname(toPosixPath(n.path)) === dir && (ownTests || !n.path.endsWith("_test.go")),
     );
-    return found.length === 1 ? found[0] : undefined;
   };
-  // Go: the types each struct or interface embeds, by its folder and name, with the file that states them.
-  const goEmbedsOf = new Map<string, { type: string; file: string }[]>();
+  // Go: what each struct or interface holds, by its folder and name, with the file that states it.
+  const goShapes = new Map<string, { shape: NonNullable<RawEdge["goShape"]>; file: string }[]>();
   for (const e of rawEdges) {
-    const owner = e.goEmbeds && byId.get(e.source);
-    if (owner) for (const type of e.goEmbeds!) push(goEmbedsOf, `${posix.dirname(toPosixPath(owner.path))}\0${owner.name}`, { type, file: owner.path });
+    const owner = e.goShape && byId.get(e.source);
+    if (owner) push(goShapes, `${posix.dirname(toPosixPath(owner.path))}\0${owner.name}`, { shape: e.goShape!, file: owner.path });
   }
   // Go: a type written in `file`, `T` in its own folder and `<import path>.T` in the folder that path names.
   const goTypeAt = (type: string, file: string): { dir: string; type: string } | undefined => {
@@ -500,16 +499,25 @@ export function resolveEdges(
     const dir = dot < 0 ? posix.dirname(toPosixPath(file)) : goDirFrom(type.slice(0, dot), file);
     return dir ? { dir, type: type.slice(dot + 1) } : undefined;
   };
-  // Go: the method `name` of a type, its own or else one an embedded type promotes. Embedded types at one depth
-  // that both have it make the selector ambiguous, which Go rejects, so neither is taken.
-  const goMember = (dir: string, type: string, name: string, file: string, depth = 0): NodeV1 | undefined => {
-    const own = goMethodIn(dir, type, name, file);
-    if (own || depth >= 3) return own;
-    const promoted = new Set((goEmbedsOf.get(`${dir}\0${type}`) ?? []).flatMap((embed) => {
-      const at = goTypeAt(embed.type, embed.file);
-      return at ? (goMember(at.dir, at.type, name, file, depth + 1) ?? []) : [];
-    }));
-    return promoted.size === 1 ? [...promoted][0] : undefined;
+  // Go: the method `name` of a type: its own, or else the one promoted from the shallowest depth of embedded
+  // types that has the name, as Go selects it. Nothing is taken when that depth holds 2 such methods (the type's
+  // own declared twice, as in files for 2 platforms, or 2 embedded types', which Go rejects), a field of that
+  // name, or a type not read here (another module's, a generic one, an alias), any of which may be what Go selects.
+  const goMember = (dir: string, type: string, name: string, file: string): NodeV1 | undefined => {
+    let level = [{ dir, type }];
+    let hidden = false;
+    for (let depth = 0; depth <= 3 && level.length; depth++) {
+      const shapes = level.map((t) => goShapes.get(`${t.dir}\0${t.type}`));
+      const found = new Set(level.flatMap((t) => goMethodsIn(t.dir, t.type, name, file)));
+      const field = shapes.some((held) => held?.some((s) => s.shape.fields.includes(name)));
+      if (found.size || field) return found.size === 1 && !field ? [...found][0] : undefined;
+      if (hidden || shapes.includes(undefined)) return undefined;
+      const held = shapes.flatMap((s) => s ?? []);
+      const next = held.flatMap((s) => s.shape.embeds.map((embed) => goTypeAt(embed, s.file)));
+      hidden = held.some((s) => s.shape.unread) || next.includes(undefined);
+      level = next.flatMap((t) => t ?? []);
+    }
+    return undefined;
   };
   // Go: the type a receiver starts as: this package's type by its name, another package's type, or what a
   // function returns, its first result's type, declared in the function's own package.
