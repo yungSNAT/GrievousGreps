@@ -805,6 +805,8 @@ export function resolveEdges(
         // Several impls of the type in this file define the name: `self.f()` takes its own block's,
         // when every namesake is in this file, so the extractor's check for an inherent one saw them all.
         const namesakes = ownerMethod.get(`${recvType}.${e.name}`);
+        // A trait impl's `self.f()` meets the type's inherent `f` first, and a namesake in another file may be it.
+        if (hit && hit !== "ambiguous" && e.rustSelfImpl?.[2] && namesakes?.some((c) => c.path !== e.file)) hit = "ambiguous";
         if (hit === "ambiguous" && e.rustSelfImpl && namesakes?.every((c) => c.path === e.file)) {
           const [from, to] = e.rustSelfImpl;
           const mine = namesakes.filter((c) => {

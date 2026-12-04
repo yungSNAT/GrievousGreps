@@ -8,7 +8,7 @@
  */
 import { basename } from "node:path";
 import { contentHash } from "../util/id.js";
-import { collectBindings, goLiteralScope, goReceiverVarOf, goTypeName, resolveRecvType, type FileBindings, type PythonField } from "./bindings.js";
+import { collectBindings, goDeclaredNames, goLiteralScope, goReceiverVarOf, goSpan, goTypeName, resolveRecvType, type FileBindings, type PythonField } from "./bindings.js";
 import { parseDepth, type SyntaxNode } from "./depth-parser.js";
 import { extractRoutes, type RouteFacts } from "./routes.js";
 import type { Kind, NodeV1, Relation } from "./types.js";
@@ -154,8 +154,8 @@ export interface RawEdge {
   rustTemplate?: boolean;
   /** `Self::f` inside a trait impl's own `f`: the inherent `f` if there is one, else itself. */
   rustSelfInImpl?: boolean;
-  /** `self.f()` in an impl block that defines `f`: the block's first and last lines. */
-  rustSelfImpl?: [number, number];
+  /** `self.f()` in an impl block that defines `f`: the block's first and last lines, and whether it is a trait impl. */
+  rustSelfImpl?: [number, number, boolean];
   /** What a file's `use` lines bring in, for the traits whose methods it can call. */
   rustUseNames?: { names: string[]; glob: boolean };
   /** `impl Tr for T`: the trait's name, and the type's, or `*` for a blanket impl. */
@@ -516,6 +516,8 @@ export interface WalkCtx {
   pythonImportedNames: ReadonlySet<string>;
   goImports: ReadonlyMap<string, string>;
   goLocals: ReadonlyMap<string, number>;
+  /** Go: where each local, parameter and result of the function is in scope, by name. */
+  goScopes: ReadonlyMap<string, { from: number; to: number }[]>;
   /** Go: the func literals around the walk, as bindings.ts's scope segments, which `scope` (the ids') leaves out. */
   goLiterals: readonly string[];
   // R6 (Phase 2): which list we're inside while walking an `R6Class(...)` call's
@@ -642,6 +644,7 @@ function extractTree(rel: string, source: string, lang: Language, root: SyntaxNo
     pythonLocalNames: [pythonModuleAssigned],
     goImports,
     goLocals: new Map(),
+    goScopes: new Map(),
     goLiterals: [],
     rR6Access: null,
     rGenerics,
@@ -879,6 +882,7 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
       goReceiverVar: isGoMethod ? goReceiverVarOf(node) : ctx.goReceiverVar,
       pythonSelf: ctx.lang === "python" && (desc.kind === "function" || desc.kind === "method") ? pythonSelfOf(node, desc.kind, ctx.pythonSelf) : ctx.pythonSelf,
       goLocals: ctx.lang === "go" && (desc.kind === "function" || desc.kind === "method") ? collectGoLocals(node) : ctx.goLocals,
+      goScopes: ctx.lang === "go" && (desc.kind === "function" || desc.kind === "method") ? collectGoScopes(node) : ctx.goScopes,
       importedSymbols:
         desc.kind === "function" || desc.kind === "method"
           ? withoutShadowedImports(ctx.importedSymbols, node)
@@ -1006,7 +1010,10 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
     const isConsumedRClassCall =
       consumedCallee === "R6Class" || (consumedCallee === "list" && rIsMixinContainer(node));
     const callee = isConsumedRClassCall ? null : calleeName(node, ctx.lang);
-    if (callee) {
+    // A Go bare call to a name a parameter or local in scope binds is that value's, not the package function's.
+    const goBound = ctx.lang === "go" && !callee?.viaMember
+      && ctx.goScopes.get(callee?.name ?? "")?.some((s) => s.from <= node.startIndex && node.startIndex < s.to);
+    if (callee && !goBound) {
       const callEdge: RawEdge = {
         source: ctx.parentId,
         relation: "calls",
@@ -1181,7 +1188,7 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
 
   // A func literal outside any function (a package-level `var f = func(…) {…}`) has locals of its own.
   const inner = ctx.lang === "go" && node.type === "func_literal"
-    ? { ...ctx, goLiterals: [...ctx.goLiterals, goLiteralScope(node)], goLocals: ctx.goLocals.size ? ctx.goLocals : collectGoLocals(node) }
+    ? { ...ctx, goLiterals: [...ctx.goLiterals, goLiteralScope(node)], goLocals: ctx.goLocals.size ? ctx.goLocals : collectGoLocals(node), goScopes: ctx.goScopes.size ? ctx.goScopes : collectGoScopes(node) }
     : ctx;
   for (const child of node.namedChildren) walk(child, inner, out, edges, minted);
 }
@@ -1889,11 +1896,30 @@ function collectGoLocals(definition: SyntaxNode): Map<string, number> {
   return out;
 }
 
+/** Go: each name a definition declares, with the spans where it is in scope. */
+function collectGoScopes(definition: SyntaxNode): Map<string, { from: number; to: number }[]> {
+  const out = new Map<string, { from: number; to: number }[]>();
+  const visit = (node: SyntaxNode): void => {
+    const span = goSpan(node);
+    if (span) for (const name of goDeclaredNames(node)) out.set(name, [...(out.get(name) ?? []), span]);
+    node.namedChildren.forEach(visit);
+  };
+  visit(definition);
+  return out;
+}
+
 /** A Go receiver's binding that only resolve.ts can type: a call's result (`<at>|New()`,
- * `<at>|log.New()`, from bindings.ts's goCallResult) or another package's type (`log.Logger`).
+ * `<at>|log.New()`, or a chain `<at>|New().With()`, from bindings.ts's goCallResult) or another package's type (`log.Logger`).
  * Undefined for this package's own type; null when the name it rests on is no import, or a local
  * declared before `at` (or anywhere in this function, for a type) hides it. */
-function goHeld(bound: string, ctx: WalkCtx): Pick<RawEdge, "goResult" | "goType"> | null | undefined {
+function goHeld(bound: string, ctx: WalkCtx): Pick<RawEdge, "goResult" | "goType" | "goChain"> | null | undefined {
+  // A chain `<at>|New().With()` starts at its first call and goes on through the methods.
+  const [first, ...methods] = bound.endsWith("()") ? bound.slice(0, -2).split("().") : [bound];
+  const start = goHeldStart(methods.length ? `${first}()` : bound, ctx);
+  return start && methods.length ? { goChain: { start, methods } } : start;
+}
+
+function goHeldStart(bound: string, ctx: WalkCtx): Pick<RawEdge, "goResult" | "goType"> | null | undefined {
   if (bound.endsWith("()")) {
     const [at, call] = bound.split("|");
     const [pkg, fn] = call!.slice(0, -2).split(".");
@@ -2463,6 +2489,7 @@ function goChainOf(operand: SyntaxNode, ctx: WalkCtx): RawEdge["goChain"] | null
     }
     const bound = resolveRecvType(goReceiver(head), ctx, at.startIndex);
     const held = bound ? goHeld(bound, ctx) : null;
+    if (held?.goChain) return { start: held.goChain.start, methods: [...held.goChain.methods, ...methods] };
     return bound && held !== null ? { start: held ?? { recvType: bound }, methods } : null;
   }
 }

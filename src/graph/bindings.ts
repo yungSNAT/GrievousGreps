@@ -787,16 +787,25 @@ function javaNewTypeName(value: SyntaxNode | null | undefined): string | null {
 function handleGo(node: SyntaxNode, scope: string[], bindings: FileBindings): void {
   const scopePath = scope.join(".");
   const span = scope.at(-1)?.startsWith("@") ? goSpan(node) : null;
+  const typeOf = (name: string) => goVarType(scope, name, node.startIndex, bindings);
   if (!span) {
-    bindGoTyped(node, scopePath, bindings, (name, type) => bindings.setGo(scopePath, name, type));
+    bindGoTyped(node, scopePath, bindings, (name, type) => bindings.setGo(scopePath, name, type), typeOf);
     return;
   }
   // A func literal's variable is in scope from its declaration to the end of its block, so it is
   // recorded with where it is in scope; one declared with no type read gets `?`, which names none.
   const types = new Map<string, string>();
-  bindGoTyped(node, scopePath, bindings, (name, type) => types.set(name, type));
+  bindGoTyped(node, scopePath, bindings, (name, type) => types.set(name, type), typeOf);
   const declares = node.type !== "short_var_declaration";
   for (const name of goDeclaredNames(node)) bindings.spanGo(scopePath, name, { ...span, type: types.get(name) ?? "?" }, declares);
+}
+
+/** The type a Go variable `name` has at offset `at`: a func literal's own variable first, then the enclosing
+ * function's, as resolveRecvType reads it. Undefined when none is typed. */
+function goVarType(scope: string[], name: string, at: number, bindings: FileBindings): string | undefined {
+  const cut = scope.findIndex((s) => s.startsWith("@"));
+  const outer = cut < 0 ? scope : scope.slice(0, cut);
+  return bindings.goAt(outer, cut < 0 ? [] : scope.slice(cut), name, at) ?? bindings.lookup(outer, name) ?? undefined;
 }
 
 /** The nodes that end a Go variable's scope: blocks, and the statements and clauses whose header can declare one. */
@@ -809,7 +818,7 @@ const GO_SCOPES: ReadonlySet<string> = new Set([
  * offset): a parameter in its function's whole literal, in the body's block; a local from the end of its declaration
  * to the end of the innermost block or clause holding it, each `if`, `for` and `switch` header its own block; a type
  * switch's alias in every clause, not its guard. Null for a node that declares no variable. */
-function goSpan(node: SyntaxNode): { from: number; to: number; block: number } | null {
+export function goSpan(node: SyntaxNode): { from: number; to: number; block: number } | null {
   if (node.type === "parameter_declaration" || node.type === "variadic_parameter_declaration") {
     const fn = node.parent?.parent;
     const body = fn?.childForFieldName("body");
@@ -826,7 +835,7 @@ function goSpan(node: SyntaxNode): { from: number; to: number; block: number } |
 }
 
 /** The variable names a Go declaration node introduces in its scope. */
-function goDeclaredNames(node: SyntaxNode): string[] {
+export function goDeclaredNames(node: SyntaxNode): string[] {
   const ids = (holder: SyntaxNode | null | undefined) =>
     (holder?.namedChildren ?? []).filter((c) => c.type === "identifier" && c.text !== "_").map((c) => c.text);
   if (node.type === "parameter_declaration" || node.type === "variadic_parameter_declaration") {
@@ -843,7 +852,7 @@ function goDeclaredNames(node: SyntaxNode): string[] {
 
 type SetGo = (name: string, type: string) => void;
 
-function bindGoTyped(node: SyntaxNode, scopePath: string, bindings: FileBindings, set: SetGo): void {
+function bindGoTyped(node: SyntaxNode, scopePath: string, bindings: FileBindings, set: SetGo, typeOf: (name: string) => string | undefined): void {
   if (node.type === "parameter_declaration") {
     // A function type's parameters (`var cb func(l *Logger)`) name no variable here.
     if (!GO_FUNCTIONS.has(node.parent?.parent?.type ?? "")) return;
@@ -883,8 +892,11 @@ function bindGoTyped(node: SyntaxNode, scopePath: string, bindings: FileBindings
     if (expr.type === "unary_expression") {
       expr = expr.namedChildren.find((c) => c.type === "composite_literal") ?? expr;
     }
-    let typeName: string | null = null;
-    if (expr.type === "composite_literal") {
+    let typeName: string | null | undefined = null;
+    if (expr.type === "identifier") {
+      // A copy of a typed variable has its type, and of a held call result the same result.
+      typeName = typeOf(expr.text);
+    } else if (expr.type === "composite_literal") {
       typeName = goTypeName(expr.childForFieldName("type"));
     } else if (expr.type === "call_expression" && (exprs.length === names.length || i === 0)) {
       // One call on the right gives its first result to the first name; `a, b := f(), g()` pairs them.
@@ -897,16 +909,24 @@ function bindGoTyped(node: SyntaxNode, scopePath: string, bindings: FileBindings
 /** The nodes whose parameters are variables in their body. */
 const GO_FUNCTIONS: ReadonlySet<string> = new Set(["function_declaration", "method_declaration", "func_literal"]);
 
-/** A call whose result a variable holds, written `<at>|New()` or `<at>|pkg.New()` with `at` the call's
- * offset: the type is the called function's declared first result, which only resolve.ts can read,
- * so extract.ts turns this text into an edge's `goResult`, checking at `at` whether a local hides
- * the name. No Go type name ends in `()`, so the text cannot be taken for one. */
+/** A call whose result a variable holds, written `<at>|New()`, `<at>|pkg.New()` or, for a chain, `<at>|New().With()`
+ * with `at` the call's offset: the type is the called function's declared first result, then each method's, which
+ * only resolve.ts can read, so extract.ts turns this text into an edge's `goResult` or `goChain`, checking at `at`
+ * whether a local hides the name. No Go type name ends in `()`, so the text cannot be taken for one. */
 function goCallResult(call: SyntaxNode): string | null {
-  const fn = call.childForFieldName("function");
-  if (fn?.type === "identifier") return `${call.startIndex}|${fn.text}()`;
-  const pkg = fn?.type === "selector_expression" ? fn.childForFieldName("operand") : null;
-  const name = fn?.childForFieldName("field")?.text;
-  return pkg?.type === "identifier" && name ? `${call.startIndex}|${pkg.text}.${name}()` : null;
+  const methods: string[] = [];
+  for (let at = call; ;) {
+    const fn = at.childForFieldName("function");
+    if (fn?.type === "identifier") return `${call.startIndex}|${[fn.text, ...methods].join("().")}()`;
+    const operand = fn?.type === "selector_expression" ? fn.childForFieldName("operand") : null;
+    const name = fn?.childForFieldName("field")?.text;
+    if (operand?.type === "call_expression" && name) {
+      methods.unshift(name);
+      at = operand;
+    } else {
+      return operand?.type === "identifier" && name ? `${call.startIndex}|${[`${operand.text}.${name}`, ...methods].join("().")}()` : null;
+    }
+  }
 }
 
 /** A type's name through a pointer: `*Logger` → `Logger`, and `*log.Logger` → `log.Logger`, whose
