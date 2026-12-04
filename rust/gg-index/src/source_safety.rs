@@ -198,28 +198,49 @@ fn nested_dir_safe(root: &Path, dir: &Path, pending: &mut Vec<PathBuf>) -> io::R
     Ok(true)
 }
 
-/// `hasRealAncestors`: each folder between the root and a listed file is a real folder, not a
-/// link, so a tracked path is never opened through a link the tree gained later. A path that
-/// is rooted, names a network share, holds a NUL, or has a `..` or a drive segment anywhere
-/// is refused before any folder is read; on Windows `\` separates segments as `/` does.
-pub(crate) fn real_ancestors(root: &Path, rel: &str, seen: &mut HashMap<PathBuf, bool>) -> bool {
+/// The `/` segments of a path Git lists, the only split `real_ancestors` checks and `join`
+/// pushes, or None when the path is refused, before anything is read.
+///
+/// Refused everywhere, as `hasRealAncestors` refuses them: an empty path, a NUL, a rooted or
+/// network path, and a `..` or drive (`C:`) segment. Refused on Windows, where Git never
+/// writes such a name: a `\`, which Windows (and `path.resolve`) reads as a separator, so a
+/// segment holding one can be rooted, a UNC share or a device path that replaces the root
+/// when pushed; and an empty or `.` segment, which Windows collapses so that the path no
+/// longer has the segments checked. Elsewhere `\` is a name character and empty and `.`
+/// segments are dropped, as `path.resolve` drops them.
+pub(crate) fn listed_segments(rel: &str) -> Option<Vec<&str>> {
     let listed = Path::new(rel);
-    let seps: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
-    let mut segs: Vec<&str> = rel
-        .split(seps)
-        .filter(|s| !s.is_empty() && *s != ".")
-        .collect();
     let drive = |s: &str| matches!(s.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
+    let collapsed = |s: &str| s.is_empty() || s == ".";
     if rel.contains('\0')
+        || (cfg!(windows) && rel.contains('\\'))
         || listed.has_root()
         || is_network_path(listed)
-        || segs.iter().any(|s| *s == ".." || drive(s))
-        || segs.pop().is_none()
     {
-        return false;
+        return None;
     }
+    let mut segs = Vec::new();
+    for s in rel.split('/') {
+        if s == ".." || drive(s) || (cfg!(windows) && collapsed(s)) {
+            return None;
+        }
+        if !collapsed(s) {
+            segs.push(s);
+        }
+    }
+    (!segs.is_empty()).then_some(segs)
+}
+
+/// `hasRealAncestors`: each folder between the root and a listed file (`listed_segments`) is
+/// a real folder, not a link, so a tracked path is never opened through a link the tree
+/// gained later.
+pub(crate) fn real_ancestors(
+    root: &Path,
+    segs: &[&str],
+    seen: &mut HashMap<PathBuf, bool>,
+) -> bool {
     let mut cur = root.to_path_buf();
-    segs.into_iter().all(|seg| {
+    segs[..segs.len().saturating_sub(1)].iter().all(|seg| {
         cur.push(seg);
         *seen
             .entry(cur.clone())
@@ -325,6 +346,11 @@ mod tests {
         fs::remove_dir_all(&dir).expect("clean up");
     }
 
+    /// Whether a Git-listed path is used: split, then its folders checked.
+    fn listed(root: &Path, rel: &str, seen: &mut HashMap<PathBuf, bool>) -> bool {
+        listed_segments(rel).is_some_and(|segs| real_ancestors(root, &segs, seen))
+    }
+
     /// A real temporary root holding a folder `a`.
     fn temp_root(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
@@ -351,11 +377,15 @@ mod tests {
             "a/C:/y.ts",
             "a/b\0.ts",
         ] {
-            assert!(!real_ancestors(&root, bad, &mut seen), "{bad:?}");
+            assert!(!listed(&root, bad, &mut seen), "{bad:?}");
         }
-        for good in ["b.ts", "./b.ts", "a/b.ts", "a/./b.ts"] {
-            assert!(real_ancestors(&root, good, &mut seen), "{good:?}");
+        for good in ["b.ts", "a/b.ts"] {
+            assert!(listed(&root, good, &mut seen), "{good:?}");
         }
+        for dotted in ["./b.ts", "a/./b.ts", "a//b.ts"] {
+            assert_eq!(listed(&root, dotted, &mut seen), cfg!(unix), "{dotted:?}");
+        }
+        assert!(real_ancestors(&root, &[], &mut seen), "nothing to check");
         fs::remove_dir_all(&root).expect("clean up");
     }
 
@@ -377,13 +407,13 @@ mod tests {
             r"\x.ts",
             r"a\C:\x.ts",
         ] {
-            assert!(!real_ancestors(&root, bad, &mut seen), "{bad:?}");
+            assert!(!listed(&root, bad, &mut seen), "{bad:?}");
         }
+        assert!(!listed(&root, "d/x.ts", &mut seen), "forward slashes too");
         assert!(
-            !real_ancestors(&root, "d/x.ts", &mut seen),
-            "forward slashes too"
+            !listed(&root, r"a\b.ts", &mut seen),
+            "Git never writes a backslash"
         );
-        assert!(real_ancestors(&root, r"a\b.ts", &mut seen));
         fs::remove_dir_all(&root).expect("clean up");
     }
 

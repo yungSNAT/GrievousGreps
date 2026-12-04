@@ -60,7 +60,40 @@ fn paths_resolve_lexically_as_node_does() {
         cwd.join("b")
     );
     let root = cwd.join("r");
-    assert_eq!(join(&root, "a/./../b.ts"), root.join("b.ts"));
+    assert_eq!(join(&root, &["a", "b.ts"]), root.join("a").join("b.ts"));
+}
+
+/// The path a Git-listed entry reaches, or None when it is refused; nothing is opened there.
+#[cfg(windows)]
+fn listed(root: &Path, rel: &str) -> Option<PathBuf> {
+    let mut seen = HashMap::new();
+    let segs = listed_segments(rel)?;
+    real_ancestors(root, &segs, &mut seen).then(|| join(root, &segs))
+}
+
+/// A `\` after a `/` must not let a segment be pushed whole: as a device path, a UNC share or
+/// a rooted path it would replace the root. The folders the entry names exist under the root.
+#[cfg(windows)]
+#[test]
+fn an_entry_is_split_once_and_never_leaves_the_root() {
+    let root = std::env::temp_dir().join(format!("gg-index-split-{}", std::process::id()));
+    drop(fs::remove_dir_all(&root));
+    for dir in ["a/pipe/x", "a/host/share", "a/x"] {
+        fs::create_dir_all(root.join(dir)).expect("mkdir");
+    }
+    for bad in [
+        r"a/\\.\pipe\x\y.ts",
+        r"a/\\host\share\y.ts",
+        r"a/\x\y.ts",
+        r"a\y.ts",
+        "a//y.ts",
+        "a/./y.ts",
+        "./y.ts",
+    ] {
+        assert_eq!(listed(&root, bad), None, "{bad:?}");
+    }
+    assert_eq!(listed(&root, "a/x/y.ts"), Some(root.join(r"a\x\y.ts")));
+    fs::remove_dir_all(&root).expect("clean up");
 }
 
 #[test]

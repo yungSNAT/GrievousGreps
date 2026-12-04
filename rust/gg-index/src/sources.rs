@@ -7,6 +7,7 @@
 //!   outside it is dropped, and the output directory is left out whether `--out-dir`
 //!   spells it through a linked root or through the target's real path, compared as text
 //!   (TypeScript compares only the first), so no link on the output path is read.
+//!   A path Git lists is split once (`listed_segments`); that split is checked and used.
 //! - Links: only the root itself is unwrapped when it is a link to a folder; inside the
 //!   tree a link is never followed (Git's entries are `lstat`ed, the walk takes only real
 //!   files and folders), and a tracked path under a folder that is now a link is left out.
@@ -58,7 +59,8 @@ use crate::json::js_number;
 use crate::program::{find_program, fold, real};
 use crate::source_files::parser_claims;
 use crate::source_safety::{
-    canonical_walk_root, is_network_path, real_ancestors, safe_child_git, safe_git_context,
+    canonical_walk_root, is_network_path, listed_segments, real_ancestors, safe_child_git,
+    safe_git_context,
 };
 
 /// `SKIP_DIRS`: dependency and build output, never source.
@@ -272,8 +274,10 @@ impl Git {
         let mut seen = HashMap::new();
         Some(
             records(&String::from_utf8_lossy(&out))
-                .filter(|rel| !skipped_path(rel, includes) && real_ancestors(root, rel, &mut seen))
-                .map(|rel| join(root, rel))
+                .filter(|rel| !skipped_path(rel, includes))
+                .filter_map(listed_segments)
+                .filter(|segs| real_ancestors(root, segs, &mut seen))
+                .map(|segs| join(root, &segs))
                 .filter(|abs| small_file(abs))
                 .collect(),
         )
@@ -310,9 +314,12 @@ impl Git {
         let mut files = Vec::new();
         let mut seen = HashMap::new();
         for (rel, gitlink, nested) in stage_records(&out) {
-            let abs = join(root, rel);
+            let Some(segs) = listed_segments(rel) else {
+                continue;
+            };
+            let abs = join(root, &segs);
             let from_top = abs.strip_prefix(top).unwrap_or(&abs).to_string_lossy();
-            if skipped_path(&from_top, includes) || !real_ancestors(root, rel, &mut seen) {
+            if skipped_path(&from_top, includes) || !real_ancestors(root, &segs, &mut seen) {
                 continue;
             }
             if (gitlink && opts.follow_submodules) || (nested && opts.follow_nested_repos) {
@@ -379,18 +386,10 @@ fn records(out: &str) -> impl Iterator<Item = &str> {
     out.split('\0').filter(|r| !r.is_empty())
 }
 
-/// `resolve(root, rel)` for a Git-relative path.
-fn join(root: &Path, rel: &str) -> PathBuf {
+/// `resolve(root, rel)` for a Git-listed path split by `listed_segments`.
+fn join(root: &Path, segs: &[&str]) -> PathBuf {
     let mut out = root.to_path_buf();
-    for seg in rel.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                out.pop();
-            }
-            s => out.push(s),
-        }
-    }
+    out.extend(segs);
     out
 }
 
