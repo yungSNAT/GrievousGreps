@@ -904,3 +904,73 @@ test("Go extraction: an embedded type named in non-ASCII letters is read, not a 
   });
   assert.deepEqual(goCalls(graph), ["p.go#Use -> p.go#New extracted", "p.go#Use -> p.go#用户.Name inferred"]);
 });
+
+test("Go extraction: a local assigned from another typed local or from a call chain is typed like it", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\ntype Maker struct{}\ntype Item struct{}\ntype Thing struct{}\nvar Shared *Item\n" +
+        "func Make() *Maker { return nil }\nfunc (m *Maker) Add(k string) *Item { return nil }\n" +
+        "func (i *Item) Add(k string) *Item { return i }\nfunc (i *Item) Show() {}\nfunc (t *Thing) Show() {}\n" +
+        // A typed parameter or package variable, a result held in a local and a chain's last result each type the copy.
+        "func Param(base *Item) { c := base; c.Show() }\n" +
+        "func Held() { base := Make().Add(\"a\"); c := base; c.Show() }\n" +
+        "func Chain() { b := Make().Add(\"a\"); b.Show() }\n" +
+        "func Longer() { b := Make().Add(\"a\").Add(\"b\"); b.Show() }\n" +
+        "func Again() { b := Make().Add(\"a\"); b.Add(\"b\").Show() }\n" +
+        "func Pair(base *Item) { x, c := 1, base; _ = x; c.Show() }\n" +
+        "func Package() { c := Shared; c.Show() }\n" +
+        // A func literal's own variable hides the outer one of the name.
+        "func Lit(base *Item) { f := func(base *Thing) { c := base; c.Show() }; f(nil) }\n" +
+        "func Outer(base *Item) { f := func() { c := base; c.Show() }; f() }\n" +
+        // Nothing here has a type this index can read.
+        "func Unknown() { c := nope; c.Show() }\n" +
+        "func Blank() { base := mk(); f := func() { c := base; c.Show() }; f() }\n" +
+        "func Inner() { base := mk(); f := func() { base := mk(); c := base; c.Show() }; f() }\n" +
+        "func Hidden() { Make := mk; b := Make().Add(\"a\"); b.Show() }\n" +
+        "func Gap() { b := Make().Nope().Add(\"a\"); b.Show() }\n" +
+        "func Literal() { c := func() *Item { return nil }(); c.Show() }\n" +
+        "func Field(t struct{ b *Item }) { c := t.b.Add(\"a\"); c.Show() }\n" +
+        "func Clash(base *Item, other *Thing) { c := base; { c := other; _ = c }; c.Show() }\n",
+  });
+  assert.deepEqual(goCalls(graph).filter((e) => e.includes("Show")), [
+    "p.go#Again -> p.go#Item.Show inferred",
+    "p.go#Chain -> p.go#Item.Show inferred",
+    "p.go#Held -> p.go#Item.Show inferred",
+    "p.go#Lit -> p.go#Thing.Show extracted",
+    "p.go#Longer -> p.go#Item.Show inferred",
+    "p.go#Outer -> p.go#Item.Show extracted",
+    "p.go#Package -> p.go#Item.Show extracted",
+    "p.go#Pair -> p.go#Item.Show extracted",
+    "p.go#Param -> p.go#Item.Show extracted",
+  ]);
+});
+
+test("Go extraction: a name a local function value or a parameter hides is not the package function", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\nfunc New() int { return 0 }\n" +
+        "func Local() { New := func() {}; New() }\n" +
+        "func Param(New func()) { New() }\n" +
+        "func Var() { var New = func() {}; New() }\n" +
+        "func Range(fs []func()) { for _, New := range fs { New() } }\n" +
+        "func Switch(v any) { switch New := v.(type) { case func(): New() } }\n" +
+        "func Captured() { New := func() {}; _ = func() { New() } }\n" +
+        "func Own() { _ = func(New func()) { New() } }\n" +
+        "func Result() (New func()) { New = func() {}; New(); return }\n" +
+        "type T struct{}\nfunc (New T) Recv() { New() }\n" +
+        // Where no binding is in scope at the call, the package function is the callee.
+        "func Before() { New(); New := func() {}; New() }\n" +
+        "func Sibling() { if true { New := func() {}; _ = New }; New() }\n" +
+        "func Right() { New := New(); _ = New }\n" +
+        "func Outside() { _ = func(New func()) {}; New() }\n" +
+        "func Plain() { New() }\n" +
+        "func Field(t struct{ New func() }) { t.New() }\n",
+  });
+  assert.deepEqual(goCalls(graph), [
+    "p.go#Before -> p.go#New extracted",
+    "p.go#Outside -> p.go#New extracted",
+    "p.go#Plain -> p.go#New extracted",
+    "p.go#Right -> p.go#New extracted",
+    "p.go#Sibling -> p.go#New extracted",
+  ]);
+});

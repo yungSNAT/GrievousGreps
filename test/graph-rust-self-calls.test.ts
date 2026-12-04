@@ -224,3 +224,52 @@ test("a trait impl's self.method() is not its block's own when the type's inhere
   assert.deepEqual(rustCalls(files, "src/measure.rs#is_empty~2"), []);
   assert.deepEqual(rustCalls(files, "src/measure.rs#is_empty~3"), []);
 });
+
+const GAUGE = `pub trait Gauge {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool;
+}
+
+impl Gauge for Pail {
+    fn len(&self) -> usize {
+        1
+    }
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+`;
+const PAIL = `pub struct Pail(Vec<u8>);
+`;
+const PAIL_LEN = `${PAIL}
+impl Pail {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn size(&self) -> usize {
+        self.len()
+    }
+}
+`;
+// The same method names on another type.
+const BUCKET = `pub struct Bucket;
+
+impl Bucket {
+    pub fn len(&self) -> usize {
+        0
+    }
+}
+`;
+
+test("a trait impl's self.method() is not its own when the type's inherent impl in another file may define it", () => {
+  assert.deepEqual(rustCalls({ "src/gauge.rs": GAUGE, "src/pail.rs": PAIL_LEN }, "src/gauge.rs#is_empty~2"), []);
+});
+
+test("a trait impl's self.method() still takes its own when no other file has the type's method", () => {
+  assert.deepEqual(rustCalls({ "src/gauge.rs": GAUGE, "src/pail.rs": PAIL }, "src/gauge.rs#is_empty~2"), ["src/gauge.rs#len~2"]);
+  assert.deepEqual(rustCalls({ "src/gauge.rs": GAUGE, "src/pail.rs": PAIL, "src/bucket.rs": BUCKET }, "src/gauge.rs#is_empty~2"), ["src/gauge.rs#len~2"]);
+});
+
+test("an inherent impl's self.method() in the type's own file is unchanged by a trait impl elsewhere", () => {
+  assert.deepEqual(rustCalls({ "src/gauge.rs": GAUGE, "src/pail.rs": PAIL_LEN }, "src/pail.rs#size"), ["src/pail.rs#len"]);
+});
