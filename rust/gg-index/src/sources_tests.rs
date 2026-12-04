@@ -111,6 +111,39 @@ fn a_segment_windows_would_trim_is_refused() {
     fs::remove_dir_all(&root).expect("clean up");
 }
 
+/// A DOS device name opens the device wherever it stands.
+#[cfg(windows)]
+#[test]
+fn a_dos_device_segment_is_refused() {
+    let root = std::env::temp_dir().join(format!("gg-index-device-{}", std::process::id()));
+    drop(fs::remove_dir_all(&root));
+    fs::create_dir_all(root.join("a")).expect("mkdir");
+    for bad in [
+        "a/NUL",
+        "a/con.ts",
+        "a/Aux.tar.gz",
+        "a/prn",
+        "a/COM1",
+        "a/lpt9.ts",
+        "a/COM\u{b9}",
+        "a/lpt\u{b3}.ts",
+        "a/nul .ts",
+        "a/CON:x",
+    ] {
+        assert_eq!(listed(&root, bad), None, "{bad:?}");
+    }
+    for good in [
+        "a/COM10.ts",
+        "a/CONSOLE.ts",
+        "a/nul_x.ts",
+        "a/LPT.ts",
+        "a/xNUL",
+    ] {
+        assert!(listed(&root, good).is_some(), "{good:?}");
+    }
+    fs::remove_dir_all(&root).expect("clean up");
+}
+
 #[test]
 fn stage_records_collapse_and_skip_what_is_not_a_record() {
     let out = "H 100644 aa 1\ta.ts\0x\0Hx\0H 100644 no-tab\0? \0? nested/\0\

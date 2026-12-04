@@ -43,9 +43,31 @@ pub(crate) fn is_network_path(path: &Path) -> bool {
 
 /// Whether Windows opens a path component as the name it is spelt with; always true
 /// elsewhere. Win32 trims a trailing space or dot from the last component, so a check would
-/// read another file than a longer path through that name reaches.
+/// read another file than a longer path through that name reaches. It also opens a DOS
+/// device name in any folder as the device.
 pub(crate) fn safe_component(name: &str) -> bool {
-    !cfg!(windows) || !name.ends_with([' ', '.'])
+    !cfg!(windows) || !(name.ends_with([' ', '.']) || is_dos_device(name))
+}
+
+/// A reserved DOS device name, in any case, alone or before an extension or a stream (`:`),
+/// trailing spaces dropped first: CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9, with
+/// the superscript digits ¹, ² and ³ as digits too ('Naming Files, Paths, and Namespaces',
+/// <https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file>).
+fn is_dos_device(name: &str) -> bool {
+    let stem = name
+        .split(['.', ':'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ');
+    let up = stem.to_ascii_uppercase();
+    let numbered = |p: &str| {
+        let mut d = up.strip_prefix(p).unwrap_or("").chars();
+        matches!(
+            (d.next(), d.next()),
+            (Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+        )
+    };
+    matches!(up.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
 }
 
 /// The `C:` of a Windows path, else empty.
