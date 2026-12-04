@@ -250,23 +250,28 @@ jobs:
           cargo test --locked
           cargo build --locked --release
 
-  # Line coverage of each Rust crate's tests, uploaded under the rust flag.
+  # Line coverage of each Rust crate's tests on Linux and Windows, uploaded under
+  # the rust flag. Codecov adds a line's hits across reports, so a line counts as
+  # covered when either system's tests run it, and code behind cfg(windows) is
+  # measured too.
   rust-coverage:
-    name: rust coverage (${{ matrix.crate }})
+    name: rust coverage (${{ matrix.crate }}, ${{ matrix.os }})
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         crate: [gg-bench, gg-docs, gg-index, gg-query]
-    runs-on: ubuntu-latest
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     env:
       CARGO_INCREMENTAL: 0
       # Coverage comes from instrumentation, not DWARF; debuginfo is most of target/.
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
       run:
+        shell: bash
         working-directory: rust/${{ matrix.crate }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -291,12 +296,21 @@ jobs:
           node-version: "22"
           package-manager-cache: false
       - name: Run the tests with line coverage
-        run: cargo llvm-cov --locked --no-fail-fast --lcov --output-path "$GITHUB_WORKSPACE/coverage-rust-${{ matrix.crate }}.lcov"
+        run: cargo llvm-cov --locked --no-fail-fast --lcov --output-path "$GITHUB_WORKSPACE/coverage-rust-${{ matrix.crate }}-${{ runner.os }}.lcov"
+      # llvm-cov writes Windows paths; rewrite them to repo-relative ones with '/'.
+      - name: Rewrite the report's Windows paths
+        if: runner.os == 'Windows'
+        run: |
+          workspace=$(cygpath -m "$GITHUB_WORKSPACE")
+          report="$workspace/coverage-rust-${{ matrix.crate }}-Windows.lcov"
+          sed -i -e '/^SF:/s#\\#/#g' -e "s#^SF:$workspace/#SF:#" "$report"
+          if grep '^SF:' "$report" | grep -qv '^SF:rust/'; then echo "::error::unrewritten path in $report"; exit 1; fi
       - name: Keep the coverage report for the Codecov upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-rust-${{ matrix.crate }}
-          path: coverage-rust-${{ matrix.crate }}.lcov
+          name: coverage-rust-${{ matrix.crate }}-${{ runner.os }}
+          path: coverage-rust-${{ matrix.crate }}-${{ runner.os }}.lcov
+          if-no-files-found: error
           retention-days: 1
 
   # The upload runs apart from the tests so the OIDC token is never available
@@ -330,10 +344,24 @@ jobs:
         with:
           pattern: coverage-rust-*
           merge-multiple: true
+      # One report per crate under rust/ from each system, or no upload: a crate
+      # left out of the matrix would read as having no coverable lines.
+      - name: List the Rust reports
+        id: rust-reports
+        run: |
+          files=
+          for manifest in rust/*/Cargo.toml; do
+            crate=$(basename "$(dirname "$manifest")")
+            for report in "coverage-rust-$crate-Linux.lcov" "coverage-rust-$crate-Windows.lcov"; do
+              if [ ! -s "$report" ]; then echo "::error::no coverage report $report"; exit 1; fi
+              files="$files${files:+,}$report"
+            done
+          done
+          echo "files=$files" >> "$GITHUB_OUTPUT"
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
-          files: coverage-rust-gg-bench.lcov,coverage-rust-gg-docs.lcov,coverage-rust-gg-index.lcov,coverage-rust-gg-query.lcov
+          files: ${{ steps.rust-reports.outputs.files }}
           flags: rust
           disable_search: true
           fail_ci_if_error: true

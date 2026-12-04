@@ -488,41 +488,5 @@ impl GraphStore {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sync_reuses_the_projection_committed_since_its_initial_check() {
-        let temp = tempfile::tempdir().unwrap();
-        let context = temp.path();
-        let wiring = wiring_json_path(context);
-        fs::create_dir_all(wiring.parent().unwrap()).unwrap();
-        let graph = serde_json::json!({
-            "meta": {"nodeCount": 2, "edgeCount": 1},
-            "nodes": [
-                {"id":"a.ts#a","name":"a","kind":"function","path":"a.ts","span":"L1-L2","exported":true,"origin":"ast"},
-                {"id":"b.ts#b","name":"b","kind":"function","path":"b.ts","span":"L1-L2","exported":true,"origin":"ast"},
-            ],
-            "edges": [{"source":"a.ts#a","target":"b.ts#b","relation":"calls","confidence":"extracted"}],
-            "unresolvedCalls": [],
-        });
-        fs::write(&wiring, graph.to_string()).unwrap();
-        let stamps = SyncStamps {
-            wiring: file_stamp(&wiring).unwrap(),
-            ask_index: None,
-        };
-
-        let mut observer = open_connection(&wiring_sqlite_path(context)).unwrap();
-        observer.execute_batch(SCHEMA_SQL).unwrap();
-        assert!(!is_stamp_current(&observer, stamps).unwrap());
-        assert_eq!(GraphStore::force_sync(context).unwrap(), (2, 1));
-        // The second sync can use the committed projection even if the source moves.
-        fs::rename(&wiring, context.join("moved-wiring.json")).unwrap();
-
-        assert_eq!(
-            GraphStore::sync_in_immediate_tx(&mut observer, context, &wiring, stamps, false)
-                .unwrap(),
-            (2, 1)
-        );
-    }
-}
+#[path = "store_tests.rs"]
+mod tests;

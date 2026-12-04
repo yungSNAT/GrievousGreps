@@ -522,10 +522,45 @@ function rustOwnerOf(item: TsNode): string | undefined {
   const list = item.parent;
   const block = list?.type === "declaration_list" ? list.parent : null;
   if (block?.type === "trait_item") return block.childForFieldName?.("name")?.text;
-  if (block?.type !== "impl_item") return undefined;
-  const type = block.childForFieldName?.("type");
+  return block?.type === "impl_item" ? rustImplType(block) : undefined;
+}
+
+/** The type an `impl` block is for: `impl Tr for &'a mut T<R>` is an impl for T, the reference
+ * coming off before the generics. */
+function rustImplType(block: TsNode): string | undefined {
+  let type = block.childForFieldName?.("type");
+  while (type?.type === "reference_type") type = type.childForFieldName?.("type");
   const name = type?.childForFieldName?.("type") ?? type?.childForFieldName?.("name") ?? type;
   return name?.text.replace(/^.*::/, "");
+}
+
+/** Whether an `impl` block defines a function called `name`. */
+function rustImplDefines(block: TsNode, name: string): boolean {
+  const body = block.childForFieldName?.("body");
+  for (let i = 0; body && i < body.namedChildCount!; i++) {
+    const item = body.namedChild!(i)!;
+    if (item.type === "function_item" && item.childForFieldName?.("name")?.text === name) return true;
+  }
+  return false;
+}
+
+/** The lines of the `impl` block a `self.name(...)` call sits in, when that block defines `name`:
+ * Rust finds the method there before in another impl of the type. Not for a trait impl when an
+ * inherent `impl` of the same type in the file defines `name`, as Rust takes the type's own first.
+ * The last element is whether the block is a trait impl. */
+function rustSelfImplLines(field: TsNode | undefined, name: string): [number, number, boolean] | undefined {
+  const value = field?.parent?.childForFieldName?.("value");
+  if (value?.type !== "self") return undefined;
+  let block = value.parent;
+  while (block && block.type !== "impl_item") block = block.parent;
+  if (!block || !rustImplDefines(block, name)) return undefined;
+  const type = rustImplType(block);
+  const list = block.parent!;
+  for (let i = 0; block.childForFieldName?.("trait") && i < list.namedChildCount!; i++) {
+    const other = list.namedChild!(i)!;
+    if (other.type === "impl_item" && !other.childForFieldName?.("trait") && rustImplType(other) === type && rustImplDefines(other, name)) return undefined;
+  }
+  return [block.startPosition.row + 1, block.endPosition.row + 1, !!block.childForFieldName?.("trait")];
 }
 
 /** Whether a method call's receiver is plainly a standard library value: a chain through
@@ -1766,6 +1801,8 @@ function tagsExtract(
     if (chain) {
       const brought = chain.pathed || (!!chain.type && rustOwnerBrought(chain.type, rustScopes, c.at, !!rustUsed?.anyGlob));
       rawEdges.push({ source: enc ? enc.id : rel, relation: "calls", file: rel, name: c.name, viaMember: true, rustForm: "method", rustChain: chain, rustAt: c.at, ...(brought ? { rustOwnerBrought: true } : {}) });
+      const block = rustSelfImplLines(c.node, c.name);
+      if (block) rawEdges.at(-1)!.rustSelfImpl = block;
       continue;
     }
     rawEdges.push(

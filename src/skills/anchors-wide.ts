@@ -13,8 +13,8 @@
  * scan runs only with `scan: true` (a job cue's injection, `trail skills`),
  * within its own 150 ms; SessionStart reads only the cache (P24).
  */
-import { lstatSync, readdirSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstatSync, readdirSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ParsedSkill } from './types.js';
 import { gitOf, readSmall, refOid } from './anchors-git.js';
 import { binTarget, binsNear, cliNames, subcommandGone, type Cli } from './anchors-cli.js';
@@ -22,6 +22,8 @@ import { leadingCds, simpleCommands } from '../trace/shell.js';
 import { programWords } from '../trace/shell-words.js';
 import { unquote } from '../trace/shell-scan.js';
 import { actionsFolder } from '../util/actions-folder.js';
+import { isNetworkPath } from '../util/paths.js';
+import { readGitDirPointer, resolveInsideReal } from '../util/safe-fs.js';
 
 export type WideKind = 'ci-file' | 'service' | 'subcommand';
 /** where: the compose file (relative to the checkout) for a service, the program for a subcommand, 'GitHub Actions' for a CI file. */
@@ -38,7 +40,7 @@ const CI_WHERE = 'GitHub Actions';
 
 const opaque = (w: string) => /[{}$`*?]|^\s*$/.test(w);
 const inside = (top: string, p: string) => p === top || p.startsWith(top + sep);
-const isDir = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+const isDir = (p: string) => { try { return lstatSync(p).isDirectory(); } catch { return false; } };
 const lexists = (p: string) => { try { lstatSync(p); return true; } catch { return false; } };
 const posix = (p: string) => p.split(sep).join('/');
 
@@ -99,15 +101,17 @@ function ciRef(w: string[]): string | null {
 }
 
 /** The branch the checkout is on (its own HEAD, a worktree's included), or null (detached, unreadable). */
-function headBranch(top: string): string | null {
+export function headBranch(top: string): string | null {
+  if (!top || isNetworkPath(top)) return null;
   const dot = join(top, '.git');
   let dir = dot;
   try {
-    if (statSync(dot).isFile()) {
-      const m = /^gitdir:\s*(.+?)\s*$/m.exec(readSmall(dot, 4096) ?? '');
-      if (!m) return null;
-      dir = resolve(top, m[1]!);
-    }
+    const st = lstatSync(dot);
+    if (st.isFile()) {
+      const target = readGitDirPointer(dot, top);
+      if (!target) return null;
+      dir = target;
+    } else if (!st.isDirectory()) return null;
   } catch { return null; }
   const m = /^ref:\s*refs\/heads\/(\S+)\s*$/.exec(readSmall(join(dir, 'HEAD'), 4096) ?? '');
   return m ? m[1]! : null;
@@ -120,12 +124,13 @@ function headBranch(top: string): string | null {
  * Anything else is not sure: an older branch, a fork, a branch behind (review).
  */
 function ciSpeaks(top: string, ref: string | null): boolean {
+  const branch = headBranch(top);
+  if (!branch || (ref !== null && ref !== branch && ref !== `refs/heads/${branch}`)) return false;
   const git = gitOf(top);
   if (!git || git.reftable || git.sparse || git.remotes.size !== 1) return false;
   const remote = [...git.remotes.keys()][0]!;
-  const branch = headBranch(top);
-  if (!branch || (ref !== null && ref !== branch && ref !== `refs/heads/${branch}`)) return false;
-  const def = /^ref:\s*refs\/remotes\/[^/]+\/(\S+)\s*$/.exec(readSmall(join(git.common, 'refs', 'remotes', remote, 'HEAD'), 4096) ?? '');
+  const headPath = resolveInsideReal(git.common, git.common, join(git.common, 'refs', 'remotes', remote, 'HEAD'));
+  const def = /^ref:\s*refs\/remotes\/[^/]+\/(\S+)\s*$/.exec((headPath ? readSmall(headPath, 4096) : null) ?? '');
   if (!def || def[1] !== branch) return false;
   const here = refOid(git, `refs/heads/${branch}`);
   return here !== null && here === refOid(git, `refs/remotes/${remote}/${branch}`);
@@ -203,7 +208,7 @@ function cliCall(w: string[], bins: Map<string, string>): { prog: string; x: str
 }
 
 function found(skill: ParsedSkill, checkout: string): Found[] {
-  if (!checkout) return [];
+  if (!checkout || isNetworkPath(checkout)) return [];
   const top = resolve(checkout);
   const out: Found[] = [];
   const all = skill.steps.map((s) => String(s.cmd ?? '')).join('\n');
@@ -280,7 +285,7 @@ type CiFolder = { files: Set<string>; names: Set<string> } | 'absent' | 'unsure'
 
 function ciFolder(top: string, deadline: number): CiFolder {
   const folder = actionsFolder(top);
-  if (!isDir(folder)) return 'absent';
+  if (!isDir(dirname(folder)) || !isDir(folder)) return 'absent';
   const list = readdirSync(folder).filter((n) => /\.ya?ml$/i.test(n));
   if (list.length > MAX_CI_FILES) return 'unsure';
   const files = new Set<string>();
@@ -298,7 +303,8 @@ function ciFolder(top: string, deadline: number): CiFolder {
 }
 
 function ciGone(top: string, x: string, folder: () => CiFolder): boolean {
-  if (/\.ya?ml$/i.test(x)) return isDir(actionsFolder(top)) && !lexists(join(actionsFolder(top), x));
+  const dir = actionsFolder(top);
+  if (/\.ya?ml$/i.test(x)) return !isNetworkPath(x) && isDir(dirname(dir)) && isDir(dir) && !lexists(join(dir, x));
   const f = folder();
   if (f === 'absent' || f === 'unsure') return false;
   const want = x.toLowerCase();
@@ -357,7 +363,7 @@ function serviceGone(top: string, f: Found, env: NodeJS.ProcessEnv): boolean {
  */
 export function wideGone(skill: ParsedSkill, checkout: string, env: NodeJS.ProcessEnv = process.env, opts?: { scan: boolean; deadline?: number }): WideAnchor[] {
   const out: WideAnchor[] = [];
-  if (!checkout) return out;
+  if (!checkout || isNetworkPath(checkout)) return out;
   const top = resolve(checkout);
   const deadline = opts?.deadline ?? Date.now() + WIDE_SCAN_MS;
   const names = new Map<string, string[] | null>();

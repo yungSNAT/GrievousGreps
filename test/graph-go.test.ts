@@ -687,3 +687,290 @@ test("Go extraction: an import without an alias is named by its package clause, 
     },
   );
 });
+
+test("Go extraction: a method an embedded type promotes, and a method on another call's result, resolve", async () => {
+  const graph = await goModuleGraph({
+    "enc/enc.go":
+      'package enc\n\nimport "strings"\n\n' +
+        "type Primitive interface { AppendUint(uint) }\n" +
+        "type Array interface {\n\tPrimitive\n\tAppendTime(int)\n}\n" +
+        "type Plain interface { AppendTime(int) }\n" +
+        "type Num interface { ~int }\n" +
+        "type Union interface { int | uint }\n" +
+        "type ID int\n" +
+        "type Buffer struct{}\n" +
+        "func (b *Buffer) AppendUint(uint) {}\n" +
+        "func (b *Buffer) Reset() {}\n" +
+        "type Wrapped struct {\n\t// the buffer it writes to\n\t*Buffer\n\tn int\n}\n" +
+        "type Own struct {\n\t*Buffer\n}\n" +
+        "func (o *Own) Reset() {}\n" +
+        "type Left struct{}\n" +
+        "func (Left) Name() string { return \"\" }\n" +
+        "type Right struct{}\n" +
+        "func (Right) Name() string { return \"\" }\n" +
+        "type Both struct {\n\tLeft\n\tRight\n}\n" +
+        "type D1 struct{ D2 }\ntype D2 struct{ D3 }\ntype D3 struct{ D4 }\ntype D4 struct{}\n" +
+        "func (D4) Deep() {}\n" +
+        "type Ext struct{ strings.Builder }\n" +
+        "type Bad struct{ nope.Thing }\n" +
+        "func NewWrapped() *Wrapped { return &Wrapped{} }\n" +
+        "func Lost() nope.Thing { return nope.Thing{} }\n",
+    "enc/use.go":
+      "package enc\n\n" +
+        "func Fill(a Array) { a.AppendUint(1) }\n" +
+        "func NoEmbed(p Plain) { p.AppendUint(1) }\n" +
+        "func Clear(w *Wrapped, o *Own) { w.Reset(); o.Reset() }\n" +
+        "func Pick(b Both) { b.Name() }\n" +
+        "func Deep(d D1) { d.Deep(); d.Gone() }\n" +
+        "func UseExt(x Ext) { x.Len() }\n" +
+        "func UseBad(x Bad) { x.Len() }\n",
+    "main.go":
+      'package main\n\nimport (\n\t"example.com/app/enc"\n\t"strings"\n)\n\n' +
+        "type Logger struct{}\n" +
+        "type Entry struct{}\n" +
+        "func New() *Logger { return &Logger{} }\n" +
+        "func (l *Logger) With(k string) *Entry { return &Entry{} }\n" +
+        "func (e *Entry) With(k string) *Entry { return e }\n" +
+        "func (e *Entry) Log() {}\n" +
+        "func (e *Entry) Done() {}\n" +
+        "func Void() {}\n" +
+        "func Builder() *strings.Builder { return nil }\n" +
+        "func Marshal(a enc.Array) { a.AppendUint(2) }\n" +
+        'func Chain() { New().With("a").With("b").Log() }\n' +
+        "func Cross() { enc.NewWrapped().Reset() }\n" +
+        'func Direct(e *Entry) { e.With("x") }\n' +
+        'func Shadowed() { enc := New(); enc.With("a").Log() }\n' +
+        'func Param(l *Logger) { l.With("a").Log() }\n' +
+        "func Hidden() { New := func() *Entry { return nil }; New().Log() }\n" +
+        "func Indexed(fs []func() *Entry) { fs[0]().Log() }\n" +
+        'func Untyped() { thing.With("a").Log() }\n' +
+        'func Foreign(x *nope.Thing) { x.With("a").Log() }\n' +
+        "func Paren(e *Entry) { (e).Log() }\n" +
+        "func NoResult(e *Entry) { e.Done().Log() }\n" +
+        "func Missing(e *Entry) { e.Nope().Log() }\n" +
+        "func Unknown() { nowhere().Log() }\n" +
+        "func NoReturn() { Void().Log() }\n" +
+        "func Outside() { Builder().Log() }\n",
+  });
+
+  const callers = (target: string) =>
+    graph.edges
+      .filter((e) => e.relation === "calls" && e.target === target)
+      .map((e) => `${e.source} ${e.confidence}`)
+      .sort();
+  // An interface that embeds another has its methods; one that does not has none of them.
+  assert.deepEqual(callers("enc/enc.go#Primitive.AppendUint"), ["enc/use.go#Fill inferred", "main.go#Marshal inferred"]);
+  assert.deepEqual(callers("enc/enc.go#Buffer.AppendUint"), []);
+  // A struct's own method wins over the one its embedded type has.
+  assert.deepEqual(callers("enc/enc.go#Buffer.Reset"), ["enc/use.go#Clear inferred", "main.go#Cross inferred"]);
+  assert.deepEqual(callers("enc/enc.go#Own.Reset"), ["enc/use.go#Clear inferred"]);
+  // 2 embedded types at one depth with the method make the selector ambiguous: neither is taken.
+  assert.deepEqual(callers("enc/enc.go#Left.Name"), []);
+  assert.deepEqual(callers("enc/enc.go#Right.Name"), []);
+  // Promotion reaches 3 embeddings down; an embedded type from outside the module promotes nothing here.
+  assert.deepEqual(callers("enc/enc.go#D4.Deep"), ["enc/use.go#Deep inferred"]);
+  const from = (source: string) => graph.edges.filter((e) => e.relation === "calls" && e.source === source);
+  assert.deepEqual(from("enc/use.go#UseExt"), []);
+  assert.deepEqual(from("enc/use.go#UseBad"), []);
+  // Each method in a chain is typed by the one before's first result, never by its name alone; a chain
+  // whose start or any step has no type read here is dropped, not guessed.
+  assert.deepEqual(callers("main.go#Logger.With"), ["main.go#Chain inferred", "main.go#Param extracted", "main.go#Shadowed inferred"]);
+  assert.deepEqual(callers("main.go#Entry.With"), ["main.go#Chain inferred", "main.go#Direct extracted"]);
+  assert.deepEqual(callers("main.go#Entry.Log"), ["main.go#Chain inferred", "main.go#Param inferred", "main.go#Shadowed inferred"]);
+});
+
+// Every call edge of a graph as `source -> target grade`, sorted.
+const goCalls = (graph: GraphV1) =>
+  graph.edges
+    .filter((e) => e.relation === "calls")
+    .map((e) => `${e.source} -> ${e.target} ${e.confidence}`)
+    .sort();
+
+test("Go extraction: an embedded type this index cannot read hides a deeper method of the name", async () => {
+  const graph = await goModuleGraph({
+    // sync.Mutex.Lock sits at depth 1, locker.Lock at depth 2: Go calls the first.
+    "p/p.go":
+      'package p\n\nimport "sync"\n\n' +
+        "type locker struct{}\nfunc (locker) Lock() {}\ntype base struct{ locker }\n" +
+        "type T struct {\n\tsync.Mutex\n\tbase\n}\n" +
+        "func New() *T { return &T{} }\n" +
+        "func Use(t *T) { t.Lock() }\n" +
+        "func Held() { x := New(); x.Lock() }\n" +
+        "func Chained() { New().Lock() }\n",
+    "q/q.go": 'package q\n\nimport "example.com/app/p"\n\nfunc Cross(t *p.T) { t.Lock() }\n',
+    // A generic embedded type, an alias and a type of another module are no more readable.
+    "g/g.go":
+      "package g\n\ntype Box[T any] struct{ v T }\nfunc (b Box[T]) Len() int { return 0 }\n" +
+        "type Inner struct{}\nfunc (Inner) Len() int { return 1 }\ntype Mid struct{ Inner }\n" +
+        "type T struct {\n\tBox[int]\n\tMid\n}\nfunc Use(t T) { t.Len() }\n",
+    "a/a.go":
+      'package a\n\nimport "sync"\n\ntype M = sync.Mutex\n' +
+        "type locker struct{}\nfunc (locker) Lock() {}\ntype base struct{ locker }\n" +
+        "type T struct {\n\tM\n\tbase\n}\nfunc Use(t *T) { t.Lock() }\n",
+    "z/z.go":
+      'package z\n\nimport "go.uber.org/zap"\n\n' +
+        "type sync struct{}\nfunc (sync) Sync() error { return nil }\ntype base struct{ sync }\n" +
+        "type T struct {\n\t*zap.Logger\n\tbase\n}\nfunc Use(t *T) { t.Sync() }\n",
+    // A method beside an unread type at the same depth is still taken: Go would reject the selector if both had it.
+    "w/w.go":
+      'package w\n\nimport "sync"\n\ntype Base struct{}\nfunc (*Base) Reset() {}\n' +
+        "type W struct {\n\tsync.Mutex\n\t*Base\n}\nfunc Use(w *W) { w.Reset() }\n",
+  });
+  assert.deepEqual(goCalls(graph), [
+    "p/p.go#Held -> p/p.go#New extracted",
+    "p/p.go#Chained -> p/p.go#New extracted",
+    "w/w.go#Use -> w/w.go#Base.Reset inferred",
+  ].sort());
+});
+
+test("Go extraction: a field of the name hides the method an embedded type promotes", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\ntype Inner struct{}\nfunc (Inner) Log() {}\n" +
+        "type T struct {\n\tLog func()\n\tInner\n}\nfunc Use(t T) { t.Log() }\n" +
+        // The field is one level down, on the other branch from the method.
+        "type MidField struct{ Log func() }\ntype Deep struct{}\nfunc (Deep) Log() {}\ntype MidDeep struct{ Deep }\n" +
+        "type T2 struct {\n\tMidField\n\tMidDeep\n}\nfunc Use2(t T2) { t.Log() }\n" +
+        // In a chain the wrong step would type the next call as well.
+        "type Entry struct{}\nfunc (*Entry) Log() {}\ntype Other struct{}\nfunc (*Other) Log() {}\n" +
+        "func (Inner) Make() *Other { return nil }\n" +
+        "type S struct {\n\tMake func() *Entry\n\tInner\n}\nfunc UseS(s *S) { s.Make().Log() }\n" +
+        // An embedded field is named by its type, here a func type.
+        "type Hook func()\ntype Deeper struct{}\nfunc (Deeper) Hook() {}\n" +
+        "type H struct {\n\tHook\n\tDeeper\n}\nfunc UseH(h H) { h.Hook() }\n",
+  });
+  assert.deepEqual(goCalls(graph), []);
+});
+
+test("Go extraction: a type's own method declared once per platform is still its own", async () => {
+  const graph = await goModuleGraph({
+    "t.go":
+      "package p\n\ntype Inner struct{}\nfunc (Inner) Flush() {}\ntype T struct{ Inner }\n" +
+        "func New() *T { return &T{} }\nfunc (t *T) Me() *T { return t }\n" +
+        "func Direct(t *T) { t.Flush() }\nfunc Held() { x := New(); x.Flush() }\n" +
+        "func Chained() { New().Flush() }\nfunc Chained2() { New().Me().Flush() }\n",
+    "t_linux.go": "//go:build linux\n\npackage p\n\nfunc (t *T) Flush() {}\n",
+    "t_windows.go": "//go:build windows\n\npackage p\n\nfunc (t *T) Flush() {}\n",
+    "q/q.go": 'package q\n\nimport "example.com/app"\n\nfunc Cross(t *p.T) { t.Flush() }\nfunc CrossChain() { p.New().Flush() }\n',
+  });
+  assert.deepEqual(goCalls(graph), [
+    "t.go#Held -> t.go#New extracted",
+    "t.go#Chained -> t.go#New extracted",
+    "t.go#Chained2 -> t.go#New extracted",
+    "t.go#Chained2 -> t.go#T.Me inferred",
+  ].sort());
+});
+
+test("Go extraction: a func literal outside any function has locals of its own that hide an import", async () => {
+  const graph = await goModuleGraph({
+    "enc/enc.go": "package enc\n\ntype Buffer struct{}\nfunc (*Buffer) Reset() {}\nfunc New() *Buffer { return nil }\n",
+    "main.go":
+      'package main\n\nimport "example.com/app/enc"\n\n' +
+        "type Entry struct{}\nfunc (*Entry) Reset() {}\nfunc (*Entry) New() *Entry { return nil }\n" +
+        "var PkgHidden = func(enc *Entry) { enc.New().Reset() }\n",
+  });
+  assert.deepEqual(goCalls(graph), [
+    "main.go -> main.go#Entry.New extracted",
+    "main.go -> main.go#Entry.Reset inferred",
+  ].sort());
+});
+
+test("Go extraction: the shallowest embedded type with the method wins, however deep another branch has it", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\ntype Deep struct{}\nfunc (Deep) F() {}\ntype Mid struct{ Deep }\n" +
+        "type Shallow struct{}\nfunc (Shallow) F() {}\n" +
+        "type T struct {\n\tMid\n\tShallow\n}\nfunc Use(t T) { t.F() }\n",
+  });
+  assert.deepEqual(goCalls(graph), ["p.go#Use -> p.go#Shallow.F inferred"]);
+});
+
+test("Go extraction: a long call chain is typed without exhausting the stack", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\ntype Logger struct{}\ntype Entry struct{}\n" +
+        "func New() *Logger { return nil }\nfunc (l *Logger) With(k string) *Entry { return nil }\n" +
+        "func (e *Entry) With(k string) *Entry { return e }\nfunc (e *Entry) Log() {}\n" +
+        `func Chain() { New().With("a")${'.With("a")'.repeat(499)}.Log() }\n`,
+  });
+  assert.ok(goCalls(graph).includes("p.go#Chain -> p.go#Entry.Log inferred"));
+});
+
+test("Go extraction: an embedded type named in non-ASCII letters is read, not a reason to drop the file", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\ntype 用户 struct{}\nfunc (用户) Name() string { return \"\" }\n" +
+        "type T struct{ *用户 }\nfunc New() *T { return &T{} }\nfunc Use() { New().Name() }\n",
+  });
+  assert.deepEqual(goCalls(graph), ["p.go#Use -> p.go#New extracted", "p.go#Use -> p.go#用户.Name inferred"]);
+});
+
+test("Go extraction: a local assigned from another typed local or from a call chain is typed like it", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\ntype Maker struct{}\ntype Item struct{}\ntype Thing struct{}\nvar Shared *Item\n" +
+        "func Make() *Maker { return nil }\nfunc (m *Maker) Add(k string) *Item { return nil }\n" +
+        "func (i *Item) Add(k string) *Item { return i }\nfunc (i *Item) Show() {}\nfunc (t *Thing) Show() {}\n" +
+        // A typed parameter or package variable, a result held in a local and a chain's last result each type the copy.
+        "func Param(base *Item) { c := base; c.Show() }\n" +
+        "func Held() { base := Make().Add(\"a\"); c := base; c.Show() }\n" +
+        "func Chain() { b := Make().Add(\"a\"); b.Show() }\n" +
+        "func Longer() { b := Make().Add(\"a\").Add(\"b\"); b.Show() }\n" +
+        "func Again() { b := Make().Add(\"a\"); b.Add(\"b\").Show() }\n" +
+        "func Pair(base *Item) { x, c := 1, base; _ = x; c.Show() }\n" +
+        "func Package() { c := Shared; c.Show() }\n" +
+        // A func literal's own variable hides the outer one of the name.
+        "func Lit(base *Item) { f := func(base *Thing) { c := base; c.Show() }; f(nil) }\n" +
+        "func Outer(base *Item) { f := func() { c := base; c.Show() }; f() }\n" +
+        // Nothing here has a type this index can read.
+        "func Unknown() { c := nope; c.Show() }\n" +
+        "func Blank() { base := mk(); f := func() { c := base; c.Show() }; f() }\n" +
+        "func Inner() { base := mk(); f := func() { base := mk(); c := base; c.Show() }; f() }\n" +
+        "func Hidden() { Make := mk; b := Make().Add(\"a\"); b.Show() }\n" +
+        "func Gap() { b := Make().Nope().Add(\"a\"); b.Show() }\n" +
+        "func Literal() { c := func() *Item { return nil }(); c.Show() }\n" +
+        "func Field(t struct{ b *Item }) { c := t.b.Add(\"a\"); c.Show() }\n" +
+        "func Clash(base *Item, other *Thing) { c := base; { c := other; _ = c }; c.Show() }\n",
+  });
+  assert.deepEqual(goCalls(graph).filter((e) => e.includes("Show")), [
+    "p.go#Again -> p.go#Item.Show inferred",
+    "p.go#Chain -> p.go#Item.Show inferred",
+    "p.go#Held -> p.go#Item.Show inferred",
+    "p.go#Lit -> p.go#Thing.Show extracted",
+    "p.go#Longer -> p.go#Item.Show inferred",
+    "p.go#Outer -> p.go#Item.Show extracted",
+    "p.go#Package -> p.go#Item.Show extracted",
+    "p.go#Pair -> p.go#Item.Show extracted",
+    "p.go#Param -> p.go#Item.Show extracted",
+  ]);
+});
+
+test("Go extraction: a name a local function value or a parameter hides is not the package function", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\nfunc New() int { return 0 }\n" +
+        "func Local() { New := func() {}; New() }\n" +
+        "func Param(New func()) { New() }\n" +
+        "func Var() { var New = func() {}; New() }\n" +
+        "func Range(fs []func()) { for _, New := range fs { New() } }\n" +
+        "func Switch(v any) { switch New := v.(type) { case func(): New() } }\n" +
+        "func Captured() { New := func() {}; _ = func() { New() } }\n" +
+        "func Own() { _ = func(New func()) { New() } }\n" +
+        "func Result() (New func()) { New = func() {}; New(); return }\n" +
+        "type T struct{}\nfunc (New T) Recv() { New() }\n" +
+        // Where no binding is in scope at the call, the package function is the callee.
+        "func Before() { New(); New := func() {}; New() }\n" +
+        "func Sibling() { if true { New := func() {}; _ = New }; New() }\n" +
+        "func Right() { New := New(); _ = New }\n" +
+        "func Outside() { _ = func(New func()) {}; New() }\n" +
+        "func Plain() { New() }\n" +
+        "func Field(t struct{ New func() }) { t.New() }\n",
+  });
+  assert.deepEqual(goCalls(graph), [
+    "p.go#Before -> p.go#New extracted",
+    "p.go#Outside -> p.go#New extracted",
+    "p.go#Plain -> p.go#New extracted",
+    "p.go#Right -> p.go#New extracted",
+    "p.go#Sibling -> p.go#New extracted",
+  ]);
+});

@@ -480,31 +480,68 @@ export function resolveEdges(
       .flatMap((f) => perFileName.get(f)?.get(name) ?? [])
       .filter((n) => n.kind === "function");
   };
-  // Go: the one method `type.name` declared in a package folder; its test files only for a call in that folder's.
-  const goMethodIn = (dir: string, type: string, name: string, file: string): NodeV1 | undefined => {
+  // Go: the methods `type.name` declared in a package folder; its test files only for a call in that folder's.
+  const goMethodsIn = (dir: string, type: string, name: string, file: string): NodeV1[] => {
     const ownTests = file.endsWith("_test.go") && posix.dirname(toPosixPath(file)) === dir;
-    const found = (ownerMethod.get(`${type}.${name}`) ?? []).filter(
+    return (ownerMethod.get(`${type}.${name}`) ?? []).filter(
       (n) => posix.dirname(toPosixPath(n.path)) === dir && (ownTests || !n.path.endsWith("_test.go")),
     );
-    return found.length === 1 ? found[0] : undefined;
   };
-  // Go: the method a member call reaches through a receiver of another package's type, or one holding a
-  // function's result, whose type is that function's first result, declared in the function's own package.
-  const goHeldTarget = (e: RawEdge): NodeV1 | undefined => {
+  // Go: what each struct or interface holds, by its folder and name, with the file that states it.
+  const goShapes = new Map<string, { shape: NonNullable<RawEdge["goShape"]>; file: string }[]>();
+  for (const e of rawEdges) {
+    const owner = e.goShape && byId.get(e.source);
+    if (owner) push(goShapes, `${posix.dirname(toPosixPath(owner.path))}\0${owner.name}`, { shape: e.goShape!, file: owner.path });
+  }
+  // Go: a type written in `file`, `T` in its own folder and `<import path>.T` in the folder that path names.
+  const goTypeAt = (type: string, file: string): { dir: string; type: string } | undefined => {
+    const dot = type.lastIndexOf(".");
+    const dir = dot < 0 ? posix.dirname(toPosixPath(file)) : goDirFrom(type.slice(0, dot), file);
+    return dir ? { dir, type: type.slice(dot + 1) } : undefined;
+  };
+  // Go: the method `name` of a type: its own, or else the one promoted from the shallowest depth of embedded
+  // types that has the name, as Go selects it. Nothing is taken when that depth holds 2 such methods (the type's
+  // own declared twice, as in files for 2 platforms, or 2 embedded types', which Go rejects), a field of that
+  // name, or a type not read here (another module's, a generic one, an alias), any of which may be what Go selects.
+  const goMember = (dir: string, type: string, name: string, file: string): NodeV1 | undefined => {
+    let level = [{ dir, type }];
+    let hidden = false;
+    for (let depth = 0; depth <= 3 && level.length; depth++) {
+      const shapes = level.map((t) => goShapes.get(`${t.dir}\0${t.type}`) ?? []);
+      const found = new Set(level.flatMap((t) => goMethodsIn(t.dir, t.type, name, file)));
+      const field = shapes.some((held) => held.some((s) => s.shape.fields.includes(name)));
+      if (found.size || field) return found.size === 1 && !field ? [...found][0] : undefined;
+      if (hidden || shapes.some((held) => !held.length)) return undefined;
+      const held = shapes.flat();
+      const next = held.flatMap((s) => s.shape.embeds.map((embed) => goTypeAt(embed, s.file)));
+      hidden = held.some((s) => s.shape.unread) || next.includes(undefined);
+      level = next.flatMap((t) => t ?? []);
+    }
+    return undefined;
+  };
+  // Go: the type a receiver starts as: this package's type by its name, another package's type, or what a
+  // function returns, its first result's type, declared in the function's own package.
+  const goStart = (e: Pick<RawEdge, "recvType" | "goResult" | "goType" | "file">): { dir: string; type: string } | undefined => {
+    if (e.recvType) return goTypeAt(e.recvType, e.file);
     if (e.goType) {
       const dir = goDirFrom(e.goType.specifier, e.file);
-      return dir ? goMethodIn(dir, e.goType.name, e.name!, e.file) : undefined;
+      return dir ? { dir, type: e.goType.name } : undefined;
     }
     const { fn, specifier } = e.goResult!;
     const found = specifier
       ? goPackageFunctions(specifier, fn, e.file)
       : (globalName.get(fn) ?? []).filter((n) => n.kind === "function" && n.path.endsWith(".go") && sameGoPackage(e.file, n.path));
-    const returns = found.length === 1 ? found[0]!.returns : undefined;
-    if (!returns) return undefined;
-    // `T` is in the function's own folder; `<import path>.T` in the folder that path names.
-    const dot = returns.lastIndexOf(".");
-    const dir = dot < 0 ? posix.dirname(toPosixPath(found[0]!.path)) : goDirFrom(returns.slice(0, dot), found[0]!.path);
-    return dir ? goMethodIn(dir, returns.slice(dot + 1), e.name!, e.file) : undefined;
+    return found.length === 1 && found[0]!.returns ? goTypeAt(found[0]!.returns, found[0]!.path) : undefined;
+  };
+  // Go: the method a member call reaches through a receiver of another package's type, one holding a
+  // function's result, or another call's result, each method in the chain typed by its first result.
+  const goHeldTarget = (e: RawEdge): NodeV1 | undefined => {
+    let at = goStart(e.goChain ? { ...e.goChain.start, file: e.file } : e);
+    for (const method of e.goChain?.methods ?? []) {
+      const step = at && goMember(at.dir, at.type, method, e.file);
+      at = step?.returns ? goTypeAt(step.returns, step.path) : undefined;
+    }
+    return at && goMember(at.dir, at.type, e.name!, e.file);
   };
 
   const tsModules = new Map<string, TsModule>();
@@ -711,7 +748,7 @@ export function resolveEdges(
         if (candidates.length === 1) add(e.source, candidates[0].id, "calls", "extracted");
         continue;
       }
-      if (e.goResult || e.goType) {
+      if (e.goResult || e.goType || e.goChain) {
         const hit = goHeldTarget(e);
         if (hit && hit.id !== e.source) add(e.source, hit.id, "calls", "inferred");
         continue;
@@ -761,6 +798,22 @@ export function resolveEdges(
           const crate = rustCrateOf(e.file, rustPathCtx);
           const ours = crate === undefined || crate === "." ? [] : (ownerMethod.get(`${recvType}.${e.name}`) ?? []).filter((c) => c.path.startsWith(`${crate}/`));
           if (ours.length === 1) hit = { id: ours[0].id, confidence: "likely" };
+        }
+        // Go: a type without the method has it when a type it embeds does.
+        const promoted = !hit && recv && e.file.endsWith(".go") ? goMember(posix.dirname(toPosixPath(e.file)), recvType, e.name!, e.file) : undefined;
+        if (promoted) hit = { id: promoted.id, confidence: "inferred" };
+        // Several impls of the type in this file define the name: `self.f()` takes its own block's,
+        // when every namesake is in this file, so the extractor's check for an inherent one saw them all.
+        const namesakes = ownerMethod.get(`${recvType}.${e.name}`);
+        // A trait impl's `self.f()` meets the type's inherent `f` first, and a namesake in another file may be it.
+        if (hit && hit !== "ambiguous" && e.rustSelfImpl?.[2] && namesakes?.some((c) => c.path !== e.file)) hit = "ambiguous";
+        if (hit === "ambiguous" && e.rustSelfImpl && namesakes?.every((c) => c.path === e.file)) {
+          const [from, to] = e.rustSelfImpl;
+          const mine = namesakes.filter((c) => {
+            const [start, end] = c.span.match(/\d+/g)!.map(Number);
+            return c.path === e.file && from <= start! && end! <= to;
+          });
+          if (mine.length === 1) hit = { id: mine[0].id, confidence: "extracted" };
         }
         for (const bound of e.rustBounds ?? []) {
           hit ??= typedGrade(resolveTypedMember(bound, e.name!, e.file, ownerMethod, classParents, classTraits, e.argCount), bound);
@@ -1484,7 +1537,8 @@ interface TsCtx {
 
 type TsTarget = { module: string } | { packages: TsPackage[]; rest: string };
 /** `scoped`: found by name inside the imported package, not by following its exports. */
-type TsName = NodeV1 | TsTarget | { scoped: NodeV1 } | "outside" | "undecided" | "unmapped";
+/** `object`: a module's `const O = { … }`, whose keys a dotted call walks into. */
+type TsName = NodeV1 | TsTarget | { scoped: NodeV1 } | { object: string; local: string } | "outside" | "undecided" | "unmapped";
 
 function tsRepoPaths(byId: Map<string, NodeV1>): Set<string> {
   const out = new Set<string>();
@@ -1608,6 +1662,7 @@ function followTsLocal(name: string, file: string, ctx: TsCtx, seen: Set<string>
     .filter((n) => n.id.replace(/~\d+$/, "") === `${file}#${name}` && (n.kind === "function" || n.kind === "class"));
   if (own.length === 1) return own[0];
   const bound = ctx.modules.get(file)?.imports.find((i) => i.local === name);
+  if (!own.length && !bound && ctx.modules.get(file)?.objects?.some((o) => o.local === name)) return { object: file, local: name };
   if (own.length > 1 || !bound) return "undecided";
   const target = tsModuleOf(bound.specifier, file, ctx);
   if (bound.name === "*" || typeof target === "string") return target;
@@ -1636,6 +1691,7 @@ function followTsExport(name: string, file: string, ctx: TsCtx, seen = new Set<s
     return typeof target === "string" ? target : followTsTarget(name, target, ctx, new Set(seen));
   });
   const identity = (t: Exclude<TsName, string>): string =>
+    "object" in t ? `${t.object}\0${t.local}` :
     "id" in t ? t.id : "module" in t ? t.module : "scoped" in t ? t.scoped.id : `${t.packages[0].dir}\0${t.rest}`;
   const found = new Map(through.filter((t) => typeof t !== "string").map((t) => [identity(t), t]));
   if (found.size === 1) return [...found.values()][0];
@@ -1655,6 +1711,13 @@ function followTsCall(path: string[], name: string, file: string, ctx: TsCtx): N
   let at = followTsLocal(path[0], file, ctx, seen);
   for (const part of [...path.slice(1), name]) {
     if (at === "unmapped") return at;
+    if (typeof at !== "string" && "object" in at) {
+      // `O.b()` with `const O = { b: c }` calls whatever `c` names in O's module.
+      const { object, local } = at;
+      const held = ctx.modules.get(object)!.objects!.find((o) => o.local === local && o.key === part);
+      at = held ? followTsLocal(held.value, object, ctx, new Set(seen)) : "undecided";
+      continue;
+    }
     if (typeof at === "string" || "id" in at || "scoped" in at) return "outside";
     at = followTsTarget(part, at, ctx, new Set(seen));
   }
