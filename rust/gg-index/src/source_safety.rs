@@ -220,10 +220,15 @@ fn nested_dir_safe(root: &Path, dir: &Path, pending: &mut Vec<PathBuf>) -> io::R
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.contains('\u{FFFD}') || !safe_component(&name) {
+        if name.contains('\u{FFFD}') {
             return Ok(false);
         }
         if name != ".git" && entry.file_type()?.is_dir() {
+            // Only a folder is opened by its name here. A file named `nul` or `aux.ts` is
+            // not, and Git's listing of it is refused by `listed_segments`.
+            if !safe_component(&name) {
+                return Ok(false);
+            }
             pending.push(entry.path());
         }
     }
