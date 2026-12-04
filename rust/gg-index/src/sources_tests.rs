@@ -129,6 +129,10 @@ fn a_dos_device_segment_is_refused() {
         "a/lpt\u{b3}.ts",
         "a/nul .ts",
         "a/CON:x",
+        "a/CONIN$",
+        "a/conout$.ts",
+        "a/y.ts:x",
+        "a/d::$INDEX_ALLOCATION/y.ts",
     ] {
         assert_eq!(listed(&root, bad), None, "{bad:?}");
     }

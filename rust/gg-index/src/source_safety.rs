@@ -44,9 +44,10 @@ pub(crate) fn is_network_path(path: &Path) -> bool {
 /// Whether Windows opens a path component as the name it is spelt with; always true
 /// elsewhere. Win32 trims a trailing space or dot from the last component, so a check would
 /// read another file than a longer path through that name reaches. It also opens a DOS
-/// device name in any folder as the device.
+/// device name in any folder as the device, and a `:` names a stream of another file (Git
+/// for Windows checks out none of these).
 pub(crate) fn safe_component(name: &str) -> bool {
-    !cfg!(windows) || !(name.ends_with([' ', '.']) || is_dos_device(name))
+    !cfg!(windows) || !(name.ends_with([' ', '.']) || name.contains(':') || is_dos_device(name))
 }
 
 /// A reserved DOS device name, in any case, alone or before an extension or a stream (`:`),
@@ -67,7 +68,12 @@ fn is_dos_device(name: &str) -> bool {
             (Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
         )
     };
-    matches!(up.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
+    // CONIN$ and CONOUT$ are not on Microsoft's reserved list; refused as a precaution.
+    matches!(
+        up.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || numbered("COM")
+        || numbered("LPT")
 }
 
 /// The `C:` of a Windows path, else empty.
