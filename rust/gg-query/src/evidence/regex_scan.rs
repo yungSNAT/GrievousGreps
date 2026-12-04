@@ -246,3 +246,61 @@ pub(super) fn regex_end(text: &str, i: usize, syntax: Syntax) -> Option<usize> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::evidence::{code_of, syntax_of};
+
+    #[test]
+    fn evidence_blanks_regex_literals_and_keeps_the_surrounding_code() {
+        let syntax = syntax_of("evidence.ts");
+        for (source, expected) in [
+            ("  /water/i.test(value);", "   .test(value);"),
+            (
+                r"return /[a/]+\/été/giu.test(word);",
+                "return  .test(word);",
+            ),
+            (
+                "if ((ready())) { mark(); } /ready.+/u.test(label);",
+                "if ((ready())) { mark(); }  .test(label);",
+            ),
+            (
+                "try { mark(); } finally { done(); } /after/.test(value);",
+                "try { mark(); } finally { done(); }  .test(value);",
+            ),
+        ] {
+            assert_eq!(
+                code_of(source, syntax, None),
+                (expected.into(), None),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn evidence_preserves_division_and_jsx_slashes() {
+        for (path, source, expected) in [
+            (
+                "evidence.ts",
+                "values[index] / divisor / 2",
+                "values[index] / divisor / 2",
+            ),
+            (
+                "view.js",
+                "const view = <Gauge value={read({ size: 2 })} return />; const re = /trend/;",
+                "const view = <Gauge value={read({ size: 2 })} return />; const re =  ;",
+            ),
+            (
+                "view.jsx",
+                "const view = <Gauge>{reading} / note</Gauge>;",
+                "const view = <Gauge>{reading} / note</Gauge>;",
+            ),
+        ] {
+            assert_eq!(
+                code_of(source, syntax_of(path), None),
+                (expected.into(), None),
+                "{source}"
+            );
+        }
+    }
+}
