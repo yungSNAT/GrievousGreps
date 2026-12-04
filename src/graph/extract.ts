@@ -2423,7 +2423,7 @@ function goShapeOf(spec: SyntaxNode, ctx: WalkCtx): RawEdge["goShape"] | null {
     fields: [
       ...fields.flatMap((f) => f.namedChildren.filter((c) => c.type === "field_identifier").map((c) => c.text)),
       // An embedded field is named by its type: `*pkg.T` and `T[int]` are both `T`.
-      ...anonymous.map((type) => /^\*?(?:\w+\.)?(\w+)/.exec(type.text)![1]!),
+      ...anonymous.map((type) => type.text.replace(/^\*|\[.*/gs, "").split(".").at(-1)!),
     ],
     unread: named.includes(undefined),
   };

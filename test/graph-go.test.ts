@@ -895,3 +895,12 @@ test("Go extraction: a long call chain is typed without exhausting the stack", a
   });
   assert.ok(goCalls(graph).includes("p.go#Chain -> p.go#Entry.Log inferred"));
 });
+
+test("Go extraction: an embedded type named in non-ASCII letters is read, not a reason to drop the file", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\ntype 用户 struct{}\nfunc (用户) Name() string { return \"\" }\n" +
+        "type T struct{ *用户 }\nfunc New() *T { return &T{} }\nfunc Use() { New().Name() }\n",
+  });
+  assert.deepEqual(goCalls(graph), ["p.go#Use -> p.go#New extracted", "p.go#Use -> p.go#用户.Name inferred"]);
+});
