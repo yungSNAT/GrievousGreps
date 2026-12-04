@@ -476,6 +476,8 @@ export interface WalkCtx {
   bindings: FileBindings; // variable/field -> type, for receiver-type lookups
   enclosingClass: string | null; // nearest enclosing class (py/ts `self`/`this`)
   goReceiverVar: string | null; // Go receiver var, e.g. `w` in `func (w *Worker)`
+  /** Python: the name a method's first parameter gives the instance, whatever it is (`__self`). */
+  pythonSelf?: string | null;
   importedSymbols: ReadonlyMap<string, { name: string; specifier: string }>;
   /** Python only: local name → the dotted module path it may bind, from
    * `import a.b as x` / `from a.b import c [as x]`. A call through such a name
@@ -865,6 +867,7 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
       parentId: id,
       enclosingClass,
       goReceiverVar: isGoMethod ? goReceiverVarOf(node) : ctx.goReceiverVar,
+      pythonSelf: ctx.lang === "python" && (desc.kind === "function" || desc.kind === "method") ? pythonSelfOf(node, desc.kind, ctx.pythonSelf) : ctx.pythonSelf,
       goLocals: ctx.lang === "go" && (desc.kind === "function" || desc.kind === "method") ? collectGoLocals(node) : ctx.goLocals,
       importedSymbols:
         desc.kind === "function" || desc.kind === "method"
@@ -2380,6 +2383,19 @@ function describeGo(node: SyntaxNode, ctx: WalkCtx): DefDescriptor | null {
   return null;
 }
 
+const PY_NAMED_PARAMS: ReadonlySet<string> = new Set(["typed_parameter", "default_parameter", "typed_default_parameter"]);
+
+/** Python: the name the instance has in a definition's body. A method's first parameter binds it, whatever its
+ * name, except in a `staticmethod`; a nested function sees its method's unless a parameter of its own hides it. */
+function pythonSelfOf(node: SyntaxNode, kind: Kind, outer: string | null | undefined): string | null {
+  // A splat (`*args`) keeps its star, so it is never taken for the instance.
+  const params = node.childForFieldName("parameters")!.namedChildren
+    .map((p) => (PY_NAMED_PARAMS.has(p.type) ? p.namedChildren[0]! : p).text);
+  if (kind === "function") return outer && !params.includes(outer) ? outer : null;
+  const decorators = node.parent?.type === "decorated_definition" ? node.parent.namedChildren.filter((c) => c.type === "decorator") : [];
+  return decorators.some((d) => d.text === "@staticmethod") ? null : (params[0] ?? null);
+}
+
 /**
  * R definition shapes. `function_definition` carries no name field at all, so
  * unlike every other supported language the name always comes from an
@@ -3251,8 +3267,10 @@ function heritageEdges(node: SyntaxNode, classId: string, ctx: WalkCtx): RawEdge
   if (ctx.lang === "python") {
     const supers = node.childForFieldName("superclasses"); // argument_list
     for (const c of supers?.namedChildren ?? []) {
-      if (c.type === "identifier") {
-        edges.push({ source: classId, relation: "extends", name: c.text, file: ctx.rel });
+      // A generic base, `Field[str]`, is the class it subscripts.
+      const base = c.type === "subscript" ? c.childForFieldName("value")! : c;
+      if (base.type === "identifier") {
+        edges.push({ source: classId, relation: "extends", name: base.text, file: ctx.rel });
       }
     }
     return edges;
