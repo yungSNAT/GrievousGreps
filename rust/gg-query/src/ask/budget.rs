@@ -461,7 +461,87 @@ pub fn budget_ask(
 
 #[cfg(test)]
 mod tests {
-    use super::{AskBudget, format_budget_footer};
+    use super::{
+        AskBudget, code_of_single_line, fold_code, format_budget_footer, match_char_lit,
+        match_regex_lit, signature_length, skip_generic_args,
+    };
+
+    #[test]
+    fn budget_signature_scan_ignores_literal_delimiters_and_comments() {
+        for (source, stripped) in [
+            (
+                r#"const pattern = /[a/]\//; // trailing ("#,
+                "const pattern = /re/; ",
+            ),
+            (r#"label("a\"é {[]}") // trailing "#, "label(\"\") "),
+            ("const label = `box ${missing()}`;", "const label = ``;"),
+            (
+                "let c = 'é'; let escaped = '\\n';",
+                "let c = ''; let escaped = '';",
+            ),
+            ("fn borrow(token: &'a str)", "fn borrow(token: &'a str)"),
+            ("value / other / divisor", "value / other / divisor"),
+            (r"let pattern = /unfinished\", r"let pattern = /unfinished\"),
+            ("let pattern = /[unfinished", "let pattern = /[unfinished"),
+        ] {
+            assert_eq!(code_of_single_line(source), stripped, "{source}");
+        }
+        assert_eq!(match_regex_lit("plain text"), None);
+        assert_eq!(match_regex_lit("//"), None);
+        assert_eq!(match_char_lit("plain text"), None);
+        assert_eq!(match_char_lit("''"), None);
+        assert_eq!(match_char_lit("'🗺'"), Some("'🗺'".len()));
+    }
+
+    #[test]
+    fn budget_folding_keeps_generic_calls_and_the_complete_signature() {
+        let lines = [
+            "fn render(",
+            "    input: &'a str, // a brace inside a comment {",
+            ") {",
+            "    let first = 1;",
+            "    let next = 2;",
+            "    parse::<Map<String, Vec<u8>>>(input);",
+            "    audit!(input);",
+            "    return (first + next);",
+            "    // finished",
+            "}",
+        ];
+        let expected = [
+            lines[0],
+            lines[1],
+            lines[2],
+            "    ⋯ 2 lines",
+            lines[5],
+            lines[6],
+            "    ⋯ 2 lines",
+            lines[9],
+        ]
+        .join("\n");
+        assert_eq!(fold_code(&lines.join("\n")), expected);
+        assert_eq!(skip_generic_args(b"<Map<K, V>>(", 0), Some(11));
+        assert_eq!(skip_generic_args(b"<Incomplete", 0), None);
+        assert_eq!(skip_generic_args(b"<Malformed()>(input)", 0), None);
+    }
+
+    #[test]
+    fn budget_signature_stops_at_each_supported_body_opener() {
+        for (opener, expected) in [
+            ("def render(input):", 1),
+            ("const render = (input) =>", 1),
+            ("def render(input) =", 1),
+            ("def render(input) do", 1),
+            ("do", 1),
+            ("let todo", 2),
+            ("let _do", 2),
+        ] {
+            assert_eq!(
+                signature_length(&[opener, "plain body"]),
+                expected,
+                "{opener}"
+            );
+        }
+    }
 
     #[test]
     fn format_budget_footer_matches_ts_max_tokens_hint() {
@@ -475,6 +555,20 @@ mod tests {
         assert_eq!(
             footer,
             "budget: about 420 of 500 tokens, 1 folded, 2 as pointers only, 3 left out; for whole bodies, rerun with a larger max_tokens or without it, or read a pointer"
+        );
+    }
+
+    #[test]
+    fn budget_footer_stays_short_when_the_whole_result_fits() {
+        assert_eq!(
+            format_budget_footer(&AskBudget {
+                max_limit: 200,
+                used_count: 42,
+                folded: 0,
+                pointer_only: 0,
+                omitted: 0,
+            }),
+            "budget: about 42 of 200 tokens"
         );
     }
 }
