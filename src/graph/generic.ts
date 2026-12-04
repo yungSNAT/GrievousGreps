@@ -546,8 +546,9 @@ function rustImplDefines(block: TsNode, name: string): boolean {
 
 /** The lines of the `impl` block a `self.name(...)` call sits in, when that block defines `name`:
  * Rust finds the method there before in another impl of the type. Not for a trait impl when an
- * inherent `impl` of the same type in the file defines `name`, as Rust takes the type's own first. */
-function rustSelfImplLines(field: TsNode | undefined, name: string): [number, number] | undefined {
+ * inherent `impl` of the same type in the file defines `name`, as Rust takes the type's own first.
+ * The last element is whether the block is a trait impl. */
+function rustSelfImplLines(field: TsNode | undefined, name: string): [number, number, boolean] | undefined {
   const value = field?.parent?.childForFieldName?.("value");
   if (value?.type !== "self") return undefined;
   let block = value.parent;
@@ -559,7 +560,7 @@ function rustSelfImplLines(field: TsNode | undefined, name: string): [number, nu
     const other = list.namedChild!(i)!;
     if (other.type === "impl_item" && !other.childForFieldName?.("trait") && rustImplType(other) === type && rustImplDefines(other, name)) return undefined;
   }
-  return [block.startPosition.row + 1, block.endPosition.row + 1];
+  return [block.startPosition.row + 1, block.endPosition.row + 1, !!block.childForFieldName?.("trait")];
 }
 
 /** Whether a method call's receiver is plainly a standard library value: a chain through
