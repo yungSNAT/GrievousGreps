@@ -908,40 +908,41 @@ test("Go extraction: an embedded type named in non-ASCII letters is read, not a 
 test("Go extraction: a local assigned from another typed local or from a call chain is typed like it", async () => {
   const graph = await goModuleGraph({
     "p.go":
-      "package p\n\ntype Logger struct{}\ntype Entry struct{}\ntype Other struct{}\nvar Shared *Entry\n" +
-        "func New() *Logger { return nil }\nfunc (l *Logger) With(k string) *Entry { return nil }\n" +
-        "func (e *Entry) With(k string) *Entry { return e }\nfunc (e *Entry) Info() {}\nfunc (o *Other) Info() {}\n" +
+      "package p\n\ntype Maker struct{}\ntype Item struct{}\ntype Thing struct{}\nvar Shared *Item\n" +
+        "func Make() *Maker { return nil }\nfunc (m *Maker) Add(k string) *Item { return nil }\n" +
+        "func (i *Item) Add(k string) *Item { return i }\nfunc (i *Item) Show() {}\nfunc (t *Thing) Show() {}\n" +
         // A typed parameter or package variable, a result held in a local and a chain's last result each type the copy.
-        "func Param(base *Entry) { e := base; e.Info() }\n" +
-        "func Held() { base := New().With(\"a\"); e := base; e.Info() }\n" +
-        "func Chain() { b := New().With(\"a\"); b.Info() }\n" +
-        "func Longer() { b := New().With(\"a\").With(\"b\"); b.Info() }\n" +
-        "func Again() { b := New().With(\"a\"); b.With(\"b\").Info() }\n" +
-        "func Pair(base *Entry) { x, e := 1, base; _ = x; e.Info() }\n" +
+        "func Param(base *Item) { c := base; c.Show() }\n" +
+        "func Held() { base := Make().Add(\"a\"); c := base; c.Show() }\n" +
+        "func Chain() { b := Make().Add(\"a\"); b.Show() }\n" +
+        "func Longer() { b := Make().Add(\"a\").Add(\"b\"); b.Show() }\n" +
+        "func Again() { b := Make().Add(\"a\"); b.Add(\"b\").Show() }\n" +
+        "func Pair(base *Item) { x, c := 1, base; _ = x; c.Show() }\n" +
+        "func Package() { c := Shared; c.Show() }\n" +
         // A func literal's own variable hides the outer one of the name.
-        "func Lit(base *Entry) { f := func(base *Other) { e := base; e.Info() }; f(nil) }\n" +
-        "func Outer(base *Entry) { f := func() { e := base; e.Info() }; f() }\n" +
-        "func Package() { e := Shared; e.Info() }\n" +
+        "func Lit(base *Item) { f := func(base *Thing) { c := base; c.Show() }; f(nil) }\n" +
+        "func Outer(base *Item) { f := func() { c := base; c.Show() }; f() }\n" +
         // Nothing here has a type this index can read.
-        "func Unknown() { e := nope; e.Info() }\n" +
-        "func Blank() { base := mk(); f := func() { e := base; e.Info() }; f() }\n" +
-        "func Inner() { base := mk(); f := func() { base := mk(); e := base; e.Info() }; f() }\n" +
-        "func Hidden() { New := mk; b := New().With(\"a\"); b.Info() }\n" +
-        "func Gap() { b := New().Nope().With(\"a\"); b.Info() }\n" +
-        "func Literal() { e := func() *Entry { return nil }(); e.Info() }\n" +
-        "func Field(t struct{ b *Entry }) { e := t.b.With(\"a\"); e.Info() }\n" +
-        "func Clash(base *Entry, other *Other) { e := base; { e := other; _ = e }; e.Info() }\n",
+        "func Unknown() { c := nope; c.Show() }\n" +
+        "func Blank() { base := mk(); f := func() { c := base; c.Show() }; f() }\n" +
+        "func Inner() { base := mk(); f := func() { base := mk(); c := base; c.Show() }; f() }\n" +
+        "func Hidden() { Make := mk; b := Make().Add(\"a\"); b.Show() }\n" +
+        "func Gap() { b := Make().Nope().Add(\"a\"); b.Show() }\n" +
+        "func Literal() { c := func() *Item { return nil }(); c.Show() }\n" +
+        "func Field(t struct{ b *Item }) { c := t.b.Add(\"a\"); c.Show() }\n" +
+        "func Clash(base *Item, other *Thing) { c := base; { c := other; _ = c }; c.Show() }\n",
   });
-  const callers = (target: string) =>
-    graph.edges
-      .filter((e) => e.relation === "calls" && e.target === target)
-      .map((e) => `${e.source} ${e.confidence}`)
-      .sort();
-  assert.deepEqual(callers("p.go#Entry.Info"), [
-    "p.go#Again inferred", "p.go#Chain inferred", "p.go#Held inferred", "p.go#Longer inferred",
-    "p.go#Outer extracted", "p.go#Package extracted", "p.go#Pair extracted", "p.go#Param extracted",
+  assert.deepEqual(goCalls(graph).filter((e) => e.includes("Show")), [
+    "p.go#Again -> p.go#Item.Show inferred",
+    "p.go#Chain -> p.go#Item.Show inferred",
+    "p.go#Held -> p.go#Item.Show inferred",
+    "p.go#Lit -> p.go#Thing.Show extracted",
+    "p.go#Longer -> p.go#Item.Show inferred",
+    "p.go#Outer -> p.go#Item.Show extracted",
+    "p.go#Package -> p.go#Item.Show extracted",
+    "p.go#Pair -> p.go#Item.Show extracted",
+    "p.go#Param -> p.go#Item.Show extracted",
   ]);
-  assert.deepEqual(callers("p.go#Other.Info"), ["p.go#Lit extracted"]);
 });
 
 test("Go extraction: a name a local function value or a parameter hides is not the package function", async () => {
