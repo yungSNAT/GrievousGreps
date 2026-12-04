@@ -858,8 +858,7 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
     const tsInterfaceDecl = (ctx.lang === "typescript" || ctx.lang === "tsx") && desc.kind === "interface";
     if (desc.kind === "class" || javaTypeDecl || kotlinTypeDecl || swiftTypeDecl || tsInterfaceDecl)
       edges.push(...heritageEdges(node, id, ctx));
-    const goShape = ctx.lang === "go" && node.type === "type_spec" ? goShapeOf(node, ctx) : null;
-    if (goShape) edges.push({ source: id, relation: "imports", file: ctx.rel, goShape });
+    if (ctx.lang === "go" && node.type === "type_spec") pushGoShape(node, id, ctx, edges);
     if (ctx.lang === "php") edges.push(...phpAttributeReferenceEdges(node, id, ctx));
     if (ctx.lang === "java") edges.push(...javaAnnotationReferenceEdges(node, id, ctx));
 
@@ -1080,9 +1079,7 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
           const held = ctx.lang === "go" && bound ? goHeld(bound, ctx) : undefined;
           const recvType = held === undefined ? bound : undefined;
           const recvAttr = recvType || ctx.lang !== "python" ? undefined : pythonAttrReceiver(callee.receiver, ctx);
-          const operand = ctx.lang === "go" && callee.viaMember && !callee.receiver ? node.childForFieldName("function")?.childForFieldName("operand") : null;
-          const goChain = operand?.type === "call_expression" ? goChainOf(operand, ctx) : null;
-          if (goChain) callEdge.goChain = goChain;
+          if (ctx.lang === "go" && callee.viaMember && !callee.receiver) setGoChain(callEdge, node, ctx);
           if (ctx.lang === "python" && !callee.receiver && (ctx.pythonLocalNames.some((s) => s.has(callee.name))
             || pythonCallHasLocalBinding(node, callee.name))) callEdge.pythonBound = true;
           edges.push(
@@ -2427,6 +2424,19 @@ function goShapeOf(spec: SyntaxNode, ctx: WalkCtx): RawEdge["goShape"] | null {
     ],
     unread: named.includes(undefined),
   };
+}
+
+/** Adds a Go struct's or interface's shape to the raw edges. Apart from walk, whose frame every nested node pays for. */
+function pushGoShape(spec: SyntaxNode, id: string, ctx: WalkCtx, edges: RawEdge[]): void {
+  const goShape = goShapeOf(spec, ctx);
+  if (goShape) edges.push({ source: id, relation: "imports", file: ctx.rel, goShape });
+}
+
+/** Sets a Go member call's chain when its receiver is another call's result. Apart from walk, as above. */
+function setGoChain(callEdge: RawEdge, call: SyntaxNode, ctx: WalkCtx): void {
+  const operand = call.childForFieldName("function")?.childForFieldName("operand");
+  const goChain = operand?.type === "call_expression" ? goChainOf(operand, ctx) : null;
+  if (goChain) callEdge.goChain = goChain;
 }
 
 /** Go: a receiver that is another call's result, as where its type starts and the methods called from
