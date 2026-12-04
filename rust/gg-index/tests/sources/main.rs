@@ -256,15 +256,14 @@ fn an_unreadable_folder_fails_the_walk() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("locked"));
 }
 
-/// Names that are not UTF-8 (Linux file systems allow any bytes): Node decodes them lossily
-/// (U+FFFD) and uses that spelling as the path, and so does the port. A file whose lossy
-/// spelling names no file is dropped; one whose lossy spelling is a sibling's name lists the
-/// sibling again; a folder whose lossy spelling names no folder fails the walk with that path,
-/// and one that names a sibling walks it again. In a Git tree a U+FFFD name anywhere below
-/// the root keeps Git from starting, as `hasSafeNestedGits` does, so the file system is walked.
+/// Names that are not UTF-8 (Linux file systems allow any bytes) are passed over. Node
+/// decodes them lossily (U+FFFD) and opens that spelling, which lists a sibling bearing it a
+/// second time and fails the walk on a folder whose lossy spelling names nothing; the port
+/// does neither. In a Git tree a U+FFFD name anywhere below the root keeps Git from starting,
+/// as `hasSafeNestedGits` does, so the file system is walked.
 #[cfg(target_os = "linux")]
 #[test]
-fn names_that_are_not_utf8_are_read_by_their_lossy_spelling() {
+fn names_that_are_not_utf8_are_passed_over() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     let root = scratch("bytes");
@@ -276,34 +275,50 @@ fn names_that_are_not_utf8_are_read_by_their_lossy_spelling() {
     let twin = scratch("bytes-twin");
     fs::write(twin.join(OsStr::from_bytes(b"a\xff.ts")), b"x").expect("write");
     write(&twin, "a\u{fffd}.ts", 1);
-    let both = ["a\u{fffd}.ts", "a\u{fffd}.ts"];
-    assert_eq!(rels(&twin, &[]), both);
+    let once = ["a\u{fffd}.ts"];
+    assert_eq!(rels(&twin, &[]), once);
     git(&twin, &["init", "-q"]);
-    assert_eq!(rels(&twin, &[]), both, "through git ls-files");
-    assert_eq!(rels(&twin, &["--follow-submodules"]), both, "deep mode");
+    assert_eq!(rels(&twin, &[]), once, "through git ls-files");
+    assert_eq!(rels(&twin, &["--follow-submodules"]), once, "deep mode");
     let plain = scratch("bytes-dir");
     write(&plain, "a.ts", 1);
     fs::create_dir(plain.join(OsStr::from_bytes(b"d\xff"))).expect("mkdir");
-    let out = exec(&plain, &[]);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("d\u{fffd}") && err.contains("os error 2"),
-        "{err}"
-    );
+    assert_eq!(rels(&plain, &[]), ["a.ts"]);
     let dirs = scratch("bytes-dirs");
     fs::create_dir(dirs.join(OsStr::from_bytes(b"d\xff"))).expect("mkdir");
     write(&dirs, "d\u{fffd}/x.ts", 1);
-    let twice = ["d\u{fffd}/x.ts", "d\u{fffd}/x.ts"];
-    assert_eq!(rels(&dirs, &[]), twice);
+    let once = ["d\u{fffd}/x.ts"];
+    assert_eq!(rels(&dirs, &[]), once);
     git(&dirs, &["init", "-q"]);
-    assert_eq!(rels(&dirs, &[]), twice, "a Git tree");
-    assert_eq!(rels(&dirs, &["--follow-submodules"]), twice, "deep mode");
+    assert_eq!(rels(&dirs, &[]), once, "a Git tree");
+    assert_eq!(rels(&dirs, &["--follow-submodules"]), once, "deep mode");
     // A folder whose lossy name is skipped is passed over, as in TypeScript.
     let skipped = scratch("bytes-skipped");
     write(&skipped, "a.ts", 1);
     fs::create_dir(skipped.join(OsStr::from_bytes(b".d\xff"))).expect("mkdir");
     assert_eq!(rels(&skipped, &[]), ["a.ts"]);
+}
+
+/// A name that is not UTF-8 beside a link bearing its lossy spelling: the walk types the
+/// raw name, so it must never list or stat the link instead.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_bearing_a_lossy_spelling_is_never_followed() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+    let base = scratch("bytes-link");
+    let outside = base.join("outside");
+    write(&outside, "secret.ts", 25);
+    let root = base.join("root");
+    write(&root, "a.ts", 1);
+    fs::create_dir(root.join(OsStr::from_bytes(b"d\xff"))).expect("mkdir");
+    symlink(&outside, root.join("d\u{fffd}")).expect("link");
+    fs::write(root.join(OsStr::from_bytes(b"s\xff.ts")), b"x").expect("write");
+    symlink(outside.join("secret.ts"), root.join("s\u{fffd}.ts")).expect("link");
+    assert_eq!(rels(&root, &[]), ["a.ts"]);
+    git(&root, &["init", "-q"]);
+    assert_eq!(rels(&root, &[]), ["a.ts"], "a Git tree");
 }
 
 /// Without Git on PATH the walk reads the file system, so an ignored file is listed.

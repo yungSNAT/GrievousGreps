@@ -127,7 +127,7 @@ const git = (cwd: string, ...a: string[]) => {
   if (r.status !== 0) throw new Error(`git ${a.join(" ")} failed in ${cwd}`);
 };
 
-interface TreeCase { root: string; outDir: string; includes: string[]; subs: boolean; nested: boolean; onlyDirs: string[]; exts: string[] }
+interface TreeCase { root: string; outDir: string; includes: string[]; subs: boolean; nested: boolean; onlyDirs: string[]; exts: string[]; twins?: boolean }
 
 /** One generated tree under `work`. */
 function makeTree(work: string, i: number): TreeCase {
@@ -186,7 +186,10 @@ function makeTree(work: string, i: number): TreeCase {
 function tsSources(c: TreeCase): string {
   const files = walkDir(c.root, new Set(c.includes), { followSubmodules: c.subs, followNestedRepos: c.nested });
   const stats = listSourceStats(c.root, c.outDir, files, c.onlyDirs.length ? new Set(c.onlyDirs) : undefined, c.exts.length ? c.exts : undefined);
-  return JSON.stringify(stats.map((s) => [s.rel, s.size, s.mtimeMs]));
+  const rows = stats.map((s) => [s.rel, s.size, s.mtimeMs]);
+  // The port passes over a name that is not UTF-8, which TypeScript reads by its lossy
+  // spelling: in a twins case that is a sibling's name, listed again just after the sibling.
+  return JSON.stringify(c.twins ? rows.filter((r, i) => i === 0 || r[0] !== rows[i - 1][0]) : rows);
 }
 function rsSources(c: TreeCase): string {
   const a = ["sources", "--root", c.root, "--out-dir", c.outDir];
@@ -219,7 +222,8 @@ function submoduleCase(work: string): TreeCase {
 /**
  * Names that are not UTF-8 (Linux only), fixed rather than drawn: a file and a folder whose
  * lossy spelling (U+FFFD) is a sibling's name, and a file whose lossy spelling names nothing,
- * walked on the file system, through Git and in deep mode.
+ * walked on the file system, through Git and in deep mode. The port passes over each such
+ * name; TypeScript lists the sibling a second time, which the comparison drops.
  */
 function bytesCases(work: string): TreeCase[] {
   if (process.platform !== "linux") return [];
@@ -233,7 +237,7 @@ function bytesCases(work: string): TreeCase[] {
     mkdirSync(raw(root, "d", ""));
     writeFileSync(join(root, "d�", "x.ts"), "x");
     if (mode !== "fs") git(root, "init", "-q");
-    return { root, outDir: join(root, "graft"), includes: [], subs: mode === "deep", nested: false, onlyDirs: [], exts: [] };
+    return { root, outDir: join(root, "graft"), includes: [], subs: mode === "deep", nested: false, onlyDirs: [], exts: [], twins: true };
   });
 }
 

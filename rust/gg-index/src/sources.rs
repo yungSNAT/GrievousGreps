@@ -27,11 +27,9 @@
 //!   to the file system, as Node's `maxBuffer` makes it.
 //! - Unreadable folders: outside Git a folder that cannot be listed fails the command with
 //!   its path, as `readdirSync` throws in TypeScript.
-//! - Names that are not UTF-8: Node decodes Git's listing and each folder entry lossily
-//!   (U+FFFD) and uses that spelling as the path, and so does the port. Such a file is
-//!   dropped unless a sibling bears its lossy spelling, which is then listed again; such a
-//!   folder fails the walk with its lossy path unless a sibling folder bears that spelling.
-//!   Below a Git root any name containing U+FFFD keeps Git from starting, so the file system
+//! - Names that are not UTF-8: Node decodes each folder entry lossily (U+FFFD) and opens
+//!   that spelling, which can be a sibling's name or a link. The port passes such a name
+//!   over and opens every name by its own spelling. Below a Git root any name containing U+FFFD keeps Git from starting, so the file system
 //!   is walked, as `hasSafeNestedGits` makes TypeScript walk it.
 //!
 //! Known Windows gaps (deferred to the Windows pass; CI parity tests Linux source
@@ -408,11 +406,14 @@ fn walk_filesystem(dir: &Path, includes: &HashSet<&str>) -> Result<Vec<PathBuf>,
             stack.pop();
             continue;
         };
-        // Node's lossy spelling of the name is the path it then lists or stats.
-        let n = name.to_string_lossy();
-        let full = at.join(&*n);
+        // The name typed is the name opened: one that is not UTF-8, whose lossy spelling Node
+        // would open instead, is passed over.
+        let Some(n) = name.to_str() else {
+            continue;
+        };
+        let full = at.join(n);
         if kind.is_dir() {
-            if !should_skip_dir(&n, includes) {
+            if !should_skip_dir(n, includes) {
                 let next = list_dir(&full)?;
                 stack.push((full, next.into_iter()));
             }
