@@ -189,7 +189,7 @@ function tsSources(c: TreeCase): string {
   const rows = stats.map((s) => [s.rel, s.size, s.mtimeMs]);
   // The port passes over a name that is not UTF-8, which TypeScript reads by its lossy
   // spelling: in a twins case that is a sibling's name, listed again just after the sibling.
-  return JSON.stringify(c.twins ? rows.filter((r, i) => i === 0 || r[0] !== rows[i - 1][0]) : rows);
+  return JSON.stringify(c.twins ? rows.filter((r, i) => i === 0 || JSON.stringify(r) !== JSON.stringify(rows[i - 1])) : rows);
 }
 function rsSources(c: TreeCase): string {
   const a = ["sources", "--root", c.root, "--out-dir", c.outDir];
