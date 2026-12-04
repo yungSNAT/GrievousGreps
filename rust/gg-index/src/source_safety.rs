@@ -99,7 +99,7 @@ fn refuse_network_links(abs: &Path) -> Result<Option<bool>, String> {
         match seg.components().next() {
             Some(Component::Normal(name)) if !safe_component(&name.to_string_lossy()) => {
                 return Err(format!(
-                    "refusing path component {name:?} (Windows opens a name ending in a space or a dot, or a device name, as another file): {}",
+                    "refusing path component: {name:?} (Windows opens a name ending in a space or a dot, or a device name, as another file): {}",
                     abs.display()
                 ));
             }
