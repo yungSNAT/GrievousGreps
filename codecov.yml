@@ -1,8 +1,9 @@
 # Codecov gates merges: every changed coverable line must be covered (patch 100%)
 # and neither project figure may fall below the base. The CI workflow sends 2
 # uploads: the TypeScript reports under the typescript flag and the Rust crates'
-# reports under the rust flag. Patch is scored on both; the project figure is
-# split by flag, so the lower Rust figure does not hide a TypeScript drop.
+# reports from Linux and Windows under the rust flag. Patch is scored on both;
+# the project figure is split by flag, so the lower Rust figure does not hide a
+# TypeScript drop.
 # Codecov posts no comments.
 codecov:
   notify:

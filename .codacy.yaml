@@ -9,9 +9,16 @@ engines:
     exclude_paths:
       - "package-lock.json"
       - "**/Cargo.lock"
-  # Opengrep's security and secret rules flag the test suite's fixed inputs and
-  # the dummy credentials its redaction tests feed in. It still scans src/,
-  # viewer/, scripts/ and rust/.
+  # Opengrep's security and secret rules flag the test suites' fixed inputs, the
+  # dummy credentials the redaction tests feed in and the Rust tests' guarded
+  # environment changes. It still scans src/, viewer/, scripts/ and the Rust
+  # crates' src/ and parity/.
   opengrep:
     exclude_paths:
       - "test/**"
+      - "rust/*/tests/**"
+  # The Rust tests' Dockerfiles are parser inputs, never built, so an image tag
+  # has nothing to pin.
+  hadolint:
+    exclude_paths:
+      - "rust/*/tests/fixtures/**"

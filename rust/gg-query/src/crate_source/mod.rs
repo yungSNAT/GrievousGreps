@@ -8,6 +8,8 @@ mod git;
 mod lockfile;
 mod lockfile_net;
 mod manifest;
+#[cfg(test)]
+mod toml_parity_tests;
 mod toml_scalars;
 mod toml_strings;
 mod toml_syntax;
@@ -415,6 +417,9 @@ pub fn format_crate_source_text(report: &CrateSourceReport) -> String {
 pub fn format_crate_source_json(report: &CrateSourceReport) -> Result<String, String> {
     serde_json::to_string_pretty(report).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod unit_tests;
 
 #[cfg(test)]
 mod tests {

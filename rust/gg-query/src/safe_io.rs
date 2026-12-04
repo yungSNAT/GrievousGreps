@@ -433,7 +433,7 @@ mod unix {
         Ok(File::from(owned))
     }
 
-    fn open_canon_dir(canon_root: &Path) -> io::Result<File> {
+    pub(super) fn open_canon_dir(canon_root: &Path) -> io::Result<File> {
         let root_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let mut cur =
             File::from(openat(CWD, "/", root_flags, Mode::empty()).map_err(io::Error::from)?);
