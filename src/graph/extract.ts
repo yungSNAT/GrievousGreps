@@ -8,7 +8,7 @@
  */
 import { basename } from "node:path";
 import { contentHash } from "../util/id.js";
-import { collectBindings, goLiteralScope, goReceiverVarOf, goTypeName, resolveRecvType, type FileBindings, type PythonField } from "./bindings.js";
+import { collectBindings, goDeclaredNames, goLiteralScope, goReceiverVarOf, goSpan, goTypeName, resolveRecvType, type FileBindings, type PythonField } from "./bindings.js";
 import { parseDepth, type SyntaxNode } from "./depth-parser.js";
 import { extractRoutes, type RouteFacts } from "./routes.js";
 import type { Kind, NodeV1, Relation } from "./types.js";
@@ -516,6 +516,8 @@ export interface WalkCtx {
   pythonImportedNames: ReadonlySet<string>;
   goImports: ReadonlyMap<string, string>;
   goLocals: ReadonlyMap<string, number>;
+  /** Go: where each local, parameter and result of the function is in scope, by name. */
+  goScopes: ReadonlyMap<string, { from: number; to: number }[]>;
   /** Go: the func literals around the walk, as bindings.ts's scope segments, which `scope` (the ids') leaves out. */
   goLiterals: readonly string[];
   // R6 (Phase 2): which list we're inside while walking an `R6Class(...)` call's
@@ -642,6 +644,7 @@ function extractTree(rel: string, source: string, lang: Language, root: SyntaxNo
     pythonLocalNames: [pythonModuleAssigned],
     goImports,
     goLocals: new Map(),
+    goScopes: new Map(),
     goLiterals: [],
     rR6Access: null,
     rGenerics,
@@ -879,6 +882,7 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
       goReceiverVar: isGoMethod ? goReceiverVarOf(node) : ctx.goReceiverVar,
       pythonSelf: ctx.lang === "python" && (desc.kind === "function" || desc.kind === "method") ? pythonSelfOf(node, desc.kind, ctx.pythonSelf) : ctx.pythonSelf,
       goLocals: ctx.lang === "go" && (desc.kind === "function" || desc.kind === "method") ? collectGoLocals(node) : ctx.goLocals,
+      goScopes: ctx.lang === "go" && (desc.kind === "function" || desc.kind === "method") ? collectGoScopes(node) : ctx.goScopes,
       importedSymbols:
         desc.kind === "function" || desc.kind === "method"
           ? withoutShadowedImports(ctx.importedSymbols, node)
@@ -1006,7 +1010,10 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
     const isConsumedRClassCall =
       consumedCallee === "R6Class" || (consumedCallee === "list" && rIsMixinContainer(node));
     const callee = isConsumedRClassCall ? null : calleeName(node, ctx.lang);
-    if (callee) {
+    // A Go bare call to a name a parameter or local in scope binds is that value's, not the package function's.
+    const goBound = ctx.lang === "go" && !callee?.viaMember
+      && ctx.goScopes.get(callee?.name ?? "")?.some((s) => s.from <= node.startIndex && node.startIndex < s.to);
+    if (callee && !goBound) {
       const callEdge: RawEdge = {
         source: ctx.parentId,
         relation: "calls",
@@ -1181,7 +1188,7 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
 
   // A func literal outside any function (a package-level `var f = func(…) {…}`) has locals of its own.
   const inner = ctx.lang === "go" && node.type === "func_literal"
-    ? { ...ctx, goLiterals: [...ctx.goLiterals, goLiteralScope(node)], goLocals: ctx.goLocals.size ? ctx.goLocals : collectGoLocals(node) }
+    ? { ...ctx, goLiterals: [...ctx.goLiterals, goLiteralScope(node)], goLocals: ctx.goLocals.size ? ctx.goLocals : collectGoLocals(node), goScopes: ctx.goScopes.size ? ctx.goScopes : collectGoScopes(node) }
     : ctx;
   for (const child of node.namedChildren) walk(child, inner, out, edges, minted);
 }
@@ -1883,6 +1890,18 @@ function collectGoLocals(definition: SyntaxNode): Map<string, number> {
     } else if (node.type === "type_switch_statement") {
       declare(node.childForFieldName("alias"), node.childForFieldName("value")?.endIndex ?? node.endIndex);
     }
+    node.namedChildren.forEach(visit);
+  };
+  visit(definition);
+  return out;
+}
+
+/** Go: each name a definition declares, with the spans where it is in scope. */
+function collectGoScopes(definition: SyntaxNode): Map<string, { from: number; to: number }[]> {
+  const out = new Map<string, { from: number; to: number }[]>();
+  const visit = (node: SyntaxNode): void => {
+    const span = goSpan(node);
+    if (span) for (const name of goDeclaredNames(node)) out.set(name, [...(out.get(name) ?? []), span]);
     node.namedChildren.forEach(visit);
   };
   visit(definition);

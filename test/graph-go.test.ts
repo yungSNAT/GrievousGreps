@@ -943,3 +943,33 @@ test("Go extraction: a local assigned from another typed local or from a call ch
   ]);
   assert.deepEqual(callers("p.go#Other.Info"), ["p.go#Lit extracted"]);
 });
+
+test("Go extraction: a name a local function value or a parameter hides is not the package function", async () => {
+  const graph = await goModuleGraph({
+    "p.go":
+      "package p\n\nfunc New() int { return 0 }\n" +
+        "func Local() { New := func() {}; New() }\n" +
+        "func Param(New func()) { New() }\n" +
+        "func Var() { var New = func() {}; New() }\n" +
+        "func Range(fs []func()) { for _, New := range fs { New() } }\n" +
+        "func Switch(v any) { switch New := v.(type) { case func(): New() } }\n" +
+        "func Captured() { New := func() {}; _ = func() { New() } }\n" +
+        "func Own() { _ = func(New func()) { New() } }\n" +
+        "func Result() (New func()) { New = func() {}; New(); return }\n" +
+        "type T struct{}\nfunc (New T) Recv() { New() }\n" +
+        // Where no binding is in scope at the call, the package function is the callee.
+        "func Before() { New(); New := func() {}; New() }\n" +
+        "func Sibling() { if true { New := func() {}; _ = New }; New() }\n" +
+        "func Right() { New := New(); _ = New }\n" +
+        "func Outside() { _ = func(New func()) {}; New() }\n" +
+        "func Plain() { New() }\n" +
+        "func Field(t struct{ New func() }) { t.New() }\n",
+  });
+  assert.deepEqual(goCalls(graph), [
+    "p.go#Before -> p.go#New extracted",
+    "p.go#Outside -> p.go#New extracted",
+    "p.go#Plain -> p.go#New extracted",
+    "p.go#Right -> p.go#New extracted",
+    "p.go#Sibling -> p.go#New extracted",
+  ]);
+});

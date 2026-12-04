@@ -818,7 +818,7 @@ const GO_SCOPES: ReadonlySet<string> = new Set([
  * offset): a parameter in its function's whole literal, in the body's block; a local from the end of its declaration
  * to the end of the innermost block or clause holding it, each `if`, `for` and `switch` header its own block; a type
  * switch's alias in every clause, not its guard. Null for a node that declares no variable. */
-function goSpan(node: SyntaxNode): { from: number; to: number; block: number } | null {
+export function goSpan(node: SyntaxNode): { from: number; to: number; block: number } | null {
   if (node.type === "parameter_declaration" || node.type === "variadic_parameter_declaration") {
     const fn = node.parent?.parent;
     const body = fn?.childForFieldName("body");
@@ -835,7 +835,7 @@ function goSpan(node: SyntaxNode): { from: number; to: number; block: number } |
 }
 
 /** The variable names a Go declaration node introduces in its scope. */
-function goDeclaredNames(node: SyntaxNode): string[] {
+export function goDeclaredNames(node: SyntaxNode): string[] {
   const ids = (holder: SyntaxNode | null | undefined) =>
     (holder?.namedChildren ?? []).filter((c) => c.type === "identifier" && c.text !== "_").map((c) => c.text);
   if (node.type === "parameter_declaration" || node.type === "variadic_parameter_declaration") {
