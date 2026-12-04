@@ -392,9 +392,8 @@ mod tests {
     #[test]
     fn only_a_folder_windows_would_misread_stops_the_scan() {
         let dir = temp_root("gg-index-scan-names");
-        let verbatim = |rel: &str| PathBuf::from(format!(r"\?\{}", dir.join(rel).display()));
-        for name in [r"a
-ul", r"aux.ts", r"a\s.ts "] {
+        let verbatim = |rel: &str| PathBuf::from(format!(r"\\?\{}", dir.join(rel).display()));
+        for name in [r"a\nul", r"a\aux.ts", r"a\s.ts "] {
             fs::write(verbatim(name), "x").expect("write");
         }
         assert!(safe_nested_gits(&dir, MAX_NESTED_GIT_SCAN_DIRS), "files");
