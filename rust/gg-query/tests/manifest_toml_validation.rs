@@ -290,6 +290,70 @@ fn calendar_dates_and_implicit_to_dotted_table_redefinition_enforced() {
 }
 
 #[test]
+fn workspace_metadata_accepts_valid_scalars_and_rejects_malformed_ones() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let ch = tmp.path().join("cargo");
+    let member = repo.join("crates/scalars");
+    fs::create_dir_all(&member).unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"scalars\"\nversion.workspace = true\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("Cargo.lock"),
+        "version = 4\n[[package]]\nname = \"scalars\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    let workspace = repo.join("Cargo.toml");
+    let prefix = "[workspace]\nmembers = [\"crates/scalars\"]\n[workspace.package]\nversion = \"1.0.0\"\n[workspace.metadata]\n";
+    let metadata = r#"numbers = [1_234, +12, -0, 0xCA_FE, 0o7_5, 0b10_01, -0.125, +6.02e+23, 1E-6, +inf, -nan]
+utc = 1979-05-27T07:32:00Z
+local = 1979-05-27t07:32:00.125
+offset = 1979-05-27 07:32:00-07:00
+time = 07:32:00.125
+escaped = "\b\t\n\f\r\"\\\u0041\U0001f4d6"
+"#;
+    fs::write(&workspace, format!("{prefix}{metadata}")).unwrap();
+    let (ok, json) = run_crate_source_json("scalars", &repo, &ch);
+    assert!(ok, "{json}");
+    assert_eq!(json["matches"][0]["status"], "found");
+
+    for scalar in [
+        "01",
+        "1__2",
+        "0x_A",
+        "0o8",
+        "0b10_",
+        "+0xF",
+        "1e+",
+        "1.0e1_",
+        "1.",
+        "1979-13-27",
+        "07:32",
+        "07:32:61",
+        "07:32:00.",
+        "1979-05-27X07:32:00",
+        "1979-05-27T24:00:00Z",
+        "1979-05-27T07:32:00+24:00",
+        "1979-05-27T07:32:00+05:60",
+        "1979-05-27T07:32:00+05:0x",
+        r#""\uD800""#,
+        r#""\u00G1""#,
+    ] {
+        fs::write(&workspace, format!("{prefix}value = {scalar}\n")).unwrap();
+        let (ok, json) = run_crate_source_json("scalars", &repo, &ch);
+        assert!(!ok, "accepted invalid metadata {scalar:?}: {json}");
+        assert_eq!(json["matches"][0]["status"], "unresolved", "{scalar:?}");
+        assert!(
+            json["matches"][0].get("path").is_none(),
+            "{scalar:?}: {json}"
+        );
+    }
+}
+
+#[test]
 fn header_dotted_key_inline_nesting_and_retained_memory_budgets_enforced() {
     let tmp = tempdir().unwrap();
     let ch = tmp.path().join("cargo");
