@@ -386,6 +386,26 @@ mod tests {
         fs::remove_dir_all(&dir).expect("clean up");
     }
 
+    /// A file the scan never opens does not keep Git from starting, as in TypeScript; a
+    /// folder Windows would open by another name still does.
+    #[cfg(windows)]
+    #[test]
+    fn only_a_folder_windows_would_misread_stops_the_scan() {
+        let dir = temp_root("gg-index-scan-names");
+        let verbatim = |rel: &str| PathBuf::from(format!(r"\?\{}", dir.join(rel).display()));
+        for name in [r"a
+ul", r"aux.ts", r"a\s.ts "] {
+            fs::write(verbatim(name), "x").expect("write");
+        }
+        assert!(safe_nested_gits(&dir, MAX_NESTED_GIT_SCAN_DIRS), "files");
+        fs::create_dir(verbatim(r"a\d ")).expect("mkdir");
+        assert!(
+            !safe_nested_gits(&dir, MAX_NESTED_GIT_SCAN_DIRS),
+            "a folder"
+        );
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
+
     /// Whether a Git-listed path is used: split, then its folders checked.
     fn listed(root: &Path, rel: &str, seen: &mut HashMap<PathBuf, bool>) -> bool {
         listed_segments(rel).is_some_and(|segs| real_ancestors(root, &segs, seen))
