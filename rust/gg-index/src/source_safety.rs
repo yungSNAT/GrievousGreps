@@ -92,7 +92,10 @@ fn refuse_network_links(abs: &Path) -> Result<Option<bool>, String> {
     while let Some(seg) = queue.pop_front() {
         match seg.components().next() {
             Some(Component::Normal(name)) if !safe_component(&name.to_string_lossy()) => {
-                return Err(format!("refusing path component: {}", abs.display()));
+                return Err(format!(
+                    "refusing path component {name:?} (Windows opens a name ending in a space or a dot, or a device name, as another file): {}",
+                    abs.display()
+                ));
             }
             Some(Component::Normal(_)) => {}
             Some(Component::ParentDir) => {
