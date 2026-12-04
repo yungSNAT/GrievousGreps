@@ -1175,7 +1175,10 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
     }
   }
 
-  const inner = ctx.lang === "go" && node.type === "func_literal" ? { ...ctx, goLiterals: [...ctx.goLiterals, goLiteralScope(node)] } : ctx;
+  // A func literal outside any function (a package-level `var f = func(…) {…}`) has locals of its own.
+  const inner = ctx.lang === "go" && node.type === "func_literal"
+    ? { ...ctx, goLiterals: [...ctx.goLiterals, goLiteralScope(node)], goLocals: ctx.goLocals.size ? ctx.goLocals : collectGoLocals(node) }
+    : ctx;
   for (const child of node.namedChildren) walk(child, inner, out, edges, minted);
 }
 

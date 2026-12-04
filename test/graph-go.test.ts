@@ -861,6 +861,20 @@ test("Go extraction: a type's own method declared once per platform is still its
   ].sort());
 });
 
+test("Go extraction: a func literal outside any function has locals of its own that hide an import", async () => {
+  const graph = await goModuleGraph({
+    "enc/enc.go": "package enc\n\ntype Buffer struct{}\nfunc (*Buffer) Reset() {}\nfunc New() *Buffer { return nil }\n",
+    "main.go":
+      'package main\n\nimport "example.com/app/enc"\n\n' +
+        "type Entry struct{}\nfunc (*Entry) Reset() {}\nfunc (*Entry) New() *Entry { return nil }\n" +
+        "var PkgHidden = func(enc *Entry) { enc.New().Reset() }\n",
+  });
+  assert.deepEqual(goCalls(graph), [
+    "main.go -> main.go#Entry.New extracted",
+    "main.go -> main.go#Entry.Reset inferred",
+  ].sort());
+});
+
 test("Go extraction: the shallowest embedded type with the method wins, however deep another branch has it", async () => {
   const graph = await goModuleGraph({
     "p.go":
