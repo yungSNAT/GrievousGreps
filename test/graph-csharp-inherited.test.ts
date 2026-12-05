@@ -184,60 +184,62 @@ test("C# calls keep the name lookup where the walk cannot read the chain, and on
     "Web/Logger.cs": "namespace App.Web; class Logger { protected void Write(string m) {} }",
     "Web/Plain.cs": "namespace App.Web; class Plain : Logger { void Shut() { Close(); } }",
   };
-  const cases: Array<[string, Record<string, string>, string, string]> = [
-    ["base through a using", {
-      "Core/Service.cs": "namespace App.Core { public class Service { protected void FromUsing() {} } }",
-      "Web/Svc.cs": "using App.Core;\nnamespace App.Web { class Svc : Service { void Run() { FromUsing(); } } }",
-    }, "Web/Svc.cs#Run", "Core/Service.cs#FromUsing"],
-    ["base in a parent namespace", {
-      "Root.cs": "namespace App { class Root { protected void FromParent() {} } }",
-      "Web/Child.cs": "namespace App.Web { class Child : Root { void Run() { FromParent(); } } }",
-    }, "Web/Child.cs#Run", "Root.cs#FromParent"],
-    ["qualified base", {
-      "Core/Service.cs": "namespace App.Core { public class Service { protected void FromQualified() {} } }",
-      "Web/Q.cs": "namespace App.Web; class Q : App.Core.Service { void Run() { FromQualified(); } }",
-    }, "Web/Q.cs#Run", "Core/Service.cs#FromQualified"],
-    ["base in a file with a parse error", {
-      "Web/Faulty.cs": "namespace App.Web; class Faulty { protected void FromFaulty() {} } class Torn { void T( }",
-      "Web/User.cs": "namespace App.Web; class User : Faulty { void Run() { FromFaulty(); } }",
-    }, "Web/User.cs#Run", "Web/Faulty.cs#FromFaulty"],
-    ["partial class with parts in 2 folders", {
-      "A/Wide.cs": "namespace App.Web; partial class Wide { void Run() { FromOtherPart(); } }",
-      "B/Wide.cs": "namespace App.Web; partial class Wide { void FromOtherPart() {} }",
-    }, "A/Wide.cs#Run", "B/Wide.cs#FromOtherPart"],
-    ["partial base with parts in 2 folders", {
-      "A/Wide.cs": "namespace App.Web; partial class Wide { }",
-      "B/Wide.cs": "namespace App.Web; partial class Wide { protected void FromWideBase() {} }",
-      "Web/Narrow.cs": "namespace App.Web; class Narrow : Wide { void Run() { FromWideBase(); } }",
-    }, "Web/Narrow.cs#Run", "B/Wide.cs#FromWideBase"],
-    ["base key declared twice", {
-      "P1/Twin.cs": "namespace App.Web; class Twin { protected void FromTwin() {} }",
-      "P2/Twin.cs": "namespace App.Web; class Twin { }",
-      "Web/Kid.cs": "namespace App.Web; class Kid : Twin { void Run() { FromTwin(); } }",
-    }, "Web/Kid.cs#Run", "P1/Twin.cs#FromTwin"],
-    ["no overload taking that many arguments", {
-      "Web/Odd.cs": "namespace App.Web; class Odd : Logger { void Pair(int a, int b) {} void Run() { Pair(1); } }",
-    }, "Web/Odd.cs#Run", "Web/Odd.cs#Pair"],
-    ["static method a global using static may import", {
-      "GlobalUsings.cs": "global using static App.Tools.Helpers;",
-      "Tools.cs": "namespace App.Tools; static class Helpers { public static void Assist() {} }",
-      "Web/Aided.cs": "namespace App.Web; class Aided : Logger { void Run() { Assist(); } }",
-    }, "Web/Aided.cs#Run", "Tools.cs#Assist"],
-    // The chain is read in these, so the walk itself finds the method.
-    ["internal base method", {
-      "Web/Inner.cs": "namespace App.Web; class Holder { internal void Help() {} } class Helped : Holder { void Run() { Help(); } }",
-    }, "Web/Inner.cs#Run", "Web/Inner.cs#Help"],
-    ["private protected base method", {
-      "Web/Guarded.cs": "namespace App.Web; class Guard { private protected void Check() {} } class Guarded : Guard { void Run() { Check(); } }",
-    }, "Web/Guarded.cs#Run", "Web/Guarded.cs#Check"],
-    ["alias that does not name the base", {
-      "Web/Aliased.cs": "using Json = System.Text.Json.JsonSerializer;\nnamespace App.Web; class Aliased : Logger { void Run() { Write(\"\"); } }",
-    }, "Web/Aliased.cs#Run", "Web/Logger.cs#Write"],
-    ["own overload with another argument count", {
-      "Web/Special.cs": "namespace App.Web; class Special : Logger { void Write(string m, int level) {} void Run() { Write(\"x\"); } }",
-    }, "Web/Special.cs#Run", "Web/Logger.cs#Write"],
-  ];
-  for (const [label, sources, caller, target] of cases) {
+  // Each block: a label, the caller and its one expected target, then a file per line.
+  const cases = `
+base through a using | Web/Svc.cs#Run -> Core/Service.cs#FromUsing
+Core/Service.cs: namespace App.Core { public class Service { protected void FromUsing() {} } }
+Web/Svc.cs: using App.Core; namespace App.Web { class Svc : Service { void Run() { FromUsing(); } } }
+
+base in a parent namespace | Web/Child.cs#Run -> Root.cs#FromParent
+Root.cs: namespace App { class Root { protected void FromParent() {} } }
+Web/Child.cs: namespace App.Web { class Child : Root { void Run() { FromParent(); } } }
+
+qualified base | Web/Q.cs#Run -> Core/Service.cs#FromQualified
+Core/Service.cs: namespace App.Core { public class Service { protected void FromQualified() {} } }
+Web/Q.cs: namespace App.Web; class Q : App.Core.Service { void Run() { FromQualified(); } }
+
+base in a file with a parse error | Web/User.cs#Run -> Web/Faulty.cs#FromFaulty
+Web/Faulty.cs: namespace App.Web; class Faulty { protected void FromFaulty() {} } class Torn { void T( }
+Web/User.cs: namespace App.Web; class User : Faulty { void Run() { FromFaulty(); } }
+
+partial class with parts in 2 folders | A/Wide.cs#Run -> B/Wide.cs#FromOtherPart
+A/Wide.cs: namespace App.Web; partial class Wide { void Run() { FromOtherPart(); } }
+B/Wide.cs: namespace App.Web; partial class Wide { void FromOtherPart() {} }
+
+partial base with parts in 2 folders | Web/Narrow.cs#Run -> B/Wide.cs#FromWideBase
+A/Wide.cs: namespace App.Web; partial class Wide { }
+B/Wide.cs: namespace App.Web; partial class Wide { protected void FromWideBase() {} }
+Web/Narrow.cs: namespace App.Web; class Narrow : Wide { void Run() { FromWideBase(); } }
+
+base key declared twice | Web/Kid.cs#Run -> P1/Twin.cs#FromTwin
+P1/Twin.cs: namespace App.Web; class Twin { protected void FromTwin() {} }
+P2/Twin.cs: namespace App.Web; class Twin { }
+Web/Kid.cs: namespace App.Web; class Kid : Twin { void Run() { FromTwin(); } }
+
+no overload taking that many arguments | Web/Odd.cs#Run -> Web/Odd.cs#Pair
+Web/Odd.cs: namespace App.Web; class Odd : Logger { void Pair(int a, int b) {} void Run() { Pair(1); } }
+
+static method a global using static may import | Web/Aided.cs#Run -> Tools.cs#Assist
+GlobalUsings.cs: global using static App.Tools.Helpers;
+Tools.cs: namespace App.Tools; static class Helpers { public static void Assist() {} }
+Web/Aided.cs: namespace App.Web; class Aided : Logger { void Run() { Assist(); } }
+
+internal base method (read chain) | Web/Inner.cs#Run -> Web/Inner.cs#Help
+Web/Inner.cs: namespace App.Web; class Holder { internal void Help() {} } class Helped : Holder { void Run() { Help(); } }
+
+private protected base method (read chain) | Web/Guarded.cs#Run -> Web/Guarded.cs#Check
+Web/Guarded.cs: namespace App.Web; class Guard { private protected void Check() {} } class Guarded : Guard { void Run() { Check(); } }
+
+alias that does not name the base (read chain) | Web/Aliased.cs#Run -> Web/Logger.cs#Write
+Web/Aliased.cs: using Json = System.Text.Json.JsonSerializer; namespace App.Web; class Aliased : Logger { void Run() { Write(""); } }
+
+own overload with another argument count (read chain) | Web/Special.cs#Run -> Web/Logger.cs#Write
+Web/Special.cs: namespace App.Web; class Special : Logger { void Write(string m, int level) {} void Run() { Write("x"); } }
+`;
+  for (const block of cases.trim().split(/\n\s*\n/)) {
+    const [head, ...files] = block.split(/\r?\n/);
+    const [label, caller, target] = head.split(/ \| | -> /);
+    const sources = Object.fromEntries(files.map(line => [line.slice(0, line.indexOf(": ")), line.slice(line.indexOf(": ") + 2)]));
     const parts = Object.entries({ ...shared, ...sources }).map(([path, source]) => extractGeneric(path, source, "c_sharp"));
     const edges = resolveEdges(parts.flatMap(part => part.nodes), parts.flatMap(part => part.rawEdges));
     const calls = (source: string) => edges.filter(edge => edge.source === source && edge.relation === "calls").map(edge => edge.target);
