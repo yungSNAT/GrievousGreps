@@ -468,6 +468,7 @@ test("A C# call whose name the method also uses another way keeps the name looku
 : B { int M(object o) => o switch { System.Func<int> Describe => Describe(), _ => 0 }; }
 : B { void M(object o) { switch (o is System.Action Describe ? 1 : 0) { } Describe(); } }
 : B { void M(int o) { switch (o) { case 1: System.Action Describe = null; break; default: Describe(); break; } } }
+: B { void M() { Label: System.Action Describe = null; Describe(); } }
 : B { void M(object o) { foreach (var x in o is System.Action[] Describe ? Describe : null) { Describe(); } } }
 : B { void M() { var (Describe, n) = (Act, 1); Describe(); } }
 : B { void M() { (var Describe, var n) = (Act, 1); Describe(); } }
