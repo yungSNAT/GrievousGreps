@@ -617,13 +617,19 @@ export function resolveEdges(
   if (mounted) opts.routeNodes!.push(...mounted.nodes);
 
   const csharp = indexCsharpClasses(rawEdges);
-  for (const e of mounted ? [...rawEdges, ...mounted.edges] : rawEdges) {
+  for (let e of mounted ? [...rawEdges, ...mounted.edges] : rawEdges) {
+    if (e.viaMember && /\.cs$/i.test(e.file)) {
+      const id = csharpMethod(csharp, e);
+      if (id !== null) {
+        if (id) add(e.source, id, "calls", byId.get(id)!.path === e.file ? "extracted" : "inferred");
+        continue;
+      }
+      // A chain the walk could not read leaves the call to the name lookup, as the extractor's plain call edge.
+      e = { source: e.source, relation: e.relation, file: e.file, name: e.name };
+    }
     if (e.csharpClass) {
       const base = e.csharpClass.base && wholeClass(csharp, e.csharpClass.base);
       if (base) add(e.source, base[0].id, "extends", "inferred");
-    } else if (e.viaMember && /\.cs$/i.test(e.file)) {
-      const id = csharpMethod(csharp, e);
-      if (id) add(e.source, id, "calls", byId.get(id)!.path === e.file ? "extracted" : "inferred");
     } else if ((e.relation === "contains" || e.relation === "references") && e.targetId) {
       add(e.source, e.targetId, e.relation, "extracted");
     } else if (e.relation === "imports" && e.specifier) {

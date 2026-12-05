@@ -16,10 +16,11 @@ test("C# calls reach their declared class hierarchy across files", async () => {
         protected string Format(string value) => value;
         protected string Format(int value) => "";
         protected void Assign<V2>(ref V2 slot, V2 value) => slot = value;
+        protected string Label() => "";
       }
       class Base<T> { protected string Describe(string value) => value; }`,
     "Other.cs": `namespace Elsewhere {
-      class Base<T, V> { protected string Describe(string value) => value; }
+      class Base<T, V> { protected string Describe(string value) => value; protected string Label() => ""; }
     }`,
     "Async.cs": `namespace Example;
       class AsyncBase<T, V> { protected string Describe(string value) => value; }`,
@@ -51,9 +52,9 @@ test("C# calls reach their declared class hierarchy across files", async () => {
         string FromConditional(string v) => Describe(v);
       }`,
     "Explicit.cs": `namespace Example;
-      class WithExplicit : Base<int, string>, IDescribe { string IDescribe.Describe(string value) => value; string FromExplicit(string v) => Describe(v); }`,
+      class WithExplicit : Base<int, string>, IDescribe { string IDescribe.Describe(string value) => value; string FromExplicit(string v) => Describe(v); string ExplicitControl() => Label(); }`,
     "Primary.cs": `namespace Example;
-      class Primary(System.Func<string, string> Describe) : Base<int, string> { string FromPrimary(string v) => Describe(v); }`,
+      class Primary(System.Func<string, string> Describe) : Base<int, string> { string FromPrimary(string v) => Describe(v); string PrimaryControl() => Label(); }`,
     "OtherProject/Also.cs": `namespace Example;
       class Several { protected string Describe(string value) => value; }`,
     "Derived.cs": `namespace Example;
@@ -82,12 +83,13 @@ test("C# calls reach their declared class hierarchy across files", async () => {
           System.Func<System.Func<string,string>, string> call = Describe => Describe(value);
           return call(item);
         }
-        string Explicit(Derived<T> other, string value) => other.Describe(value);
+        string Explicit(Unrelated other, string value) => other.Unknown(value);
         void Store(ref string slot, string v) => Assign(ref slot, v);
         object FromQuery(System.Func<string, string>[] fs) => from Describe in fs select Describe("");
         object FromLet(System.Func<string, string>[] fs) => from f in fs let Describe = f select Describe("");
         object FromJoin(System.Func<string, string>[] fs) => from f in fs join Describe in fs on f equals Describe select Describe("");
         string FromRecursive(object o) => o is Handler { } Describe ? Describe("") : "";
+        string FromDesignation(object o) => o switch { var (Describe, _) => Describe(""), _ => "" };
       }
       class Indirect<T> : Derived<T> { string Child(string v) => Describe(v); }
       class AsyncChild : AsyncBase<int, string> { string AsyncRender(string v) => Describe(v); }
@@ -149,18 +151,98 @@ test("C# calls reach their declared class hierarchy across files", async () => {
   for (const id of ["Cycle.cs#Loop", "Cycle.cs#Me", "Primary.cs#FromPrimary", "Explicit.cs#FromExplicit"]) {
     assert.deepEqual(targets(id), [], id);
   }
+  // Positive controls: these classes parse and walk (`Label` is ambiguous by name alone).
+  assert.deepEqual(targets("Primary.cs#PrimaryControl"), ["Base.cs#Label"]);
+  assert.deepEqual(targets("Explicit.cs#ExplicitControl"), ["Base.cs#Label"]);
+  // A base with no matching arity, or a key 2 projects declare, is not read: the name lookup decides,
+  // and here it takes this file's one `Describe` method.
+  for (const name of ["WrongArity", "Ambiguous"]) {
+    assert.deepEqual(targets(name), [only("Derived.cs", "Describe")], name);
+  }
+  // A call with an explicit receiver keeps the name lookup; the inheritance walk would drop it.
+  assert.deepEqual(targets("Explicit"), ["Derived.cs#Unknown"]);
   const base = nodes.find(node => node.path === "Base.cs" && node.kind === "class")!.id;
   assert.deepEqual(targets(only("Derived.cs", "Derived", "class"), "extends"), [base]);
   assert.deepEqual(targets("Split/One.cs#Split", "extends"), [base]);
   assert.deepEqual(targets("Split/Two.cs#Split", "extends"), []);
-  for (const name of ["Tuple", "ForeachTuple", "Foreach", "Lambda", "Explicit", "FromProperty", "FromEvent"]) {
+  for (const name of ["Tuple", "ForeachTuple", "Foreach", "Lambda", "FromProperty", "FromEvent", "FromDesignation"]) {
     assert.ok(!targets(name).includes("Base.cs#Describe"), name);
   }
   for (const name of [
-    "Overloaded", "Local", "Private", "Unknown", "WrongArity", "Ambiguous", "Delegate",
+    "Overloaded", "Local", "Private", "Unknown", "Delegate",
     "FromQuery", "FromLet", "FromJoin", "FromRecursive",
   ]) {
     assert.deepEqual(targets(name), [], name);
+  }
+});
+
+test("C# calls keep the name lookup where the walk cannot read the chain, and only there", async () => {
+  await warmGenericGrammars(["c_sharp"]);
+  // Every graph holds one `Close`, which the name lookup alone would link from `Plain`, whose chain is read.
+  const shared = {
+    "Other/Closer.cs": "namespace App.Other { class Closer { public void Close() {} } }",
+    "Web/Logger.cs": "namespace App.Web; class Logger { protected void Write(string m) {} }",
+    "Web/Plain.cs": "namespace App.Web; class Plain : Logger { void Shut() { Close(); } }",
+  };
+  const cases: Array<[string, Record<string, string>, string, string]> = [
+    ["base through a using", {
+      "Core/Service.cs": "namespace App.Core { public class Service { protected void FromUsing() {} } }",
+      "Web/Svc.cs": "using App.Core;\nnamespace App.Web { class Svc : Service { void Run() { FromUsing(); } } }",
+    }, "Web/Svc.cs#Run", "Core/Service.cs#FromUsing"],
+    ["base in a parent namespace", {
+      "Root.cs": "namespace App { class Root { protected void FromParent() {} } }",
+      "Web/Child.cs": "namespace App.Web { class Child : Root { void Run() { FromParent(); } } }",
+    }, "Web/Child.cs#Run", "Root.cs#FromParent"],
+    ["qualified base", {
+      "Core/Service.cs": "namespace App.Core { public class Service { protected void FromQualified() {} } }",
+      "Web/Q.cs": "namespace App.Web; class Q : App.Core.Service { void Run() { FromQualified(); } }",
+    }, "Web/Q.cs#Run", "Core/Service.cs#FromQualified"],
+    ["base in a file with a parse error", {
+      "Web/Faulty.cs": "namespace App.Web; class Faulty { protected void FromFaulty() {} } class Torn { void T( }",
+      "Web/User.cs": "namespace App.Web; class User : Faulty { void Run() { FromFaulty(); } }",
+    }, "Web/User.cs#Run", "Web/Faulty.cs#FromFaulty"],
+    ["partial class with parts in 2 folders", {
+      "A/Wide.cs": "namespace App.Web; partial class Wide { void Run() { FromOtherPart(); } }",
+      "B/Wide.cs": "namespace App.Web; partial class Wide { void FromOtherPart() {} }",
+    }, "A/Wide.cs#Run", "B/Wide.cs#FromOtherPart"],
+    ["partial base with parts in 2 folders", {
+      "A/Wide.cs": "namespace App.Web; partial class Wide { }",
+      "B/Wide.cs": "namespace App.Web; partial class Wide { protected void FromWideBase() {} }",
+      "Web/Narrow.cs": "namespace App.Web; class Narrow : Wide { void Run() { FromWideBase(); } }",
+    }, "Web/Narrow.cs#Run", "B/Wide.cs#FromWideBase"],
+    ["base key declared twice", {
+      "P1/Twin.cs": "namespace App.Web; class Twin { protected void FromTwin() {} }",
+      "P2/Twin.cs": "namespace App.Web; class Twin { }",
+      "Web/Kid.cs": "namespace App.Web; class Kid : Twin { void Run() { FromTwin(); } }",
+    }, "Web/Kid.cs#Run", "P1/Twin.cs#FromTwin"],
+    ["no overload taking that many arguments", {
+      "Web/Odd.cs": "namespace App.Web; class Odd : Logger { void Pair(int a, int b) {} void Run() { Pair(1); } }",
+    }, "Web/Odd.cs#Run", "Web/Odd.cs#Pair"],
+    ["static method a global using static may import", {
+      "GlobalUsings.cs": "global using static App.Tools.Helpers;",
+      "Tools.cs": "namespace App.Tools; static class Helpers { public static void Assist() {} }",
+      "Web/Aided.cs": "namespace App.Web; class Aided : Logger { void Run() { Assist(); } }",
+    }, "Web/Aided.cs#Run", "Tools.cs#Assist"],
+    // The chain is read in these, so the walk itself finds the method.
+    ["internal base method", {
+      "Web/Inner.cs": "namespace App.Web; class Holder { internal void Help() {} } class Helped : Holder { void Run() { Help(); } }",
+    }, "Web/Inner.cs#Run", "Web/Inner.cs#Help"],
+    ["private protected base method", {
+      "Web/Guarded.cs": "namespace App.Web; class Guard { private protected void Check() {} } class Guarded : Guard { void Run() { Check(); } }",
+    }, "Web/Guarded.cs#Run", "Web/Guarded.cs#Check"],
+    ["alias that does not name the base", {
+      "Web/Aliased.cs": "using Json = System.Text.Json.JsonSerializer;\nnamespace App.Web; class Aliased : Logger { void Run() { Write(\"\"); } }",
+    }, "Web/Aliased.cs#Run", "Web/Logger.cs#Write"],
+    ["own overload with another argument count", {
+      "Web/Special.cs": "namespace App.Web; class Special : Logger { void Write(string m, int level) {} void Run() { Write(\"x\"); } }",
+    }, "Web/Special.cs#Run", "Web/Logger.cs#Write"],
+  ];
+  for (const [label, sources, caller, target] of cases) {
+    const parts = Object.entries({ ...shared, ...sources }).map(([path, source]) => extractGeneric(path, source, "c_sharp"));
+    const edges = resolveEdges(parts.flatMap(part => part.nodes), parts.flatMap(part => part.rawEdges));
+    const calls = (source: string) => edges.filter(edge => edge.source === source && edge.relation === "calls").map(edge => edge.target);
+    assert.deepEqual(calls(caller), [target], label);
+    assert.deepEqual(calls("Web/Plain.cs#Shut"), [], label);
   }
 });
 
@@ -175,7 +257,10 @@ test("C# class indexing respects the namespace and supported base syntax", async
     "using Alias = App.Base; namespace App; class C : Alias {}",
     "namespace App; class C : global::App.Base<string> {}",
     "namespace App; class C : Base<> {}",
-  ]) assert.equal(shapes(source)[0].base, undefined, source);
+  ]) assert.equal(shapes(source)[0].base, null, source);
+  assert.equal(shapes("namespace App; class C {}")[0].base, undefined);
+  // An alias that does not name the base leaves it readable.
+  assert.equal(shapes("using Json = System.Text.Json.JsonSerializer; namespace App; class C : Base {}")[0].base, "App.Base`0");
   const lexical = extract("using static App.Helper; namespace App; class C : B { void M() { F(); } }");
   assert.ok(lexical.some(e => e.name === "F"));
   assert.ok(!lexical.some(e => e.name === "F" && e.recvType));
