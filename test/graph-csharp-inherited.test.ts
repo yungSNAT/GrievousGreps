@@ -307,6 +307,9 @@ A/Two.cs: namespace App.Web; partial class P { void F(string s) {} }
 private method between the caller and the base (read chain) | Web/Chain.cs#Run -> Web/Chain.cs#Help
 Web/Chain.cs: namespace App.Web; class A0 { protected void Help() {} } class B0 : A0 { private void Help() {} } class D0 : B0 { void Run() { Help(); } }
 
+private field between the caller and the base (read chain) | Web/Field.cs#Run -> Web/Field.cs#Note
+Web/Field.cs: namespace App.Web; class A1 { protected void Note() {} } class B1 : A1 { private System.Action Note; } class D1 : B1 { void Run() { Note(); } }
+
 class declared in both arms of #if | Web/K.cs#Run -> Web/Dual.cs#FromDual
 Web/Dual.cs: namespace App.Web;\n#if A\nclass Dual { protected void FromDual() {} }\n#else\nclass Dual { }\n#endif
 Web/K.cs: namespace App.Web; class K : Dual { void Run() { FromDual(); } }

@@ -92,17 +92,19 @@ export function csharpClasses(
     // Primary constructor parameters are in scope in every member.
     const primary = parameterNames(named(decl, "parameter_list"));
     for (const member of membersOf(decl.childForFieldName("body"))) {
+      const mods = modifiers(member);
+      // `private protected` and `internal` reach a derived class in the same assembly, as a same-namespace base nearly always is.
+      const inheritable = mods.some(m => m === "public" || m === "protected" || m === "internal");
       if (member.type !== "method_declaration") {
         const name = field(member, "name");
-        if (name) members.push({ name: identifier(name) });
+        if (name) members.push({ name: identifier(name), inheritable });
         for (const v of member.type === "field_declaration" || member.type === "event_field_declaration"
           ? member.descendantsOfType("variable_declarator") : []) {
           const binding = field(v, "name");
-          if (binding) members.push({ name: identifier(binding) });
+          if (binding) members.push({ name: identifier(binding), inheritable });
         }
         continue;
       }
-      const mods = modifiers(member);
       const parameters = member.childForFieldName("parameters")!;
       const fixed = parameters.namedChildren.filter(p => p.type === "parameter");
       const variadic = parameters.children.some(p => p.type === "params");
@@ -111,9 +113,7 @@ export function csharpClasses(
         name: identifier(member.childForFieldName("name")!.text), id: ids.get(member.startIndex)!,
         required: fixed.filter(p => !p.children.some(c => c.type === "=")).length,
         maximum: variadic ? undefined : fixed.length,
-        // `private protected` and `internal` reach a derived class in the same assembly, as a same-namespace base nearly always is.
-        inheritable: mods.some(m => m === "public" || m === "protected" || m === "internal"),
-        static: mods.includes("static"),
+        inheritable, static: mods.includes("static"),
         partial: mods.includes("partial"), body: !!member.childForFieldName("body"),
       });
       if (staticImports || mods.includes("static")) continue;
@@ -202,16 +202,17 @@ export function csharpMethod(index: CsharpIndex, call: RawEdge): string | null |
   const visited = new Set<string>();
   for (let own = true; !visited.has(parts[0].key); own = false) {
     visited.add(parts[0].key);
-    const found = parts.flatMap(p => p.byName.get(name) ?? []);
+    const all = parts.flatMap(p => p.byName.get(name) ?? []);
+    declared ||= all.length > 0;
+    // C# passes over inaccessible members and inapplicable methods before preferring the most derived class.
+    const found = all.filter(m => own || m.inheritable);
     // A field, property or event of that name is invoked as a delegate, so no method is called.
     if (found.some(m => !m.id)) return undefined;
     const count = call.argCount!;
-    // C# drops inaccessible and inapplicable methods before preferring the most derived class, so none here reads on.
-    const matches = found.filter(m => (own || m.inheritable) && count >= m.required! && (m.maximum === undefined || count <= m.maximum));
+    const matches = found.filter(m => count >= m.required! && (m.maximum === undefined || count <= m.maximum));
     const bodies = matches.every(m => m.partial) ? matches.filter(m => m.body) : matches;
     // Several that take the count need argument types to choose, which the name lookup decides instead.
     if (matches.length) return bodies.length === 1 ? bodies[0].id : null;
-    declared ||= found.length > 0;
     const bases: Set<string | null | undefined> = new Set(parts.map(p => p.base));
     bases.delete(undefined);
     // At the root, a name the chain never declares is no method here, so an unrelated namesake is not
