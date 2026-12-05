@@ -12,6 +12,7 @@ import { collectBindings, goDeclaredNames, goLiteralScope, goReceiverVarOf, goSp
 import { parseDepth, type SyntaxNode } from "./depth-parser.js";
 import { extractRoutes, type RouteFacts } from "./routes.js";
 import type { Kind, NodeV1, Relation } from "./types.js";
+import type { CsharpClass } from "./csharp.js";
 
 export type Language = "typescript" | "tsx" | "python" | "go" | "java" | "kotlin" | "swift" | "php" | "r";
 
@@ -119,6 +120,8 @@ export interface RawEdge {
   file: string; // the file this edge originates in (scopes name resolution)
   targetId?: string; // already-resolved target (contains; a route's handler in its own file)
   specifier?: string; // module path to resolve (imports / imported-symbol references / Gleam calls)
+  /** The declaration, first base and members used for C# instance lookup. */
+  csharpClass?: CsharpClass;
   /** A Python file's module-level names, so resolve.ts can follow a re-export. Only on
    * the file's one export-table edge, which is not itself a graph edge. */
   pythonExports?: PythonExports;
