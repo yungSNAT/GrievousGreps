@@ -6,7 +6,8 @@ import type { RawEdge } from "../src/graph/extract.js";
 import { csharpMethod, indexCsharpClasses } from "../src/graph/csharp.js";
 
 // Every edge the name lookup alone gives for these fixtures is kept, or given up only on positive evidence:
-// the class chain names another method, or a local or a delegate-typed member of the name is what is called.
+// the class chain names another method, or a local function in an enclosing block or a delegate-typed member of
+// the name is what is called. A call the resolver leaves alone has the name lookup's result by construction.
 const seen = { kept: 0, method: 0, local: 0, delegate: 0, added: 0 };
 
 /** Extracts and resolves the sources, and checks every difference from the name lookup alone. */
@@ -191,8 +192,8 @@ test("C# calls reach their declared class hierarchy across files", async () => {
   for (const id of ["Cycle.cs#Loop", "Cycle.cs#Me"]) {
     assert.deepEqual(targets(id), [], id);
   }
-  // A member of the class chain shadows a primary constructor parameter.
-  assert.deepEqual(targets("Primary.cs#FromPrimary"), ["Base.cs#Describe"]);
+  // A primary constructor parameter of the name leaves the call to the name lookup, which finds no one `Describe`.
+  assert.deepEqual(targets("Primary.cs#FromPrimary"), []);
   // An explicit interface implementation is no member by its simple name, so the base method is called.
   assert.deepEqual(targets("Explicit.cs#FromExplicit"), ["Base.cs#Describe"]);
   // Positive controls: these classes parse and walk (`Label` is ambiguous by name alone).
@@ -209,13 +210,16 @@ test("C# calls reach their declared class hierarchy across files", async () => {
   assert.deepEqual(targets(only("Derived.cs", "Derived", "class"), "extends"), [base]);
   assert.deepEqual(targets("Split/One.cs#Split", "extends"), [base]);
   assert.deepEqual(targets("Split/Two.cs#Split", "extends"), []);
-  for (const name of ["Tuple", "ForeachTuple", "Foreach", "Lambda", "FromProperty", "FromEvent", "FromDesignation", "InBlock", "FromOut", "LocalLater"]) {
-    assert.ok(!targets(name).includes("Base.cs#Describe"), name);
-  }
+  // A name the method uses as a variable of any kind keeps the name lookup, here this file's one `Describe`.
   for (const name of [
-    "Overloaded", "Local", "Delegate",
+    "Local", "Tuple", "ForeachTuple", "Foreach", "Lambda", "FromDesignation", "InBlock", "FromOut",
     "FromQuery", "FromLet", "FromJoin", "FromRecursive",
   ]) {
+    assert.deepEqual(targets(name), [only("Derived.cs", "Describe")], name);
+  }
+  // A local function in an enclosing block, or a delegate-typed member of the chain, is what is called;
+  // 2 overloads taking the count leave the name lookup, which links neither.
+  for (const name of ["Delegate", "FromProperty", "FromEvent", "LocalLater", "Overloaded"]) {
     assert.deepEqual(targets(name), [], name);
   }
 });
@@ -382,85 +386,29 @@ P1/D.cs: namespace App.Web; class D : Journal { void Run() { Record(); } }
 P1/Journal.cs: namespace App; class Journal { protected void Record() {} }
 P2/Journal.cs: namespace App.Web; class Journal { }
 
-primary constructor parameter named as a base method (read chain) | Web/D.cs#M -> Web/B.cs#Describe
-Web/B.cs: namespace App.Web; class B { protected void Describe() {} }
-Web/D.cs: namespace App.Web; class D(int Describe) : B { void M() { Describe(); } }
-
 parameter of another method (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
 Web/C.cs: namespace App.Web; class C { void Helper() {} void Other(System.Action Helper) {} void Run() { Helper(); } }
-
-local function parameter, call outside it (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { Helper(); void L(System.Action Helper) {} } }
-
-lambda parameter, call outside the lambda (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { Helper(); System.Action<int> a = Helper => { }; } }
-
-typed lambda parameter, call outside the lambda (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { Helper(); System.Action<int> a = (int Helper) => { }; } }
-
-anonymous method parameter, call outside it (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { Helper(); System.Action<int> a = delegate (int Helper) { }; } }
-
-local in a nested block, call after it (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { { System.Action Helper = null; } Helper(); } }
-
-local constant in a nested block, call after it (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { { const int Helper = 1; } Helper(); } }
 
 local function in a nested block, call after it (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
 Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { { void Helper() {} } Helper(); } }
 
-foreach variable, call after the loop (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run(System.Action[] xs) { foreach (var Helper in xs) { } Helper(); } }
+local function in the enclosing block, call before it | Web/C.cs#Run -> none
+Web/B.cs: namespace App.Web; class B { protected void Describe() {} }
+Web/C.cs: namespace App.Web; class C : B { void Run() { Describe(); void Describe() {} } }
 
-foreach variable named as the method its collection calls (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { System.Action[] Helper() => null; void Run() { foreach (var Helper in Helper()) { } } }
+local function in a block enclosing the call | Web/C.cs#Run -> none
+Web/B.cs: namespace App.Web; class B { protected void Describe() {} }
+Web/C.cs: namespace App.Web; class C : B { void Run() { void Describe() {} { System.Action a = () => Describe(); } } }
 
-pattern variable in a foreach collection, call in the body (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run(object o) { foreach (var x in o is int[] Helper ? Helper : null) { Helper(); } } }
+local function in a switch section, called in another | Web/C.cs#Run -> none
+Web/B.cs: namespace App.Web; class B { protected void Describe() {} }
+Other/X.cs: namespace Other; class X { void Describe() {} }
+Web/C.cs: namespace App.Web; class C : B { void Run(int o) { switch (o) { case 1: void Describe() {} break; default: Describe(); break; } } }
 
-foreach deconstruction, call after the loop (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run((System.Action, int)[] xs) { foreach (var (Helper, n) in xs) { } Helper(); } }
-
-local declared after the call (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { Helper(); System.Action Helper = null; } }
-
-pattern variable in a do-while condition, call in the body (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run(object o) { do { Helper(); } while (o is System.Action Helper); } }
-
-for variable, call after the loop (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { for (System.Action Helper = null; ;) { break; } Helper(); } }
-
-using variable, call after the statement (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run(System.IDisposable d) { using (var Helper = d) { } Helper(); } }
-
-using declaration in a nested block, call after it (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run(System.IDisposable d) { { using var Helper = d; } Helper(); } }
-
-catch variable, call after the try (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { try { } catch (System.Exception Helper) { } Helper(); } }
-
-pattern variable in a catch filter, call after the try (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { try { } catch (System.Exception e) when (e.Data is System.Action Helper) { } Helper(); } }
-
-pattern variable in a switch arm, call after the switch (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run(object o) { var r = o switch { System.Action Helper => 1, _ => 2 }; Helper(); } }
-
-pattern variable in another switch section (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run(object o) { switch (o) { case System.Action Helper: break; default: Helper(); break; } } }
-
-property pattern variable in a lambda, call outside it (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { System.Func<object, bool> f = o => o is System.Action { } Helper; Helper(); } }
-
-out variable in a nested block, call after it (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { { int.TryParse("1", out var Helper); } Helper(); } }
-
-deconstruction in a nested block, call after it (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run() { { var (Helper, n) = (1, 2); } Helper(); } }
-
-query range variable, call after the query (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
-Web/C.cs: namespace App.Web; class C { void Helper() {} void Run(int[] xs) { var q = from Helper in xs let k = Helper select k; Helper(); } }
-
+local function under #if | Web/C.cs#Run -> none
+Web/B.cs: namespace App.Web; class B { protected void Describe() {} }
+Other/X.cs: namespace Other; class X { void Describe() {} }
+Web/C.cs: namespace App.Web; class C : B { void Run() {\n#if A\nvoid Describe() {}\n#endif\nDescribe(); } }
 field of another type named as a base method | Web/D6.cs#Run -> Web/B6.cs#Describe
 Web/B6.cs: namespace App.Web; class B6 { protected void Describe() {} }
 Web/D6.cs: namespace App.Web; class D6 : B6 { new int Describe; void Run() { Describe(); } }
@@ -481,6 +429,72 @@ Web/D7.cs: namespace App.Web; class D7 : B7 { new delegate System.Action Describ
     const calls = (source: string) => edges.filter(edge => edge.source === source && edge.relation === "calls").map(edge => edge.target);
     assert.deepEqual(calls(caller), expected, label);
     assert.deepEqual(calls("Web/Plain.cs#Shut"), ["Other/Closer.cs#Close"], label);
+  }
+});
+
+test("A C# call whose name the method also uses another way keeps the name lookup", async () => {
+  await warmGenericGrammars(["c_sharp"]);
+  // Each line is the rest of `class D`, whose base B declares `Describe`. Any use of `Describe` other than
+  // as a bare call or after a dot leaves the call to the name lookup, whatever declares it. The last
+  // 3 lines cost an edge: C# calls `B.Describe` there, and the name lookup finds it only when it is the one `Describe`.
+  const lines = String.raw`
+(System.Action Describe) : B { void M() { Describe(); } }
+: B { void M(System.Action Describe) { Describe(); } }
+: B { void M(params System.Action[] Describe) { Describe(); } }
+: B { void M() { System.Action Describe = null; Describe(); } }
+: B { void M() { System.Action a = null, Describe = null; Describe(); } }
+: B { void M() { const int Describe = 1; Describe(); } }
+: B { void M(System.IDisposable d) { using var Describe = d; Describe(); } }
+: B { void M(System.Action a) { ref System.Action Describe = ref a; Describe(); } }
+: B { void M() { System.Action<System.Action> a = Describe => Describe(); } }
+: B { void M() { System.Action<System.Action> a = (System.Action Describe) => Describe(); } }
+: B { void M() { System.Action<System.Action> a = delegate (System.Action Describe) { Describe(); }; } }
+: B { void M() { void L(System.Action Describe) { Describe(); } } }
+: B { void M(System.Action[] xs) { foreach (var Describe in xs) Describe(); } }
+: B { void M((System.Action, int)[] xs) { foreach (var (Describe, n) in xs) Describe(); } }
+: B { void M() { for (System.Action Describe = null; ;) Describe(); } }
+: B { void M(System.IDisposable d) { using (var Describe = d) Describe(); } }
+: B { void M() { try { } catch (System.Exception Describe) { Describe(); } } }
+: B { void M() { try { } catch (System.Exception e) when (e.Data is System.Action Describe) { Describe(); } } }
+: B { void M(object o) { if (o is not System.Action Describe) return; Describe(); } }
+: B { void M() { if (!Try(out var Describe)) return; Describe(); } }
+: B { void M() { Pass(out System.Action Describe); Describe(); } }
+: B { void M(object o) { if (o is Box { Handler: var Describe }) Describe(); } }
+: B { void M((System.Action, int) o) { if (o is (var Describe, var n)) Describe(); } }
+: B { object M(object o) => o is Box { Handler: var Describe } ? Describe() : null; }
+: B { void M(object o) { while (o is System.Action Describe) Describe(); } }
+: B { void M(object o) { switch (o) { case System.Action Describe when Describe != null: Describe(); break; } } }
+: B { void M(object o) { switch (o) { case Box { Handler: var Describe }: Describe(); break; } } }
+: B { int M(object o) => o switch { System.Func<int> Describe => Describe(), _ => 0 }; }
+: B { void M(object o) { switch (o is System.Action Describe ? 1 : 0) { } Describe(); } }
+: B { void M(int o) { switch (o) { case 1: System.Action Describe = null; break; default: Describe(); break; } } }
+: B { void M(object o) { foreach (var x in o is System.Action[] Describe ? Describe : null) { Describe(); } } }
+: B { void M() { var (Describe, n) = (Act, 1); Describe(); } }
+: B { void M() { (var Describe, var n) = (Act, 1); Describe(); } }
+: B { object M(System.Action[] xs) => from Describe in xs select Describe(); }
+: B { object M(System.Action[] xs) => from System.Action Describe in xs select Describe(); }
+: B { object M() => from Describe in Describe() select Describe; }
+: B { object M(int[] xs) => from x in xs let Describe = Describe() select Describe; }
+: B { object M(int[] xs) => from x in xs join Describe in Describe() on x equals Describe select x; }
+: B { object M(int[] xs) => from x in xs select Describe() into Describe select Describe; }
+: B { object M(int[] xs) => from Describe in xs select 1 into y select Describe(); }
+: B { object M(object[] xs) => from Describe i in xs select Describe(); }
+: B { new int[] Describe; object M() => from x in Describe select Describe(); }
+: B { void M() { { System.Action Describe = null; } Describe(); } }
+: B { void M() { Log(nameof(Describe)); Describe(); } }
+: B { void M() { Run(Describe); Describe(); } }`;
+  const call = (rest: string, unrelated: boolean) => resolveAll({
+    "Web/B.cs": "namespace App.Web; class B { protected void Describe() {} }",
+    ...unrelated ? { "Other/X.cs": "namespace Other; class X { void Describe() {} }" } : {},
+    "Web/D.cs": `namespace App.Web; class D ${rest}`,
+  }).edges.filter(e => e.source === "Web/D.cs#M" && e.relation === "calls").map(e => e.target);
+  // Control: without another use, the walk links the base method even beside an unrelated one.
+  assert.deepEqual(call(": B { void M() { Describe(); } }", true), ["Web/B.cs#Describe"]);
+  for (const rest of lines.trim().split("\n")) {
+    // The class is read (a file that does not parse is not), so only the use of the name keeps the lookup.
+    assert.ok(extractGeneric("Web/D.cs", `namespace App.Web; class D ${rest}`, "c_sharp").rawEdges.some(e => e.csharpClass), rest);
+    assert.deepEqual(call(rest, true), [], rest);
+    assert.deepEqual(call(rest, false), ["Web/B.cs#Describe"], rest);
   }
 });
 

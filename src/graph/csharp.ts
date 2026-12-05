@@ -34,24 +34,15 @@ const simpleType = (type: string | undefined) => type?.split(/[<?]/)[0].split(/[
 const countArguments = (list: Node | null | undefined) => list?.namedChildren.filter(n => !n.isExtra).length ?? 0;
 // Members under `#if` count in every configuration, so a conditional declaration still hides a base method.
 const membersOf = (node: Node | null): Node[] => node?.namedChildren.flatMap(n => n.type.startsWith("preproc_") ? membersOf(n) : [n]) ?? [];
-const scopeTypes = new Set(["block", "switch_section", "switch_expression_arm", "lambda_expression", "anonymous_method_expression", "query_expression"]);
 
-// Query clauses name their range variables without a field, so each bare identifier in one counts.
-const bindingNames = (binding: Node) => binding.type === "tuple_pattern" || binding.type === "parenthesized_variable_designation"
-  ? binding.childrenForFieldName("name").map(name => name.text)
-  : binding.type.endsWith("_clause") || binding.type === "query_expression"
-    ? binding.namedChildren.filter(n => n.type === "identifier").map(n => n.text)
-    : [field(binding, "name") ?? field(binding, "left") ?? binding.text];
-
-/** Where a local's name is certainly in scope: C#'s scope for it, or a part of that. A part only leaves more calls to the walk. */
-function scopeOf(binding: Node, method: Node): Node {
-  let n = binding.type === "foreach_statement" || binding.type === "query_expression" ? binding : binding.parent!;
-  while (n.id !== method.id && !scopeTypes.has(n.type) && !n.type.endsWith("_statement") && !n.type.endsWith("_clause")) n = n.parent!;
-  // A foreach variable is in scope in the body, not in the collection; anything else declared there is left to the walk.
-  if (n.type === "foreach_statement") return binding.type === "foreach_statement" || binding.endIndex <= n.childForFieldName("left")!.endIndex ? n.childForFieldName("body")! : binding;
-  // A local, or an out or pattern variable, declared by a statement of a block is in scope in the whole block.
-  const block = n.parent!.type === "block" || n.parent!.type === "switch_section";
-  return block && (n.type === "local_declaration_statement" || n.type === "expression_statement") ? n.parent! : n;
+/** The named nodes with no named children under each node: identifiers, lambda parameters, keywords and literals. */
+function leaves(nodes: (Node | null | undefined)[]): Node[] {
+  const found: Node[] = [], stack = nodes.filter((n): n is Node => !!n);
+  for (let n = stack.pop(); n; n = stack.pop()) {
+    if (n.namedChildCount) stack.push(...n.namedChildren);
+    else found.push(n);
+  }
+  return found;
 }
 
 // A file-scoped namespace is a sibling of its classes. Block namespaces enclose them.
@@ -104,7 +95,6 @@ export function csharpClasses(
     const base = classBase(decl, space, aliases);
     const shape = { key, name, base, members, partial: modifiers(decl).includes("partial") };
     raw.push({ source: id, file: rel, relation: "extends", csharpClass: shape });
-    // A primary constructor parameter is not read: a member of the class chain shadows it.
     for (const member of membersOf(decl.childForFieldName("body"))) {
       const mods = modifiers(member);
       // `private protected` and `internal` reach a derived class in the same assembly, as a same-namespace base nearly always is.
@@ -132,24 +122,20 @@ export function csharpClasses(
         inheritable, partial: mods.includes("partial"), body: !!member.childForFieldName("body"),
       });
       if (mods.includes("static")) continue;
-      // A local in scope at the call is what it invokes. Looking past it creates a caller on the wrong method.
-      const locals = new Map<string, [number, number][]>();
-      for (const binding of member.descendantsOfType([
-        "parameter", "variable_declarator", "local_function_statement", "declaration_pattern", "recursive_pattern",
-        "declaration_expression", "catch_declaration", "foreach_statement", "implicit_parameter", "tuple_pattern",
-        "from_clause", "let_clause", "join_clause", "query_expression", "parenthesized_variable_designation",
-      ])) {
-        const scope = scopeOf(binding, member);
-        // C# allows no use of a local before its declaration, except a local function's.
-        const from = binding.type === "local_function_statement" ? scope.startIndex : Math.max(binding.startIndex, scope.startIndex);
-        for (const local of bindingNames(binding)) push(locals, identifier(local), [from, scope.endIndex]);
+      // Local scopes are not modelled. A name the method or a primary constructor uses other than as a bare call or
+      // after a dot may be a local in scope at the call (a parameter, variable, pattern, query name or anything else),
+      // so its calls keep the name lookup. A local function declared in a block is the only local read: its scope is the block.
+      const used = new Set<string>();
+      const functions: Node[] = [];
+      for (const leaf of leaves([named(decl, "parameter_list"), parameters, member.childForFieldName("body")])) {
+        const parent = leaf.parent!;
+        if (parent.type === "local_function_statement" && parent.parent!.type === "block" && parent.childForFieldName("name")!.id === leaf.id) functions.push(parent);
+        else if (parent.type !== "invocation_expression" && leaf.previousSibling?.type !== ".") used.add(identifier(leaf.text));
       }
-      const spreadName = field(parameters, "name");
-      if (spreadName) push(locals, identifier(spreadName), [member.startIndex, member.endIndex]);
       for (const call of member.descendantsOfType("invocation_expression")) {
         const fn = call.childForFieldName("function");
-        if (fn?.type !== "identifier") continue;
-        const local = locals.get(identifier(fn.text))?.some(([from, to]) => fn.startIndex >= from && fn.endIndex <= to);
+        if (fn?.type !== "identifier" || used.has(identifier(fn.text))) continue;
+        const local = functions.some(f => identifier(field(f, "name")!) === identifier(fn.text) && f.parent!.startIndex <= fn.startIndex && fn.endIndex <= f.parent!.endIndex);
         // The receiver is named by its class declaration's node id, which a repeated key cannot confuse.
         sites.set(fn.startIndex, {
           viaMember: true, recvType: local ? undefined : id,
@@ -198,7 +184,7 @@ export type CsharpCall = { kind: "method"; target: string } | { kind: "local" } 
 
 /**
  * What an unqualified call settles on positive evidence alone: the method found on the caller's class
- * chain, or no method because a local or a delegate-typed member of that name is what is invoked.
+ * chain, or no method because a local function or a delegate-typed member of that name is what is invoked.
  * null leaves the call to the name lookup, and is the answer to everything else, including a name
  * the chain does not declare: a part, base or import the index does not hold may declare it.
  * Arguments are counted, not typed: a method is chosen only when one alone accepts that many.
