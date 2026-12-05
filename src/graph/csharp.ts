@@ -30,7 +30,7 @@ const modifiers = (node: Node) => node.namedChildren.filter(child => child.type 
 const field = (node: Node, name: string) => node.childForFieldName(name)?.text;
 const typeKey = (space: string, name: string, arity: number) => `${space}.${name}\`${arity}`;
 const identifier = (name: string) => name.replace(/^@/, "");
-const simpleType = (type: string | undefined) => type?.replace(/<[\s\S]*|\?$/g, "").split(/\.|::/).pop()!.trim();
+const simpleType = (type: string | undefined) => type?.split(/[<?]/)[0].split(/[.:]/).pop()!.trim();
 const countArguments = (list: Node | null | undefined) => list?.namedChildren.filter(n => !n.isExtra).length ?? 0;
 // Members under `#if` count in every configuration, so a conditional declaration still hides a base method.
 const membersOf = (node: Node | null): Node[] => node?.namedChildren.flatMap(n => n.type.startsWith("preproc_") ? membersOf(n) : [n]) ?? [];
@@ -161,7 +161,7 @@ export function indexCsharpClasses(edges: RawEdge[]) {
       delegates.add(shape.name);
       continue;
     }
-    const declaration = { ...shape, id: source, folder: file.replace(/[^/\\]*$/, ""), byName: new Map<string, Member[]>() };
+    const declaration = { ...shape, id: source, folder: file.slice(0, Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\")) + 1), byName: new Map<string, Member[]>() };
     for (const member of shape.members) push(declaration.byName, member.name, member);
     byId.set(source, declaration);
     push(byKey, shape.key, declaration);
