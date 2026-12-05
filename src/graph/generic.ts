@@ -25,6 +25,8 @@ import { contentHash } from "../util/id.js";
 import type { Kind, NodeV1 } from "./types.js";
 import type { ExtractResult, Language, RawEdge } from "./extract.js";
 import { webTreeSitter } from "./wasm-runtime.js";
+import { csharpClasses } from "./csharp.js";
+import type { Node as WasmNode } from "web-tree-sitter";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -1790,6 +1792,7 @@ function tagsExtract(
          "reference.implementation" in cap || "reference.module" in cap) && cap.name)
       refs.push({ name: cap.name.text, at: cap.name.startIndex });
   }
+  const csharp = langName === "c_sharp" ? csharpClasses(root as WasmNode, rel, defs, rawEdges) : undefined;
   for (const c of calls) {
     if (defNameAt.has(c.at)) continue;
     const enc = enclosingDef(defs, c.at);
@@ -1808,7 +1811,7 @@ function tagsExtract(
     rawEdges.push(
       langName === "rust"
         ? { ...(rustSelfCallInOwnImpl(c.path, c.name, c.node) ? { rustSelfInImpl: true } : {}), ...rustCallEdge(enc ? enc.id : rel, rel, c.name, owner, rustPathRoot(c.path, rustScopes, c.at, c.form === "method" ? undefined : c.name), c.form ?? "free", rustBounds(owner, c.node), c.at, rustOwnerBrought(c.path, rustScopes, c.at, !!rustUsed?.anyGlob)), ...(c.form === "method" ? {} : { ...withRustPath(rustWholePath(c.path, c.name, rustScopes, c.at)), ...rustGlobsFor(c.path, rustScopes, c.at) }) }
-        : { source: enc ? enc.id : rel, relation: "calls", file: rel, name: c.name },
+        : { source: enc ? enc.id : rel, relation: "calls", file: rel, name: c.name, ...csharp?.get(c.at) },
     );
   }
   if (rustUsed && (rustUsed.names.size || rustUsed.anyGlob)) {

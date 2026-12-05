@@ -20,6 +20,7 @@ import { PythonModules } from "./python-roots.js";
 import type { PythonField } from "./bindings.js";
 import { genericLangOf } from "./generic.js";
 import { containerLangOf } from "./container.js";
+import { csharpMethod, indexCsharpClasses } from "./csharp.js";
 import { isJs, mountedRoutes } from "./route-mounts.js";
 import type { RouteFacts } from "./routes.js";
 
@@ -615,8 +616,15 @@ export function resolveEdges(
   }, (id) => byId.has(id)) : null;
   if (mounted) opts.routeNodes!.push(...mounted.nodes);
 
+  const csharp = indexCsharpClasses(rawEdges);
   for (const e of mounted ? [...rawEdges, ...mounted.edges] : rawEdges) {
-    if ((e.relation === "contains" || e.relation === "references") && e.targetId) {
+    if (e.csharpClass) {
+      const base = e.csharpClass.base && csharp.get(e.csharpClass.base);
+      if (base && csharp.get(e.csharpClass.key)?.id === e.source) add(e.source, base.id, "extends", "inferred");
+    } else if (e.viaMember && /\.cs$/i.test(e.file)) {
+      const id = csharpMethod(csharp, e);
+      if (id) add(e.source, id, "calls", byId.get(id)?.path === e.file ? "extracted" : "inferred");
+    } else if ((e.relation === "contains" || e.relation === "references") && e.targetId) {
       add(e.source, e.targetId, e.relation, "extracted");
     } else if (e.relation === "imports" && e.specifier) {
       const target =
