@@ -3,38 +3,39 @@ import { test } from "node:test";
 import { extractGeneric, warmGenericGrammars } from "../src/graph/generic.js";
 import { resolveEdges } from "../src/graph/resolve.js";
 import type { RawEdge } from "../src/graph/extract.js";
+import { csharpMethod, indexCsharpClasses } from "../src/graph/csharp.js";
 
-// Every edge the name lookup alone gives for these fixtures that this resolver drops, by the reason the
-// caller's class chain, read whole, settles it. Any other dropped edge fails the graph that drops it.
-const mayDrop = new Map(`
-no class on the chain declares the name | Derived.cs#Describe~2 | Unknown
-no class on the chain declares the name | Other/Closer.cs#Close | Web/Plain.cs#Shut
-a nearer class on the chain has a method taking the count | Derived.cs#Describe~2 | Render ViaBlock VariadicCaller Child AsyncRender Partial
-a nearer class on the chain has a method taking the count | Web/Special.cs#Write | Web/Special.cs#Run
-an explicit interface implementation is no member by its simple name | Explicit.cs#Describe | Explicit.cs#FromExplicit
-a local, parameter or range variable of the name is called | Derived.cs#Describe~2 | Local Tuple ForeachTuple Foreach Lambda FromQuery FromLet FromJoin FromRecursive FromDesignation
-a field, property or event of the name is invoked | Derived.cs#Describe~2 | Delegate FromProperty FromEvent
-the partial method is linked at its implementation | A/One.cs#Hook | A/One.cs#Run
-`.trim().split("\n").flatMap(line => {
-  const [reason, target, callers] = line.split(" | ");
-  return callers.split(" ").map(c => [`${c.includes("#") ? c : `Derived.cs#${c}`} calls ${target}`, reason] as const);
-}));
-const dropped = new Set<string>();
+// Every edge the name lookup alone gives for these fixtures is kept, or given up only on positive evidence:
+// the class chain names another method, or a local or a delegate-typed member of the name is what is called.
+const seen = { kept: 0, method: 0, local: 0, delegate: 0, added: 0 };
 
-/** Extracts and resolves the sources, and checks the edges dropped against the name lookup alone. */
+/** Extracts and resolves the sources, and checks every difference from the name lookup alone. */
 function resolveAll(sources: Record<string, string>) {
   const parts = Object.entries(sources).map(([path, source]) => extractGeneric(path, source, "c_sharp"));
   const nodes = parts.flatMap(part => part.nodes);
   const raw = parts.flatMap(part => part.rawEdges);
   const edges = resolveEdges(nodes, raw);
+  const index = indexCsharpClasses(raw);
+  const answers = raw.filter(e => e.viaMember).map(e => ({ ...e, call: csharpMethod(index, e) }));
+  const key = (e: { source: string; relation: string; target: string }) => `${e.source} ${e.relation} ${e.target}`;
+  const kept = new Set(edges.map(key));
   // The name lookup saw no class shapes and each C# call as the extractor's plain edge.
   const plain = (e: RawEdge): RawEdge => e.viaMember ? { source: e.source, relation: e.relation, file: e.file, name: e.name } : e;
-  const kept = new Set(edges.map(e => `${e.source} ${e.relation} ${e.target}`));
-  for (const e of resolveEdges(nodes, raw.filter(e => !e.csharpClass).map(plain))) {
-    const edge = `${e.source} ${e.relation} ${e.target}`;
-    if (kept.has(edge)) continue;
-    assert.ok(mayDrop.has(edge), `dropped ${edge}`);
-    dropped.add(edge);
+  const before = resolveEdges(nodes, raw.filter(e => !e.csharpClass).map(plain));
+  const names = new Map(nodes.map(node => [node.id, node.name]));
+  for (const e of before) {
+    if (kept.has(key(e))) {
+      seen.kept++;
+      continue;
+    }
+    const calls = answers.filter(a => a.source === e.source && a.name === names.get(e.target)).map(a => a.call);
+    assert.ok(calls.length && calls.every(c => c && (c.kind !== "method" || kept.has(`${e.source} calls ${c.target}`))), `dropped ${key(e)}`);
+    for (const kind of new Set(calls.map(c => c!.kind))) seen[kind]++;
+  }
+  const was = new Set(before.map(key));
+  for (const e of edges.filter(e => e.relation === "calls" && !was.has(key(e)))) {
+    assert.ok(answers.some(a => a.source === e.source && a.call?.kind === "method" && a.call.target === e.target), `added ${key(e)}`);
+    seen.added++;
   }
   return { nodes, edges };
 }
@@ -192,9 +193,9 @@ test("C# calls reach their declared class hierarchy across files", async () => {
   // Positive controls: these classes parse and walk (`Label` is ambiguous by name alone).
   assert.deepEqual(targets("Primary.cs#PrimaryControl"), ["Base.cs#Label"]);
   assert.deepEqual(targets("Explicit.cs#ExplicitControl"), ["Base.cs#Label"]);
-  // A base with no matching arity, or a key 2 projects declare, is not read: the name lookup decides,
-  // and here it takes this file's one `Describe` method.
-  for (const name of ["WrongArity", "Ambiguous"]) {
+  // A base with no matching arity, a key 2 projects declare, or a name the chain does not declare settles
+  // nothing: the name lookup decides, and here it takes this file's one `Describe` method.
+  for (const name of ["WrongArity", "Ambiguous", "Unknown"]) {
     assert.deepEqual(targets(name), [only("Derived.cs", "Describe")], name);
   }
   // A call with an explicit receiver keeps the name lookup; the inheritance walk would drop it.
@@ -207,7 +208,7 @@ test("C# calls reach their declared class hierarchy across files", async () => {
     assert.ok(!targets(name).includes("Base.cs#Describe"), name);
   }
   for (const name of [
-    "Overloaded", "Local", "Unknown", "Delegate",
+    "Overloaded", "Local", "Delegate",
     "FromQuery", "FromLet", "FromJoin", "FromRecursive",
   ]) {
     assert.deepEqual(targets(name), [], name);
@@ -216,7 +217,7 @@ test("C# calls reach their declared class hierarchy across files", async () => {
 
 test("C# calls keep the name lookup where the walk cannot read the chain, and only there", async () => {
   await warmGenericGrammars(["c_sharp"]);
-  // Every graph holds one `Close`, which the name lookup alone would link from `Plain`, whose chain is read.
+  // Every graph holds one `Close`, which `Plain`'s read chain does not declare, so the name lookup's guess stays.
   const shared = {
     "Other/Closer.cs": "namespace App.Other { class Closer { public void Close() {} } }",
     "Web/Logger.cs": "namespace App.Web; class Logger { protected void Write(string m) {} }",
@@ -313,15 +314,78 @@ Web/Field.cs: namespace App.Web; class A1 { protected void Note() {} } class B1 
 class declared in both arms of #if | Web/K.cs#Run -> Web/Dual.cs#FromDual
 Web/Dual.cs: namespace App.Web;\n#if A\nclass Dual { protected void FromDual() {} }\n#else\nclass Dual { }\n#endif
 Web/K.cs: namespace App.Web; class K : Dual { void Run() { FromDual(); } }
+
+part whose file-scoped namespace is under #if | A/One.cs#Run -> A/Two.cs#Helper
+A/One.cs: namespace App.Web; partial class P { void Run() { Helper(); } }
+A/Two.cs: #if WINDOWS\nnamespace App.Web;\npartial class P { void Helper() {} }\n#endif
+
+caller in a part whose file-scoped namespace is under #if | A/Two.cs#Run -> A/One.cs#Helper
+A/One.cs: namespace App.Web; partial class P { void Helper() {} }
+A/Two.cs: #if WINDOWS\nnamespace App.Web;\npartial class P { void Run() { Helper(); } }\n#endif
+
+partial base whose file-scoped namespace is under #if | Web/D.cs#Run -> Web/PB2.cs#Helper
+Web/D.cs: namespace App.Web; class D : PB { void Run() { Helper(); } }
+Web/PB1.cs: namespace App.Web; partial class PB { }
+Web/PB2.cs: #if WINDOWS\nnamespace App.Web;\npartial class PB { protected void Helper() {} }\n#endif
+
+nearer new method in a part whose file-scoped namespace is under #if | A/One.cs#Run -> A/Two.cs#Describe
+Web/B.cs: namespace App.Web; class B { protected void Describe() {} }
+A/One.cs: namespace App.Web; partial class P : B { void Run() { Describe(); } }
+A/Two.cs: #if WINDOWS\nnamespace App.Web;\npartial class P { new void Describe() {} }\n#endif
+
+file-scoped namespace in each arm of #if | A/One.cs#Run -> A/Two.cs#Helper
+A/One.cs: namespace App.Web; partial class P { void Run() { Helper(); } }
+A/Two.cs: #if WINDOWS\nnamespace App.Web;\n#else\nnamespace App.Win;\n#endif\npartial class P { void Helper() {} }
+
+partial class whose base a generated part declares | Pages/Counter.razor.cs#Run -> Shared/AppComponentBase.cs#ShowError
+Pages/Counter.razor.cs: namespace App.Pages; public partial class Counter { void Run() { ShowError(); } }
+Shared/AppComponentBase.cs: namespace App.Shared; public class AppComponentBase { protected void ShowError() {} }
+
+base whose own base a generated part declares | Pages/Child.cs#Run -> Shared/AppComponentBase.cs#ShowError
+Pages/Layout.razor.cs: namespace App.Pages; public partial class Layout { }
+Pages/Child.cs: namespace App.Pages; class Child : Layout { void Run() { ShowError(); } }
+Shared/AppComponentBase.cs: namespace App.Shared; public class AppComponentBase { protected void ShowError() {} }
+
+static method of a nested class a global using static imports | Web/Aided.cs#Run -> Tools.cs#Assist
+GlobalUsings.cs: global using static App.Tools.Outer.Helpers;
+Tools.cs: namespace App.Tools; static class Outer { public static class Helpers { public static void Assist() {} } }
+Web/Aided.cs: namespace App.Web; class Aided { void Run() { Assist(); } }
+
+static method of a struct a global using static imports | Web/Aided.cs#Run -> Tools.cs#Assist
+GlobalUsings.cs: global using static App.Tools.Helpers;
+Tools.cs: namespace App.Tools; struct Helpers { public static void Assist() {} }
+Web/Aided.cs: namespace App.Web; class Aided { void Run() { Assist(); } }
+
+static method in a file that does not parse, which a global using static imports | Web/Aided.cs#Run -> Tools.cs#Assist
+GlobalUsings.cs: global using static App.Tools.Helpers;
+Tools.cs: namespace App.Tools; static class Helpers { public static void Assist() {} } class Torn { void T( }
+Web/Aided.cs: namespace App.Web; class Aided { void Run() { Assist(); } }
+
+local in a field's lambda named as a method (read chain) | Web/C.cs#Run -> Web/C.cs#Helper
+Web/C.cs: namespace App.Web; class C { System.Action a = () => { var Helper = 1; }; void Helper() {} void Run() { Helper(); } }
+
+property of another type named as a base method | Web/D5.cs#Run -> Web/B5.cs#Describe
+Web/B5.cs: namespace App.Web; class B5 { protected void Describe() {} }
+Web/D5.cs: namespace App.Web; class D5 : B5 { new int Describe { get; } void Run() { Describe(); } }
+
+field of a delegate type declared in another file (read chain) | Web/E.cs#Run -> none
+Web/Handler.cs: namespace App.Web; delegate void Notify();
+Web/E.cs: namespace App.Web; class E : Logger { new Notify Write; void Run() { Write(); } }
+
+base class name repeated in another project | P1/D.cs#Run -> P1/Journal.cs#Record
+P1/D.cs: namespace App.Web; class D : Journal { void Run() { Record(); } }
+P1/Journal.cs: namespace App; class Journal { protected void Record() {} }
+P2/Journal.cs: namespace App.Web; class Journal { }
 `;
   for (const block of cases.trim().split(/\n\s*\n/)) {
     const [head, ...files] = block.split(/\r?\n/);
     const [label, caller, target] = head.split(/ \| | -> /);
+    const expected = target === "none" ? [] : [target];
     const sources = Object.fromEntries(files.map(line => [line.slice(0, line.indexOf(": ")), line.slice(line.indexOf(": ") + 2).replace(/\\n/g, "\n")]));
     const { edges } = resolveAll({ ...shared, ...sources });
     const calls = (source: string) => edges.filter(edge => edge.source === source && edge.relation === "calls").map(edge => edge.target);
-    assert.deepEqual(calls(caller), [target], label);
-    assert.deepEqual(calls("Web/Plain.cs#Shut"), [], label);
+    assert.deepEqual(calls(caller), expected, label);
+    assert.deepEqual(calls("Web/Plain.cs#Shut"), ["Other/Closer.cs#Close"], label);
   }
 });
 
@@ -329,11 +393,13 @@ test("C# class indexing respects the namespace and supported base syntax", async
   await warmGenericGrammars(["c_sharp"]);
   const extract = (source: string) => extractGeneric("Input.cs", source, "c_sharp").rawEdges;
   const shapes = (source: string) => extract(source).flatMap(e => e.csharpClass ? [e.csharpClass] : []);
-  // A class the index does not hold is still recorded by name, so no class of that name counts as read whole.
-  const unread = (source: string) => shapes(source).filter(c => c.unread).map(c => c.name);
-  assert.deepEqual(unread("class Broken { void M( } // class @Named<T>\nclass Next where T : class\n{"), ["Broken", "Named", "Next"]);
+  // A file that does not parse, or has a file-scoped namespace in each arm of `#if`, gives no classes; a nested class is not read.
+  assert.deepEqual(shapes("class Broken { void M( }"), []);
+  assert.deepEqual(shapes("#if A\nnamespace App;\n#else\nnamespace Other;\n#endif\nclass C {}"), []);
   const nested = shapes("namespace App { class Outer { class Inner {} } class Marker; }");
-  assert.deepEqual(nested.map(c => c.unread ? c.name : c.key).sort(), ["App.Marker`0", "App.Outer`0", "Inner"]);
+  assert.deepEqual(nested.map(c => c.key).sort(), ["App.Marker`0", "App.Outer`0"]);
+  const delegates = shapes("namespace App; delegate void Notify(); class C { delegate int Inner(); }");
+  assert.deepEqual(delegates.filter(c => c.delegate).map(c => c.name), ["Notify", "Inner"]);
   for (const source of [
     "using Alias = App.Base; namespace App; class C : Alias {}",
     "namespace App; class C : global::App.Base<string> {}",
@@ -342,14 +408,14 @@ test("C# class indexing respects the namespace and supported base syntax", async
   assert.equal(shapes("namespace App; class C {}")[0].base, undefined);
   // An alias that does not name the base leaves it readable.
   assert.equal(shapes("using Json = System.Text.Json.JsonSerializer; namespace App; class C : Base {}")[0].base, "App.Base`0");
+  // C# looks in the class chain before a `using static` import, so the call is read.
   const lexical = extract("using static App.Helper; namespace App; class C : B { void M() { F(); } }");
-  assert.ok(lexical.some(e => e.name === "F"));
-  assert.ok(!lexical.some(e => e.name === "F" && e.recvType));
+  assert.ok(lexical.some(e => e.name === "F" && e.recvType));
   const qualified = extract("namespace App; class C : B { void M(C o) { o.F(); } }");
   assert.ok(qualified.some(e => e.name === "F" && !e.viaMember));
 });
 
-test("C# resolution drops a name lookup edge only where a listed case settles it", () => {
-  // Each listed edge is dropped by some fixture above, so the list cannot hide a case no fixture holds.
-  assert.deepEqual([...mayDrop.keys()].filter(edge => !dropped.has(edge)), []);
+test("C# resolution gives up a name lookup edge only on positive evidence, and each kind occurs", t => {
+  t.diagnostic(JSON.stringify(seen));
+  for (const [kind, count] of Object.entries(seen)) assert.ok(count > 0, kind);
 });

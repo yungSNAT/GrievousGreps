@@ -20,7 +20,7 @@ import { PythonModules } from "./python-roots.js";
 import type { PythonField } from "./bindings.js";
 import { genericLangOf } from "./generic.js";
 import { containerLangOf } from "./container.js";
-import { csharpMethod, indexCsharpClasses, wholeClass } from "./csharp.js";
+import { csharpMethod, indexCsharpClasses, oneClass } from "./csharp.js";
 import { isJs, mountedRoutes } from "./route-mounts.js";
 import type { RouteFacts } from "./routes.js";
 
@@ -619,16 +619,16 @@ export function resolveEdges(
   const csharp = indexCsharpClasses(rawEdges);
   for (let e of mounted ? [...rawEdges, ...mounted.edges] : rawEdges) {
     if (e.viaMember && /\.cs$/i.test(e.file)) {
-      const id = csharpMethod(csharp, e);
-      if (id !== null) {
-        if (id) add(e.source, id, "calls", byId.get(id)!.path === e.file ? "extracted" : "inferred");
+      const call = csharpMethod(csharp, e);
+      if (call) {
+        if (call.kind === "method") add(e.source, call.target, "calls", byId.get(call.target)!.path === e.file ? "extracted" : "inferred");
         continue;
       }
       // A chain the walk could not read leaves the call to the name lookup, as the extractor's plain call edge.
       e = { source: e.source, relation: e.relation, file: e.file, name: e.name };
     }
     if (e.csharpClass) {
-      const base = e.csharpClass.base && wholeClass(csharp, e.csharpClass.base);
+      const base = e.csharpClass.base && oneClass(csharp, e.csharpClass.base);
       if (base) add(e.source, base[0].id, "extends", "inferred");
     } else if ((e.relation === "contains" || e.relation === "references") && e.targetId) {
       add(e.source, e.targetId, e.relation, "extracted");
