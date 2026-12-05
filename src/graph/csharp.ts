@@ -22,6 +22,9 @@ const field = (node: Node, name: string) => node.childForFieldName(name)?.text;
 const typeKey = (space: string, name: string, arity: number) => `${space}.${name}\`${arity}`;
 const identifier = (name: string) => name.replace(/^@/, "");
 const countArguments = (list: Node | null | undefined) => list?.namedChildren.filter(n => !n.isExtra).length ?? 0;
+// Members under `#if` count in every configuration, so a conditional declaration still hides a base method.
+const membersOf = (node: Node | null): Node[] => node?.namedChildren.flatMap(n => n.type.startsWith("preproc_") ? membersOf(n) : [n]) ?? [];
+const parameterNames = (list: Node | undefined) => list?.namedChildren.filter(p => p.type === "parameter").map(p => identifier(field(p, "name")!)) ?? [];
 
 // A file-scoped namespace is a sibling of its classes. Block namespaces enclose them.
 function namespaceOf(declaration: Node, fileNamespace: string): string | undefined {
@@ -66,7 +69,9 @@ export function csharpClasses(
     const base = aliased ? undefined : classBase(decl, space);
     const shape = { key, base, members, partial: modifiers(decl).includes("partial") };
     raw.push({ source: id, file: rel, relation: "extends", csharpClass: shape });
-    for (const member of decl.childForFieldName("body")?.namedChildren ?? []) {
+    // Primary constructor parameters are in scope in every member.
+    const primary = parameterNames(named(decl, "parameter_list"));
+    for (const member of membersOf(decl.childForFieldName("body"))) {
       if (member.type !== "method_declaration") {
         const name = field(member, "name");
         if (name) members.push({ name: identifier(name) });
@@ -79,7 +84,7 @@ export function csharpClasses(
       }
       const name = member.childForFieldName("name")!.text;
       const mods = modifiers(member);
-      const ordinary = !named(member, "explicit_interface_specifier") && !named(member, "type_parameter_list");
+      const ordinary = !named(member, "explicit_interface_specifier");
       const parameters = member.childForFieldName("parameters")!;
       const fixed = parameters.namedChildren.filter(p => p.type === "parameter");
       const variadic = parameters.children.some(p => p.type === "params");
@@ -92,19 +97,24 @@ export function csharpClasses(
       if (staticImports || mods.includes("static")) continue;
       // A declaration anywhere in this method makes an otherwise implicit receiver
       // uncertain. Looking past a shadow creates a caller on the wrong method.
-      const localNames = new Set(member.descendantsOfType([
-        "parameter", "variable_declarator", "local_function_statement", "declaration_pattern",
+      // Query clauses name their range variables without a field, so each bare identifier in one counts.
+      const localNames = new Set([...primary, ...member.descendantsOfType([
+        "parameter", "variable_declarator", "local_function_statement", "declaration_pattern", "recursive_pattern",
         "declaration_expression", "catch_declaration", "foreach_statement", "implicit_parameter", "tuple_pattern",
+        "from_clause", "let_clause", "join_clause", "query_expression",
       ]).flatMap(binding => binding.type === "tuple_pattern"
         ? binding.childrenForFieldName("name").map(name => identifier(name.text))
-        : [identifier(field(binding, "name") ?? field(binding, "left") ?? binding.text)]));
+        : binding.type.endsWith("_clause") || binding.type === "query_expression"
+          ? binding.namedChildren.filter(n => n.type === "identifier").map(n => identifier(n.text))
+          : [identifier(field(binding, "name") ?? field(binding, "left") ?? binding.text)])]);
       const spreadName = field(parameters, "name");
       if (spreadName) localNames.add(identifier(spreadName));
       for (const call of member.descendantsOfType("invocation_expression")) {
         const fn = call.childForFieldName("function");
         if (fn?.type !== "identifier") continue;
+        // The receiver is named by its class declaration's node id, which a repeated key cannot confuse.
         sites.set(fn.startIndex, {
-          viaMember: true, recvType: localNames.has(identifier(fn.text)) ? undefined : key,
+          viaMember: true, recvType: localNames.has(identifier(fn.text)) ? undefined : id,
           argCount: countArguments(call.childForFieldName("arguments")),
         });
       }
@@ -113,29 +123,53 @@ export function csharpClasses(
   return sites;
 }
 
+type Declaration = CsharpClass & { id: string; folder: string };
+type CsharpIndex = ReturnType<typeof indexCsharpClasses>;
+
 export function indexCsharpClasses(edges: RawEdge[]) {
-  const types = new Map<string, (CsharpClass & { id: string }) | null>();
-  for (const { source, csharpClass: shape } of edges) {
-    if (shape) types.set(shape.key, shape.partial || types.has(shape.key) ? null : { ...shape, id: source });
+  const byId = new Map<string, Declaration>();
+  const byKey = new Map<string, Declaration[]>();
+  for (const { source, file, csharpClass: shape } of edges) {
+    if (!shape) continue;
+    const declaration = { ...shape, id: source, folder: file.replace(/[^/\\]*$/, "") };
+    byId.set(source, declaration);
+    const list = byKey.get(shape.key);
+    if (list) list.push(declaration);
+    else byKey.set(shape.key, [declaration]);
   }
-  return types;
+  return { byId, byKey };
 }
 
-export function csharpMethod(classes: ReturnType<typeof indexCsharpClasses>, call: RawEdge): string | undefined {
+/** A key's declarations when they are certainly one class: a single declaration, or partial parts in one folder. */
+export function wholeClass({ byKey }: CsharpIndex, key: string): Declaration[] | undefined {
+  const list = byKey.get(key);
+  return list && (list.length === 1 || list.every(d => d.partial && d.folder === list[0].folder)) ? list : undefined;
+}
+
+/** Arguments are counted, not typed: an overload is chosen only when one alone accepts that many. */
+export function csharpMethod(index: CsharpIndex, call: RawEdge): string | undefined {
+  const self = index.byId.get(call.recvType!);
+  if (!self) return undefined;
+  const name = identifier(call.name!);
+  // The caller's own declaration is its class, even when another project repeats the key. Partial
+  // parts in other folders may be another project's class, so then only this folder's parts are read.
+  const whole = self.partial ? wholeClass(index, self.key) : [self];
+  let parts: Declaration[] | undefined = whole ?? index.byKey.get(self.key)!.filter(d => d.partial && d.folder === self.folder);
+  let walk = !!whole;
   const visited = new Set<string>();
-  for (let key = call.recvType; key && !visited.has(key);) {
-    visited.add(key);
-    const type = classes.get(key);
-    if (!type) break;
-    const found = type.members.filter(m => m.name === identifier(call.name!));
+  for (let own = true; parts && !visited.has(parts[0].key); own = false) {
+    visited.add(parts[0].key);
+    const found = parts.flatMap(p => p.members).filter(m => m.name === name);
     if (found.length) {
       if (found.some(m => !m.id)) return undefined;
       const count = call.argCount!;
       const matches = found.filter(m => count >= m.required! && (m.maximum === undefined || count <= m.maximum));
-      const only = matches[0];
-      return matches.length === 1 && (key === call.recvType || only?.inheritable) ? only?.id : undefined;
+      return matches.length === 1 && (own || matches[0].inheritable) ? matches[0].id : undefined;
     }
-    key = type.base;
+    const bases: Set<string | undefined> = new Set(parts.map(p => p.base));
+    bases.delete(undefined);
+    parts = walk && bases.size === 1 ? wholeClass(index, [...bases][0]!) : undefined;
+    walk = true;
   }
   return undefined;
 }

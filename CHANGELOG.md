@@ -74,7 +74,7 @@ Built on Trail-Code 0.28.0. Sections below this one are upstream's.
 
 ### Fixed
 
-- C# call graphs resolve unqualified calls to inherited methods across files, including generic base classes. Ambiguous overloads and shadowed names stay unresolved.
+- C# call graphs resolve unqualified calls to methods inherited from same-namespace base classes across files, including generic and partial classes, and record each such base as an `extends` edge. Calls match by name and argument count, not argument types; an ambiguous count or a shadowed name stays unresolved.
 
 - **`gg-query` keeps CRLF inside multi-line literal strings in `Cargo.toml`.** `parse_ml_literal_string` converted `\r\n` inside `'''...'''` to `\n`, whilst TOML 1.0 leaves multi-line literal string content unmodified after trimming an opening newline; it now preserves `\r\n` verbatim, matching `smol-toml`.
 - **`gg-query` passes over Yarn's own bin folder and the working folders by their real path as written.** A `BERRY_BIN_FOLDER` or working folder spelt with `..` after a link now resolves as the system resolves it, as the TypeScript lookup does, instead of from the path cleaned as text.
