@@ -8,10 +8,16 @@ interface Member {
   maximum?: number;
   inheritable?: boolean;
   static?: boolean;
+  /** A partial method's declaration and implementation are one method, linked at its body. */
+  partial?: boolean;
+  body?: boolean;
 }
 
 export interface CsharpClass {
   key: string;
+  name: string;
+  /** A declaration this file holds but the index does not read, so no class of its name is read whole. */
+  unread?: boolean;
   /** Absent without a base list; null when its first entry names no class this lookup can find. */
   base?: string | null;
   partial: boolean;
@@ -33,7 +39,8 @@ function namespaceOf(declaration: Node, fileNamespace: string): string | undefin
   const parts = [];
   for (let n = declaration.parent; n; n = n.parent) {
     if (n.type === "namespace_declaration") parts.unshift(field(n, "name"));
-    else if (n.type !== "declaration_list" && n.type !== "compilation_unit") return undefined;
+    // A class under `#if` is read in every configuration; one declared in 2 arms is then declared twice.
+    else if (n.type !== "declaration_list" && n.type !== "compilation_unit" && !n.type.startsWith("preproc_")) return undefined;
   }
   return [fileNamespace, ...parts].filter(Boolean).join(".").replace(/\s/g, "");
 }
@@ -56,7 +63,13 @@ export function csharpClasses(
   root: Node, rel: string, defs: ReadonlyArray<{ startIndex: number; id: string }>, raw: RawEdge[],
 ): Map<number, Site> {
   const sites = new Map<number, Site>();
-  if (root.hasError) return sites;
+  const unread = (name: string) =>
+    raw.push({ source: rel, file: rel, relation: "extends", csharpClass: { key: "", name, unread: true, partial: false, members: [] } });
+  // The parser may not see every class in a file it cannot read, so each name the text gives a class is unread.
+  if (root.hasError) {
+    for (const [, name] of root.text.matchAll(/\bclass\s+@?([^\s<:{(;,]+)/g)) unread(name);
+    return sites;
+  }
   const ids = new Map(defs.map(d => [d.startIndex, d.id]));
   const fileNamespace = named(root, "file_scoped_namespace_declaration")?.childForFieldName("name")?.text ?? "";
   const imported = root.descendantsOfType("using_directive");
@@ -65,12 +78,16 @@ export function csharpClasses(
   for (const decl of root.descendantsOfType("class_declaration")) {
     const space = namespaceOf(decl, fileNamespace);
     const id = ids.get(decl.startIndex);
-    if (space === undefined || !id) continue;
-    const name = decl.childForFieldName("name")!.text;
-    const key = typeKey(space, identifier(name), countArguments(named(decl, "type_parameter_list")));
+    const name = identifier(decl.childForFieldName("name")!.text);
+    // A nested class, or any class not read here, still names a class that is not read whole.
+    if (space === undefined || !id) {
+      unread(name);
+      continue;
+    }
+    const key = typeKey(space, name, countArguments(named(decl, "type_parameter_list")));
     const members: Member[] = [];
     const base = classBase(decl, space, aliases);
-    const shape = { key, base, members, partial: modifiers(decl).includes("partial") };
+    const shape = { key, name, base, members, partial: modifiers(decl).includes("partial") };
     raw.push({ source: id, file: rel, relation: "extends", csharpClass: shape });
     // Primary constructor parameters are in scope in every member.
     const primary = parameterNames(named(decl, "parameter_list"));
@@ -85,19 +102,19 @@ export function csharpClasses(
         }
         continue;
       }
-      const name = member.childForFieldName("name")!.text;
       const mods = modifiers(member);
-      const ordinary = !named(member, "explicit_interface_specifier");
       const parameters = member.childForFieldName("parameters")!;
       const fixed = parameters.namedChildren.filter(p => p.type === "parameter");
       const variadic = parameters.children.some(p => p.type === "params");
-      members.push({
-        name: identifier(name), id: ordinary ? ids.get(member.startIndex) : undefined,
+      // An explicit interface implementation is no member by its simple name, though its calls are read.
+      if (!named(member, "explicit_interface_specifier")) members.push({
+        name: identifier(member.childForFieldName("name")!.text), id: ids.get(member.startIndex)!,
         required: fixed.filter(p => !p.children.some(c => c.type === "=")).length,
         maximum: variadic ? undefined : fixed.length,
         // `private protected` and `internal` reach a derived class in the same assembly, as a same-namespace base nearly always is.
         inheritable: mods.some(m => m === "public" || m === "protected" || m === "internal"),
         static: mods.includes("static"),
+        partial: mods.includes("partial"), body: !!member.childForFieldName("body"),
       });
       if (staticImports || mods.includes("static")) continue;
       // A declaration anywhere in this method makes an otherwise implicit receiver
@@ -141,8 +158,13 @@ export function indexCsharpClasses(edges: RawEdge[]) {
   const byId = new Map<string, Declaration>();
   const byKey = new Map<string, Declaration[]>();
   const statics = new Set<string>();
+  const unread = new Set<string>();
   for (const { source, file, csharpClass: shape } of edges) {
     if (!shape) continue;
+    if (shape.unread) {
+      unread.add(shape.name);
+      continue;
+    }
     const declaration = { ...shape, id: source, folder: file.replace(/[^/\\]*$/, ""), byName: new Map<string, Member[]>() };
     for (const member of shape.members) {
       push(declaration.byName, member.name, member);
@@ -151,51 +173,54 @@ export function indexCsharpClasses(edges: RawEdge[]) {
     byId.set(source, declaration);
     push(byKey, shape.key, declaration);
   }
-  return { byId, byKey, statics };
+  return { byId, byKey, statics, unread };
 }
 
-/** A key's declarations when they are certainly one class: a single declaration, or partial parts in one folder. */
-export function wholeClass({ byKey }: CsharpIndex, key: string): Declaration[] | undefined {
+/**
+ * A key's declarations when they are certainly the whole of one class: a single declaration, or partial
+ * parts in one folder, and no class of that name anywhere that the index does not read.
+ */
+export function wholeClass({ byKey, unread }: CsharpIndex, key: string): Declaration[] | undefined {
   const list = byKey.get(key);
-  return list && (list.length === 1 || list.every(d => d.partial && d.folder === list[0].folder)) ? list : undefined;
+  return list && !unread.has(list[0].name) && (list.length === 1 || list.every(d => d.partial && d.folder === list[0].folder)) ? list : undefined;
 }
 
 /**
  * Arguments are counted, not typed: an overload is chosen only when one alone accepts that many.
- * Returns the method's id, undefined when the read chain settles that no edge is right, or null when
- * the chain could not be read (a base or part outside this lookup), so the caller's name lookup decides.
+ * Returns the method's id, undefined when the chain, read whole, settles that no method is called, or
+ * null when any class on the chain may hold a part or declaration not read here, so the name lookup decides.
  */
 export function csharpMethod(index: CsharpIndex, call: RawEdge): string | null | undefined {
-  const self = index.byId.get(call.recvType!);
-  if (!self) return undefined;
+  // A local of that name is what the call invokes.
+  if (call.recvType === undefined) return undefined;
+  const self = index.byId.get(call.recvType)!;
   const name = identifier(call.name!);
-  // The caller's own declaration is its class, even when another project repeats the key. Partial
-  // parts in other folders may be another project's class, so then only this folder's parts are read.
-  const whole = self.partial ? wholeClass(index, self.key) : [self];
-  let parts = whole ?? index.byKey.get(self.key)!.filter(d => d.partial && d.folder === self.folder);
-  let walk = !!whole;
+  // The caller's own declaration is its class, even when another project repeats the key.
+  let parts: Declaration[] | undefined = self.partial ? wholeClass(index, self.key) : [self];
+  if (!parts) return null;
   let declared = index.statics.has(name);
   const visited = new Set<string>();
   for (let own = true; !visited.has(parts[0].key); own = false) {
     visited.add(parts[0].key);
     const found = parts.flatMap(p => p.byName.get(name) ?? []);
+    // A field, property or event of that name is invoked as a delegate, so no method is called.
     if (found.some(m => !m.id)) return undefined;
     const count = call.argCount!;
-    // C# drops inapplicable overloads before preferring the most derived class, so none here reads on.
-    const matches = found.filter(m => count >= m.required! && (m.maximum === undefined || count <= m.maximum));
-    if (matches.length) return matches.length === 1 && (own || matches[0].inheritable) ? matches[0].id : undefined;
+    // C# drops inaccessible and inapplicable methods before preferring the most derived class, so none here reads on.
+    const matches = found.filter(m => (own || m.inheritable) && count >= m.required! && (m.maximum === undefined || count <= m.maximum));
+    const bodies = matches.every(m => m.partial) ? matches.filter(m => m.body) : matches;
+    // Several that take the count need argument types to choose, which the name lookup decides instead.
+    if (matches.length) return bodies.length === 1 ? bodies[0].id : null;
     declared ||= found.length > 0;
-    const bases = new Set(parts.map(p => p.base));
+    const bases: Set<string | null | undefined> = new Set(parts.map(p => p.base));
     bases.delete(undefined);
     // At the root, a name the chain never declares is no method here, so an unrelated namesake is not
     // linked. A name declared only for other argument counts, or one a static method has and a
     // `global using static` in another file may import, is left to the name lookup.
-    if (walk && !bases.size) return declared ? null : undefined;
+    if (!bases.size) return declared ? null : undefined;
     const [base] = bases;
-    const next = walk && bases.size === 1 && base ? wholeClass(index, base) : undefined;
-    if (!next) return null;
-    parts = next;
-    walk = true;
+    parts = bases.size === 1 && base ? wholeClass(index, base) : undefined;
+    if (!parts) return null;
   }
   return undefined;
 }
