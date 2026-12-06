@@ -760,7 +760,8 @@ mkdir -p "$FIXTURES/rel-bin" "$FIXTURES/rel-bundle" "$FIXTURES/rel-gnu" "$FIXTUR
 mkdir -p "$FIXTURES/rel-bad-sum" "$FIXTURES/rel-dup-sum" "$FIXTURES/rel-invalid-hex" "$FIXTURES/rel-bad-tar"
 mkdir -p "$FIXTURES/rel-trav" "$FIXTURES/rel-abs" "$FIXTURES/rel-mid" "$FIXTURES/rel-sym" "$FIXTURES/rel-lnk"
 mkdir -p "$FIXTURES/rel-star-crlf" "$FIXTURES/rel-bad-wrap-exit" "$FIXTURES/rel-empty-wrap-ver"
-mkdir -p "$FIXTURES/rel-bad-graft-staged" "$FIXTURES/rel-bad-graft-wrap"
+mkdir -p "$FIXTURES/rel-bad-graft-staged" "$FIXTURES/rel-bad-graft-wrap" "$FIXTURES/rel-native" "$FIXTURES/rel-native-stale"
+mkdir -p "$FIXTURES/rel-suid" "$FIXTURES/rel-perm"
 mkdir -p "$FIXTURES/gh/releases-empty" "$FIXTURES/gh/releases-tag" "$FIXTURES/gh/api-404"
 
 RAW_OS=$("$REAL_UNAME" -s)
@@ -790,11 +791,11 @@ fixtures, host_target, alt_target = sys.argv[1:4]
 stem_host = f"grievousgreps-{host_target}"
 stem_alt = f"grievousgreps-{alt_target}"
 
-def add_bytes(tf, name, data, mode=0o755):
+def add_bytes(tf, name, data, mode=0o755, mtime=None):
     ti = tarfile.TarInfo(name=name)
     ti.size = len(data)
     ti.mode = mode
-    ti.mtime = int(time.time())
+    ti.mtime = int(time.time()) if mtime is None else mtime
     tf.addfile(ti, io.BytesIO(data))
 
 def add_dir(tf, name, mode=0o755):
@@ -835,7 +836,7 @@ def build_bin(tf, stem, ver="0.28.0+gg.release"):
     add_bytes(tf, f"{stem}/graft", graft_sh, 0o755)
     add_bytes(tf, f"{stem}/gg-index", idx_sh, 0o755)
 
-def build_bundle(tf, stem, trail_js=None, graft_js=None):
+def build_bundle(tf, stem, trail_js=None, graft_js=None, native=None, native_mode=0o755):
     add_dir(tf, stem)
     add_dir(tf, f"{stem}/dist")
     add_dir(tf, f"{stem}/dist/bin")
@@ -846,6 +847,9 @@ def build_bundle(tf, stem, trail_js=None, graft_js=None):
         graft_js = b"console.log('graft 0.28.0+gg.bundle');\n"
     add_bytes(tf, f"{stem}/dist/bin/trail.js", trail_js, 0o644)
     add_bytes(tf, f"{stem}/dist/bin/graft.js", graft_js, 0o644)
+    if native is not None:
+        add_dir(tf, f"{stem}/bin")
+        add_bytes(tf, f"{stem}/bin/gg-docs", native, native_mode)
 
 def build_bad_smoke(tf, stem):
     add_dir(tf, stem)
@@ -854,6 +858,39 @@ def build_bad_smoke(tf, stem):
 
 write_tar_and_sums(os.path.join(fixtures, "rel-bin"), f"{stem_host}.tar.gz", lambda tf: build_bin(tf, stem_host), "SHA256SUMS")
 write_tar_and_sums(os.path.join(fixtures, "rel-bundle"), f"{stem_host}.tar.gz", lambda tf: build_bundle(tf, stem_host), "per-asset")
+write_tar_and_sums(
+    os.path.join(fixtures, "rel-native"),
+    f"{stem_host}.tar.gz",
+    lambda tf: build_bundle(tf, stem_host, native=b"#!/bin/sh\necho 'gg-docs trail 0.28.0+gg.bundle'\n"),
+    "SHA256SUMS",
+)
+write_tar_and_sums(
+    os.path.join(fixtures, "rel-native-stale"),
+    f"{stem_host}.tar.gz",
+    lambda tf: build_bundle(tf, stem_host, b"console.log('trail 0.28.0+gg.new');\n", native=b"#!/bin/sh\necho 'gg-docs trail 0.28.0+gg.bundle'\n"),
+    "SHA256SUMS",
+)
+write_tar_and_sums(
+    os.path.join(fixtures, "rel-suid"),
+    f"{stem_host}.tar.gz",
+    lambda tf: build_bundle(tf, stem_host, native=b"#!/bin/sh\necho 'gg-docs trail 0.28.0+gg.bundle'\n", native_mode=0o4755),
+    "SHA256SUMS",
+)
+
+# Every entry owned by a foreign uid, with group and world write bits, and code older than its stamp.
+def build_foreign(tf):
+    addfile = tf.addfile
+    def foreign(ti, fileobj=None):
+        ti.uid = ti.gid = 4242
+        ti.uname = ti.gname = "intruder"
+        ti.mode |= 0o022
+        return addfile(ti, fileobj)
+    tf.addfile = foreign
+    build_bundle(tf, stem_host, native=b"#!/bin/sh\necho 'gg-docs trail 0.28.0+gg.bundle'\n")
+    add_bytes(tf, f"{stem_host}/dist/cli.js", b"// code\n", 0o644, 1_000_000_000)
+    add_bytes(tf, f"{stem_host}/dist/build-commit.txt", b"0123456789ab\n", 0o644, 1_000_000_100)
+
+write_tar_and_sums(os.path.join(fixtures, "rel-perm"), f"{stem_host}.tar.gz", build_foreign, "SHA256SUMS")
 write_tar_and_sums(os.path.join(fixtures, "rel-gnu"), f"{stem_alt}.tar.gz", lambda tf: build_bin(tf, stem_alt, "0.28.0+gg.gnu"), "SHA256SUMS")
 write_tar_and_sums(os.path.join(fixtures, "rel-star-crlf"), f"{stem_host}.tar.gz", lambda tf: build_bin(tf, stem_host, "0.28.0+gg.starcrlf"), "star-crlf")
 write_tar_and_sums(
@@ -1234,6 +1271,61 @@ else
 	fail "Node bundle release install failed"
 fi
 
+# A bundle's gg-* binary must report trail's version; a stale one is refused and the previous install still runs
+NATIVE_BIN="$TMPDIR_TEST/native-bin"
+NATIVE_APP="$TMPDIR_TEST/native-app"
+if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-native" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-native" \
+	GG_INSTALL_DIR="$NATIVE_BIN" GG_APP_DIR="$NATIVE_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>&1 &&
+	[ "$("$NATIVE_APP/bin/gg-docs" --version)" = "gg-docs trail 0.28.0+gg.bundle" ]; then
+	pass "bundle gg-docs reporting trail's version is installed with it"
+else
+	fail "bundle with a matching gg-docs failed to install"
+fi
+if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-native" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-native-stale" \
+	GG_INSTALL_DIR="$NATIVE_BIN" GG_APP_DIR="$NATIVE_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/native-stale.err"; then
+	fail "bundle with a stale gg-docs installed"
+elif grep -q 'packaged gg-docs does not report version trail 0.28.0+gg.new; nothing was installed' "$TMPDIR_TEST/native-stale.err" &&
+	[ "$("$NATIVE_BIN/trail" --version)" = "trail 0.28.0+gg.bundle" ] &&
+	[ "$("$NATIVE_APP/bin/gg-docs" --version)" = "gg-docs trail 0.28.0+gg.bundle" ]; then
+	pass "bundle with a stale gg-docs refused; the previous install and its gg-docs still run"
+else
+	fail "stale gg-docs: wrong error or previous install changed: $(cat "$TMPDIR_TEST/native-stale.err")"
+fi
+
+# An archive's owner, set-id and write bits never reach the install; its file times do (trail --version needs them)
+perm_case() {
+	perm_root="$1"
+	perm_uid="$2"
+	shift 2
+	if (umask 000 && "$@" env PATH="$CURL_TAG_SHIM:$PATH" HOME="$perm_root/home" TMPDIR="$perm_root" \
+		GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-perm" GG_INSTALL_DIR="$perm_root/bin" GG_APP_DIR="$perm_root/app" \
+		"$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$perm_root.err") &&
+		[ "$("$perm_root/app/bin/gg-docs" --version)" = "gg-docs trail 0.28.0+gg.bundle" ] &&
+		[ -z "$(find "$perm_root/app" ! -user "$perm_uid" -print)" ] &&
+		[ -z "$(find "$perm_root/app" \( -perm -0020 -o -perm -0002 -o -perm -4000 -o -perm -2000 \) -print)" ] &&
+		python3 -c 'import os, sys; d = sys.argv[1]; sys.exit(not (os.stat(d + "/cli.js").st_mtime == 1000000000 and os.stat(d + "/build-commit.txt").st_mtime == 1000000100))' "$perm_root/app/dist"; then
+		return 0
+	fi
+	cat "$perm_root.err" >&2
+	return 1
+}
+mkdir -p "$TMPDIR_TEST/perm-user"
+if perm_case "$TMPDIR_TEST/perm-user" "$(id -u)"; then
+	pass "archive owner, write bits and set-id never reach the install; file times do"
+else
+	fail "archive owner, write bits, set-id or file times wrong after install"
+fi
+# tar restores an archive's owner only as root, so CI also runs this install with sudo (GG_TEST_SUDO=1).
+if [ "${GG_TEST_SUDO:-}" = "1" ]; then
+	mkdir -p "$TMPDIR_TEST/perm-root"
+	if perm_case "$TMPDIR_TEST/perm-root" 0 sudo -n; then
+		pass "as root, the archive's foreign owner never reaches the install"
+	else
+		fail "as root, the install kept the archive's owner or unsafe modes"
+	fi
+	sudo -n rm -rf -- "$TMPDIR_TEST/perm-root"
+fi
+
 # Release lookup via GitHub 302 Location -> tag v0.28.0
 TAG_BIN="$TMPDIR_TEST/out-tag"
 if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-tag" GG_INSTALL_DIR="$TAG_BIN" \
@@ -1374,6 +1466,7 @@ expect_refusal "absolute path /tmp rejected before extraction" "rel-abs" "unsafe
 expect_refusal "middle path traversal rejected before extraction" "rel-mid" "unsafe paths"
 expect_refusal "symlink tar entry rejected before extraction" "rel-sym" "unsupported entry type"
 expect_refusal "hardlink tar entry rejected before extraction" "rel-lnk" "unsupported entry type"
+expect_refusal "setuid tar entry rejected before extraction" "rel-suid" "setuid, setgid or sticky"
 expect_refusal "failing extracted binary smoke check refused" "rel-bad-smoke" "cannot run on this system"
 expect_refusal "failing staged graft.js smoke check refused before install" "rel-bad-graft-staged" "packaged graft failed --version smoke check"
 
@@ -3596,6 +3689,15 @@ if [ "${1:-}" = "run" ] && [ "${2:-}" = "build" ] && [ -f .ci-done ]; then
 	cp bin/trail.js bin/graft.js dist/bin/
 	exit 0
 fi
+# npm run build:native: a stand-in gg-docs reporting the built trail's version (GG_TEST_NATIVE=fail or stale breaks it)
+if [ "${1:-}" = "run" ] && [ "${2:-}" = "build:native" ] && [ -f dist/bin/trail.js ]; then
+	[ "${GG_TEST_NATIVE:-}" != "fail" ] || exit 1
+	ver=$(node dist/bin/trail.js --version)
+	[ "${GG_TEST_NATIVE:-}" != "stale" ] || ver="0.0.0"
+	printf '#!/bin/sh\necho "gg-docs %s"\n' "$ver" >bin/gg-docs
+	chmod 755 bin/gg-docs
+	exit 0
+fi
 exit 1
 EOF
 	chmod 755 "$shim_dir/npm"
@@ -3758,6 +3860,50 @@ if PATH="$STUB_TOOLS:$PATH" HOME="$TMPDIR_TEST/home-src" \
 	pass "--from-source replaces existing source bundle cleanly"
 else
 	fail "--from-source reinstall failed"
+fi
+
+# With cargo, a source install builds the gg-* binaries and checks them as a release's are; without, it warns
+make_cargo_shim() {
+	printf '#!/bin/sh\nexit %s\n' "$2" >"$1/cargo"
+	chmod 755 "$1/cargo"
+}
+STUB_CARGO="$SHIM_BASE/src-cargo"
+STUB_NOCARGO="$SHIM_BASE/src-nocargo"
+mkdir -p "$STUB_CARGO" "$STUB_NOCARGO"
+for stub in "$STUB_CARGO" "$STUB_NOCARGO"; do
+	make_git_shim "$stub" "$SRC_ORIGIN"
+	make_npm_shim "$stub"
+done
+make_cargo_shim "$STUB_CARGO" 0
+make_cargo_shim "$STUB_NOCARGO" 1
+if PATH="$STUB_CARGO:$PATH" HOME="$TMPDIR_TEST/home-native-src" GG_INSTALL_DIR="$TMPDIR_TEST/native-src-bin" \
+	GG_APP_DIR="$TMPDIR_TEST/native-src-app" "$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>&1 &&
+	[ "$("$TMPDIR_TEST/native-src-app/bin/gg-docs" --version)" = "gg-docs trail 0.28.0+gg.source" ]; then
+	pass "--from-source with cargo installs a gg-docs reporting trail's version"
+else
+	fail "--from-source with cargo did not install gg-docs"
+fi
+for mode in fail stale; do
+	if GG_TEST_NATIVE="$mode" PATH="$STUB_CARGO:$PATH" HOME="$TMPDIR_TEST/home-native-src" GG_INSTALL_DIR="$TMPDIR_TEST/native-$mode-bin" \
+		GG_APP_DIR="$TMPDIR_TEST/native-$mode-app" "$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>"$TMPDIR_TEST/native-$mode.err"; then
+		fail "--from-source with a $mode gg-docs build installed"
+	elif grep -q 'nothing was installed' "$TMPDIR_TEST/native-$mode.err" &&
+		{ [ "$mode" = stale ] || grep -q 'building the gg-\* binaries failed' "$TMPDIR_TEST/native-$mode.err"; } &&
+		{ [ "$mode" = fail ] || grep -q 'built gg-docs does not report version trail 0.28.0+gg.source' "$TMPDIR_TEST/native-$mode.err"; } &&
+		[ ! -e "$TMPDIR_TEST/native-$mode-bin" ] && [ ! -e "$TMPDIR_TEST/native-$mode-app" ]; then
+		pass "--from-source with a $mode gg-docs build refuses before anything is installed"
+	else
+		fail "--from-source $mode gg-docs: wrong error or target touched: $(cat "$TMPDIR_TEST/native-$mode.err")"
+	fi
+done
+if PATH="$STUB_NOCARGO:$PATH" HOME="$TMPDIR_TEST/home-native-src" GG_INSTALL_DIR="$TMPDIR_TEST/nocargo-bin" \
+	GG_APP_DIR="$TMPDIR_TEST/nocargo-app" "$REAL_SH" "$INSTALL_SH" --from-source >/dev/null 2>"$TMPDIR_TEST/nocargo.err" &&
+	grep -q "cargo is not available, so 'trail docs' will not work" "$TMPDIR_TEST/nocargo.err" &&
+	[ "$("$TMPDIR_TEST/nocargo-bin/trail" --version)" = "trail 0.28.0+gg.source" ] &&
+	[ ! -e "$TMPDIR_TEST/nocargo-app/bin/gg-docs" ]; then
+	pass "--from-source without cargo installs trail and warns that trail docs needs a gg-docs"
+else
+	fail "--from-source without cargo: $(cat "$TMPDIR_TEST/nocargo.err")"
 fi
 
 # Re-run --check after install sees existing trail without executing it

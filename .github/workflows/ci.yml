@@ -112,8 +112,8 @@ jobs:
         run: node --test benchmark/test/tsc-truth.test.mjs
 
   # rust/gg-docs, the binary behind `trail docs`: its own checks, then the docs
-  # tests through both CLI entry points on the release build, which they find
-  # in target/release. GG_DOCS_E2E=require turns their skip into a failure.
+  # tests through both CLI entry points on the release build, which
+  # `npm run build:native` puts in bin/. GG_DOCS_E2E=require turns their skip into a failure.
   gg-docs:
     name: gg-docs (${{ matrix.os }})
     needs: [changes]
@@ -151,7 +151,6 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
-          cargo build --locked --release
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: needs.changes.outputs.docs_only != 'true'
         with:
@@ -162,6 +161,9 @@ jobs:
       - name: Install and build
         if: needs.changes.outputs.docs_only != 'true'
         run: bash scripts/ci-install.sh
+      - name: Build gg-docs into bin/
+        if: needs.changes.outputs.docs_only != 'true'
+        run: npm run build:native
       - name: Run the docs commands on the release build
         if: needs.changes.outputs.docs_only != 'true'
         env:
@@ -405,4 +407,6 @@ jobs:
             shellcheck -s sh install.sh scripts/test-install.sh
           fi
       - name: Run offline installer tests
+        env:
+          GG_TEST_SUDO: "1"
         run: sh scripts/test-install.sh

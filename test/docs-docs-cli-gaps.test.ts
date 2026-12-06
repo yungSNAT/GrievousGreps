@@ -2,14 +2,14 @@
  * Gap tests for src/docs/docs-cli.ts: runDocs end to end with a stand-in
  * gg-docs (count checks, a missing binary, a refused root, the checkout note,
  * a binary that cannot start, exit codes and the --json protocol check), plus
- * the default arguments of docsTarget, findDocsBinary and docsRoot.
+ * the default arguments of docsRoot.
  */
 import { test, describe, before, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { DOCS_PROTOCOL, docsRoot, docsTarget, envelopeProblem, findDocsBinary, runDocs } from "../src/docs/docs-cli.js";
+import { DOCS_PROTOCOL, docsRoot, envelopeProblem, runDocs } from "../src/docs/docs-cli.js";
 
 let dir: string;
 let pkgRoot: string;
@@ -94,28 +94,6 @@ const unixOnly = {
 };
 
 describe("default arguments", () => {
-  test("docsTarget with no arguments describes this machine", () => {
-    assert.equal(docsTarget(), docsTarget(process.platform, process.arch));
-  });
-
-  test("findDocsBinary reads TRAIL_DOCS_BIN from process.env by default", () => {
-    withEnv({ TRAIL_DOCS_BIN: fake }, () => {
-      assert.deepEqual(findDocsBinary(pkgRoot), { bin: resolve(fake) });
-    });
-    withEnv({ TRAIL_DOCS_BIN: join(dir, "absent-bin") }, () => {
-      const r = findDocsBinary(pkgRoot);
-      assert.ok("error" in r && r.error.includes("TRAIL_DOCS_BIN names no file"));
-    });
-  });
-
-  test("findDocsBinary without a VERSION offers no prebuilt path", () => {
-    const r = findDocsBinary(pkgRoot, {}, "linux", "x64");
-    assert.ok("error" in r);
-    assert.doesNotMatch(r.error, /Or put a gg-docs/);
-    assert.match(r.error, /Or set TRAIL_DOCS_BIN to a gg-docs binary\./);
-    assert.ok(r.error.includes(join(pkgRoot, "rust", "gg-docs", "target", "release", "gg-docs")));
-  });
-
   test("docsRoot uses the process cwd by default", () => {
     const loose = join(dir, "loose-default");
     mkdirSync(loose, { recursive: true });
@@ -136,13 +114,13 @@ describe("default arguments", () => {
 describe("runDocs", () => {
   test("a count that is not a positive whole number stops before any binary is looked for", () => {
     withEnv({ TRAIL_DOCS_BIN: join(dir, "never-looked-at") }, () => {
-      const s = capture(() => runDocs({ sub: "search", query: ["x"], limit: "0" }, { pkgRoot, root: dir }));
+      const s = capture(() => runDocs({ sub: "search", query: ["x"], limit: "0" }, { pkgRoot, root: dir, version: "0.0.0" }));
       assert.equal(s.value, 1);
       assert.deepEqual(s.errors, ['✗ --limit must be a positive whole number, got "0"']);
-      const g = capture(() => runDocs({ sub: "get", path: "a.md", from: "abc" }, { pkgRoot, root: dir }));
+      const g = capture(() => runDocs({ sub: "get", path: "a.md", from: "abc" }, { pkgRoot, root: dir, version: "0.0.0" }));
       assert.equal(g.value, 1);
       assert.deepEqual(g.errors, ['✗ --from must be a positive whole number, got "abc"']);
-      const l = capture(() => runDocs({ sub: "get", path: "a.md", from: "2", lines: "1.5" }, { pkgRoot, root: dir }));
+      const l = capture(() => runDocs({ sub: "get", path: "a.md", from: "2", lines: "1.5" }, { pkgRoot, root: dir, version: "0.0.0" }));
       assert.equal(l.value, 1);
       assert.deepEqual(l.errors, ['✗ --lines must be a positive whole number, got "1.5"']);
     });
@@ -150,17 +128,17 @@ describe("runDocs", () => {
 
   test("no binary: the error says where to get one and the code is 1", () => {
     withEnv({ TRAIL_DOCS_BIN: undefined }, () => {
-      const r = capture(() => runDocs({ sub: "status" }, { pkgRoot, root: dir }));
+      const r = capture(() => runDocs({ sub: "status" }, { pkgRoot, root: dir, version: "0.0.0" }));
       assert.equal(r.value, 1);
       assert.equal(r.errors.length, 1);
-      assert.match(r.errors[0], /docs needs the gg-docs binary/);
-      assert.match(r.errors[0], /Or set TRAIL_DOCS_BIN/);
+      assert.match(r.errors[0], /needs gg-docs, and .* is missing/);
+      assert.match(r.errors[0], /set TRAIL_DOCS_BIN/);
     });
   });
 
   test("a root that is a drive's root is refused before the binary runs", () => {
     withEnv({ TRAIL_DOCS_BIN: process.execPath }, () => {
-      const r = withCwd(resolve("/"), () => capture(() => runDocs({ sub: "status" }, { pkgRoot })));
+      const r = withCwd(resolve("/"), () => capture(() => runDocs({ sub: "status" }, { pkgRoot, version: "0.0.0" })));
       assert.equal(r.value, 1);
       assert.equal(r.errors.length, 1);
       assert.match(r.errors[0], /home folder or a drive's root/);
@@ -174,7 +152,7 @@ describe("runDocs", () => {
     mkdirSync(join(repo, "notes"), { recursive: true });
     // node itself as the "binary": it rejects --protocol with exit code 9.
     withEnv({ TRAIL_DOCS_BIN: process.execPath }, () => {
-      const r = withCwd(join(repo, "notes"), () => capture(() => runDocs({ sub: "update" }, { pkgRoot })));
+      const r = withCwd(join(repo, "notes"), () => capture(() => runDocs({ sub: "update" }, { pkgRoot, version: "0.0.0" })));
       assert.equal(r.value, 9);
       assert.equal(r.errors.length, 1);
       assert.match(r.errors[0], /docs: searching the whole checkout at /);
@@ -185,7 +163,7 @@ describe("runDocs", () => {
     const notExe = join(dir, "a-folder-not-a-binary");
     mkdirSync(notExe, { recursive: true });
     withEnv({ TRAIL_DOCS_BIN: notExe }, () => {
-      const r = capture(() => runDocs({ sub: "status" }, { pkgRoot, root: dir }));
+      const r = capture(() => runDocs({ sub: "status" }, { pkgRoot, root: dir, version: "0.0.0" }));
       assert.equal(r.value, 1);
       assert.ok(r.errors.some((e) => e.startsWith(`✗ could not run ${resolve(notExe)}:`)), r.errors.join("\n"));
     });
@@ -193,19 +171,19 @@ describe("runDocs", () => {
 
   test("text answers: exit 0 passes, a failing exit code is kept", unixOnly, () => {
     withEnv({ TRAIL_DOCS_BIN: fake, FAKE_DOCS_MODE: undefined }, () => {
-      const ok = capture(() => runDocs({ sub: "get", path: "a.md", from: "1", lines: "2" }, { pkgRoot, root: dir }));
+      const ok = capture(() => runDocs({ sub: "get", path: "a.md", from: "1", lines: "2" }, { pkgRoot, root: dir, version: "0.0.0" }));
       assert.equal(ok.value, 0);
       assert.deepEqual(ok.errors, []);
     });
     withEnv({ TRAIL_DOCS_BIN: fake, FAKE_DOCS_MODE: "fail" }, () => {
-      const bad = capture(() => runDocs({ sub: "status" }, { pkgRoot, root: dir }));
+      const bad = capture(() => runDocs({ sub: "status" }, { pkgRoot, root: dir, version: "0.0.0" }));
       assert.equal(bad.value, 3);
     });
   });
 
   test("--json: a matching protocol is written to stdout as is", unixOnly, () => {
     withEnv({ TRAIL_DOCS_BIN: fake, FAKE_DOCS_MODE: undefined }, () => {
-      const r = capture(() => captureStdout(() => runDocs({ sub: "search", query: ["claims"], limit: "2", json: true }, { pkgRoot, root: dir })));
+      const r = capture(() => captureStdout(() => runDocs({ sub: "search", query: ["claims"], limit: "2", json: true }, { pkgRoot, root: dir, version: "0.0.0" })));
       assert.equal(r.value.value, 0);
       assert.deepEqual(r.errors, []);
       const body = JSON.parse(r.value.out);
@@ -216,7 +194,7 @@ describe("runDocs", () => {
 
   test("--json: another protocol is refused and nothing is written", unixOnly, () => {
     withEnv({ TRAIL_DOCS_BIN: fake, FAKE_DOCS_MODE: "old" }, () => {
-      const r = capture(() => captureStdout(() => runDocs({ sub: "status", json: true }, { pkgRoot, root: dir })));
+      const r = capture(() => captureStdout(() => runDocs({ sub: "status", json: true }, { pkgRoot, root: dir, version: "0.0.0" })));
       assert.equal(r.value.value, 1);
       assert.equal(r.value.out, "");
       assert.equal(r.errors.length, 1);
@@ -226,7 +204,7 @@ describe("runDocs", () => {
 
   test("--json: a failing binary keeps its code and its stdout is not checked", unixOnly, () => {
     withEnv({ TRAIL_DOCS_BIN: fake, FAKE_DOCS_MODE: "fail" }, () => {
-      const r = capture(() => captureStdout(() => runDocs({ sub: "update", json: true }, { pkgRoot, root: dir })));
+      const r = capture(() => captureStdout(() => runDocs({ sub: "update", json: true }, { pkgRoot, root: dir, version: "0.0.0" })));
       assert.equal(r.value.value, 3);
       assert.equal(r.value.out, "");
       assert.deepEqual(r.errors, []);
