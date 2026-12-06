@@ -1492,6 +1492,9 @@ EOF
 		fi
 
 		if [ -f "$payload/dist/bin/trail.js" ] && [ -f "$payload/dist/bin/graft.js" ]; then
+			# Every release archive carries the binaries scripts/build-native.mjs builds; without one, its trail command refuses.
+			[ -f "$payload/bin/gg-docs" ] ||
+				fail "packaged bundle lacks bin/gg-docs, which 'trail docs' needs; nothing was installed."
 			check_node || fail "packaged bundle requires Node.js >= 22.3.0; nothing was installed."
 			verify_staged_bundle "$payload" "packaged"
 			install_bundle_and_wrappers "$payload"

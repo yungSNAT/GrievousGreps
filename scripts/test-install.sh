@@ -761,7 +761,7 @@ mkdir -p "$FIXTURES/rel-bad-sum" "$FIXTURES/rel-dup-sum" "$FIXTURES/rel-invalid-
 mkdir -p "$FIXTURES/rel-trav" "$FIXTURES/rel-abs" "$FIXTURES/rel-mid" "$FIXTURES/rel-sym" "$FIXTURES/rel-lnk"
 mkdir -p "$FIXTURES/rel-star-crlf" "$FIXTURES/rel-bad-wrap-exit" "$FIXTURES/rel-empty-wrap-ver"
 mkdir -p "$FIXTURES/rel-bad-graft-staged" "$FIXTURES/rel-bad-graft-wrap" "$FIXTURES/rel-native" "$FIXTURES/rel-native-stale"
-mkdir -p "$FIXTURES/rel-suid" "$FIXTURES/rel-perm"
+mkdir -p "$FIXTURES/rel-suid" "$FIXTURES/rel-sgid" "$FIXTURES/rel-sticky" "$FIXTURES/rel-perm" "$FIXTURES/rel-no-native"
 mkdir -p "$FIXTURES/gh/releases-empty" "$FIXTURES/gh/releases-tag" "$FIXTURES/gh/api-404"
 
 RAW_OS=$("$REAL_UNAME" -s)
@@ -836,7 +836,10 @@ def build_bin(tf, stem, ver="0.28.0+gg.release"):
     add_bytes(tf, f"{stem}/graft", graft_sh, 0o755)
     add_bytes(tf, f"{stem}/gg-index", idx_sh, 0o755)
 
-def build_bundle(tf, stem, trail_js=None, graft_js=None, native=None, native_mode=0o755):
+# A release bundle's bin/gg-docs reports whatever its own trail.js reports, as a built one does.
+GG_DOCS_MATCHING = b"#!/bin/sh\nprintf 'gg-docs %s\\n' \"$(node \"${0%/bin/gg-docs}/dist/bin/trail.js\" --version)\"\n"
+
+def build_bundle(tf, stem, trail_js=None, graft_js=None, native=GG_DOCS_MATCHING, native_mode=0o755, bin_mode=0o755):
     add_dir(tf, stem)
     add_dir(tf, f"{stem}/dist")
     add_dir(tf, f"{stem}/dist/bin")
@@ -848,7 +851,7 @@ def build_bundle(tf, stem, trail_js=None, graft_js=None, native=None, native_mod
     add_bytes(tf, f"{stem}/dist/bin/trail.js", trail_js, 0o644)
     add_bytes(tf, f"{stem}/dist/bin/graft.js", graft_js, 0o644)
     if native is not None:
-        add_dir(tf, f"{stem}/bin")
+        add_dir(tf, f"{stem}/bin", bin_mode)
         add_bytes(tf, f"{stem}/bin/gg-docs", native, native_mode)
 
 def build_bad_smoke(tf, stem):
@@ -874,6 +877,14 @@ write_tar_and_sums(
     os.path.join(fixtures, "rel-suid"),
     f"{stem_host}.tar.gz",
     lambda tf: build_bundle(tf, stem_host, native=b"#!/bin/sh\necho 'gg-docs trail 0.28.0+gg.bundle'\n", native_mode=0o4755),
+    "SHA256SUMS",
+)
+write_tar_and_sums(os.path.join(fixtures, "rel-sgid"), f"{stem_host}.tar.gz", lambda tf: build_bundle(tf, stem_host, native_mode=0o2755), "SHA256SUMS")
+write_tar_and_sums(os.path.join(fixtures, "rel-sticky"), f"{stem_host}.tar.gz", lambda tf: build_bundle(tf, stem_host, bin_mode=0o1755), "SHA256SUMS")
+write_tar_and_sums(
+    os.path.join(fixtures, "rel-no-native"),
+    f"{stem_host}.tar.gz",
+    lambda tf: build_bundle(tf, stem_host, b"console.log('trail 0.28.0+gg.nonative');\n", native=None),
     "SHA256SUMS",
 )
 
@@ -1291,6 +1302,16 @@ elif grep -q 'packaged gg-docs does not report version trail 0.28.0+gg.new; noth
 else
 	fail "stale gg-docs: wrong error or previous install changed: $(cat "$TMPDIR_TEST/native-stale.err")"
 fi
+if PATH="$CURL_TAG_SHIM:$PATH" HOME="$TMPDIR_TEST/home-native" GG_DOWNLOAD_URL="https://mock.gg.invalid/rel-no-native" \
+	GG_INSTALL_DIR="$NATIVE_BIN" GG_APP_DIR="$NATIVE_APP" "$REAL_SH" "$INSTALL_SH" >/dev/null 2>"$TMPDIR_TEST/no-native.err"; then
+	fail "bundle without bin/gg-docs installed"
+elif grep -q "packaged bundle lacks bin/gg-docs, which 'trail docs' needs; nothing was installed" "$TMPDIR_TEST/no-native.err" &&
+	[ "$("$NATIVE_BIN/trail" --version)" = "trail 0.28.0+gg.bundle" ] &&
+	[ "$("$NATIVE_APP/bin/gg-docs" --version)" = "gg-docs trail 0.28.0+gg.bundle" ]; then
+	pass "bundle without bin/gg-docs refused; the previous install and its gg-docs still run"
+else
+	fail "missing gg-docs: wrong error or previous install changed: $(cat "$TMPDIR_TEST/no-native.err")"
+fi
 
 # An archive's owner, set-id and write bits never reach the install; its file times do (trail --version needs them)
 perm_case() {
@@ -1467,6 +1488,8 @@ expect_refusal "middle path traversal rejected before extraction" "rel-mid" "uns
 expect_refusal "symlink tar entry rejected before extraction" "rel-sym" "unsupported entry type"
 expect_refusal "hardlink tar entry rejected before extraction" "rel-lnk" "unsupported entry type"
 expect_refusal "setuid tar entry rejected before extraction" "rel-suid" "setuid, setgid or sticky"
+expect_refusal "setgid tar entry rejected before extraction" "rel-sgid" "setuid, setgid or sticky"
+expect_refusal "sticky directory tar entry rejected before extraction" "rel-sticky" "setuid, setgid or sticky"
 expect_refusal "failing extracted binary smoke check refused" "rel-bad-smoke" "cannot run on this system"
 expect_refusal "failing staged graft.js smoke check refused before install" "rel-bad-graft-staged" "packaged graft failed --version smoke check"
 

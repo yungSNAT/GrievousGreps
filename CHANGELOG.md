@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **`install.sh` refuses a release archive without `bin/gg-docs`** before replacing anything, so the previous install keeps working; `trail docs` would have refused to run. Its tests now cover setgid files and sticky folders as well as setuid files.
+- **A release tag no longer adds archives to a release that is already published.** The release workflow uploads only to the tag's draft release, or creates a draft, and its dry run on a pull request now follows every file the archives are built from.
+
 ## GrievousGreps 0.28.0+gg
 
 Built on Trail-Code 0.28.0. Sections below this one are upstream's.
