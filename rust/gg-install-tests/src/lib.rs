@@ -24,7 +24,18 @@ pub fn which(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// A temporary workspace, removed when dropped.
+/// A proxy address nothing listens on (the discard port). `curl`, `git` and
+/// `npm` all honour these variables, so a run that gets past the installer's
+/// guards fails to connect instead of reaching the network.
+pub const CLOSED_PROXY: &str = "http://127.0.0.1:9";
+
+/// The only variables an installer run inherits; locale keeps text handling
+/// as the developer's shell has it. Everything else, `GG_*` and
+/// `XDG_DATA_HOME` included, is cleared.
+const INHERITED: [&str; 4] = ["PATH", "LANG", "LC_ALL", "LC_CTYPE"];
+
+/// A temporary workspace, removed when dropped. Installer runs started from it
+/// get its `home` and `tmp` folders as `HOME` and `TMPDIR`.
 pub struct Sandbox {
     dir: tempfile::TempDir,
 }
@@ -39,8 +50,53 @@ pub struct Canary {
 impl Sandbox {
     #[must_use]
     pub fn create() -> Self {
-        Self {
+        let sb = Self {
             dir: tempfile::tempdir().expect("create a temporary workspace"),
+        };
+        for dir in ["home", "tmp"] {
+            fs::create_dir(sb.path(dir)).expect("create the sandbox folder");
+        }
+        sb
+    }
+
+    /// `HOME` for installer runs; it starts empty.
+    #[must_use]
+    pub fn home(&self) -> PathBuf {
+        self.path("home")
+    }
+
+    /// Whether the sandbox `HOME` is still empty.
+    #[must_use]
+    pub fn home_untouched(&self) -> bool {
+        fs::read_dir(self.home())
+            .expect("read the sandbox home")
+            .next()
+            .is_none()
+    }
+
+    /// One run of `install.sh` under the `sh` found on `PATH` before the run,
+    /// with only `INHERITED` passed through, `HOME` and `TMPDIR` inside this
+    /// workspace and every proxy variable set to `CLOSED_PROXY`.
+    #[must_use]
+    pub fn install(&self) -> Install {
+        let mut cmd = Command::new(which("sh").expect("sh is on PATH"));
+        cmd.arg(repo_root().join("install.sh"))
+            .env_clear()
+            .envs(INHERITED.iter().filter_map(|k| Some((k, env::var_os(k)?))))
+            .env("HOME", self.home())
+            .env("TMPDIR", self.path("tmp"));
+        for key in [
+            "http_proxy",
+            "https_proxy",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+        ] {
+            cmd.env(key, CLOSED_PROXY);
+        }
+        Install {
+            cmd,
+            path_prefix: Vec::new(),
         }
     }
 
@@ -82,20 +138,10 @@ impl Sandbox {
     }
 }
 
-/// One run of `install.sh` under the `sh` found on `PATH` before the run.
+/// One run of `install.sh`, started by `Sandbox::install`.
 pub struct Install {
     cmd: Command,
     path_prefix: Vec<PathBuf>,
-}
-
-#[must_use]
-pub fn install() -> Install {
-    let mut cmd = Command::new(which("sh").expect("sh is on PATH"));
-    cmd.arg(repo_root().join("install.sh"));
-    Install {
-        cmd,
-        path_prefix: Vec::new(),
-    }
 }
 
 impl Install {

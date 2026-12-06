@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use gg_install_tests::{Canary, Sandbox, install, stderr, which};
+use gg_install_tests::{Canary, Sandbox, stderr, which};
 
 pub const U_NFC: &str = "Caf\u{c9}";
 pub const U_NFD: &str = "cafe\u{301}";
@@ -94,7 +94,7 @@ impl Case {
     }
 
     pub fn run(&self, bin: &Path, app: &Path, check: bool) -> Output {
-        let mut run = install();
+        let mut run = self.sb.install();
         if let Some(shim) = &self.shim {
             run = run.path_prefix(shim);
         }

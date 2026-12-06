@@ -1,29 +1,49 @@
-//! Overlap checks on real Darwin volumes made with hdiutil, which run only on
-//! macOS; elsewhere each test returns at once.
+//! Overlap checks on real Darwin volumes made with hdiutil. The real-volume
+//! tests exist only on macOS; the shimmed S16_MIXED test runs everywhere.
 #![cfg(unix)]
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use gg_install_tests::{Sandbox, stderr, which};
+#[cfg(target_os = "macos")]
+use std::{
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+};
+
+#[cfg(target_os = "macos")]
+use gg_install_tests::{Sandbox, stderr};
 
 mod common;
 use common::*;
 
+/// Tests that attach disk images hold this lock, so they run one at a time as
+/// the shell harness ran them: one green run does not show that concurrent
+/// `hdiutil create` and `attach` calls are reliable.
+static HDIUTIL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    HDIUTIL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[test]
 fn s16_mixed_insensitive_mount_inside_case_sensitive_root() {
+    let _serial = serial();
     let c = Case::new().darwin(&[("df", DF_MIXED), ("diskutil", DISKUTIL_MIXED)]);
     // On macOS the case-sensitive root is a real case-sensitive volume.
-    let volume = darwin_tools().then(|| Volume::mount(&c.sb, "s16mix", "Case-sensitive APFS"));
-    let root = match &volume {
-        Some(v) => v.path.join("s16-mix-cs"),
-        None => c.p("s16-mix-cs"),
-    };
+    #[cfg(target_os = "macos")]
+    let volume = Volume::mount(&c.sb, "s16mix", "Case-sensitive APFS");
+    #[cfg(target_os = "macos")]
+    let root = volume.path.join("s16-mix-cs");
+    #[cfg(not(target_os = "macos"))]
+    let root = c.p("s16-mix-cs");
     fs::create_dir_all(root.join("CaseProbe")).unwrap();
-    if root.join("caseprobe").is_dir() {
-        return;
-    }
+    assert!(
+        !root.join("caseprobe").is_dir(),
+        "the S16_MIXED root {} is not case-sensitive",
+        root.display()
+    );
     fs::create_dir_all(root.join("MountCI")).unwrap();
     let mut errors = Vec::new();
     errors.extend(
@@ -50,15 +70,15 @@ fn s16_mixed_insensitive_mount_inside_case_sensitive_root() {
     );
 }
 
-fn darwin_tools() -> bool {
-    cfg!(target_os = "macos") && which("hdiutil").is_some()
-}
-
-/// A disk image attached at `path`, detached when dropped.
+/// A disk image attached at `path`, detached when dropped (a failed assertion
+/// included). `watcher` detaches it if the test process is killed instead.
+#[cfg(target_os = "macos")]
 struct Volume {
     path: PathBuf,
+    watcher: Child,
 }
 
+#[cfg(target_os = "macos")]
 impl Volume {
     fn mount(sb: &Sandbox, tag: &str, fs_name: &str) -> Self {
         let mnt = sb.path(format!("darwin-mnt-{tag}"));
@@ -103,16 +123,49 @@ impl Volume {
         }
         Ok(Self {
             path: mnt.to_path_buf(),
+            watcher: detach_after_exit(mnt),
         })
     }
 }
 
+/// Starts a shell, in its own process group so Ctrl-C does not reach it, that
+/// waits for this test process to end and then detaches `mnt`. It covers a
+/// kill or interrupt, where `Drop` never runs.
+#[cfg(target_os = "macos")]
+fn detach_after_exit(mnt: &Path) -> Child {
+    Command::new("sh")
+        .args([
+            "-c",
+            "while kill -0 \"$1\" 2>/dev/null; do sleep 1; done; hdiutil detach -force \"$2\" >/dev/null 2>&1",
+            "sh",
+            &std::process::id().to_string(),
+            path_str(mnt),
+        ])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the detach watcher")
+}
+
+#[cfg(target_os = "macos")]
 impl Drop for Volume {
     fn drop(&mut self) {
-        let _ = hdiutil(&["detach", "-force", path_str(&self.path)]);
+        let _ = self.watcher.kill();
+        let _ = self.watcher.wait();
+        let out = hdiutil(&["detach", "-force", path_str(&self.path)]);
+        if !out.status.success() {
+            eprintln!(
+                "warning: hdiutil could not detach {}, which may still be attached: {}",
+                self.path.display(),
+                stderr(&out)
+            );
+        }
     }
 }
 
+#[cfg(target_os = "macos")]
 fn hdiutil(args: &[&str]) -> Output {
     Command::new("hdiutil")
         .args(args)
@@ -120,16 +173,19 @@ fn hdiutil(args: &[&str]) -> Output {
         .expect("start hdiutil")
 }
 
+#[cfg(target_os = "macos")]
 fn path_str(path: &Path) -> &str {
     path.to_str().expect("UTF-8 path")
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn darwin_real_host_case_insensitive_volume() {
     let c = Case::new();
-    if !darwin_tools() || !host_case_insensitive(&c) {
-        return;
-    }
+    assert!(
+        host_case_insensitive(&c),
+        "the temporary folder is on a case-sensitive volume; this test needs the default case-insensitive macOS host"
+    );
     let t = |s: String| c.p(&s);
     let accepted = c.accepted(&c.p("DarwinHostCase/Bin"), &c.p("darwinhostcase/bin"))
         || c.accepted(
@@ -150,11 +206,10 @@ fn darwin_real_host_case_insensitive_volume() {
 }
 
 /// The three checks the shell harness ran on each real case-sensitive volume.
+#[cfg(target_os = "macos")]
 fn real_volume(tag: &str, fs_name: &str) {
+    let _serial = serial();
     let c = Case::new();
-    if !darwin_tools() {
-        return;
-    }
     let v = Volume::mount(&c.sb, tag, fs_name);
     let sub = v.path.join("sub");
     let probe = v.path.join("fs-probe");
@@ -192,6 +247,7 @@ fn real_volume(tag: &str, fs_name: &str) {
 
 /// Whether the kernel folds the TN1150 pairs on this volume, and whether
 /// install.sh agrees.
+#[cfg(target_os = "macos")]
 fn real_volume_unicode(c: &Case, v: &Volume, tag: &str, fs_name: &str) {
     let sub = v.path.join("sub");
     let probe = v.path.join("fs-probe");
@@ -244,6 +300,7 @@ fn real_volume_unicode(c: &Case, v: &Volume, tag: &str, fs_name: &str) {
 
 /// On a case-insensitive host, the mount point's own case does not change the
 /// case-sensitive rules inside it.
+#[cfg(target_os = "macos")]
 fn real_volume_host_mix(c: &Case, v: &Volume, tag: &str, fs_name: &str) {
     let sub = v.path.join("sub");
     let parent = v.path.parent().unwrap();
@@ -257,22 +314,24 @@ fn real_volume_host_mix(c: &Case, v: &Volume, tag: &str, fs_name: &str) {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn darwin_real_case_sensitive_apfs_volume() {
     real_volume("apfs", "Case-sensitive APFS");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn darwin_real_case_sensitive_hfs_volume() {
     real_volume("hfsx", "Case-sensitive HFS+");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
+#[ignore = "hosted macOS runners refuse a disk image attached inside another (hdiutil: attach failed - Permission denied); run with --ignored on a Mac that allows it"]
 fn darwin_real_nested_insensitive_mount_in_case_sensitive_volume() {
+    let _serial = serial();
     let c = Case::new();
-    if !darwin_tools() {
-        return;
-    }
     let outer = Volume::mount(&c.sb, "apfs", "Case-sensitive APFS");
     let inner_mnt = outer.path.join("MountCI");
     fs::create_dir_all(&inner_mnt).unwrap();
@@ -290,11 +349,7 @@ fn darwin_real_nested_insensitive_mount_in_case_sensitive_volume() {
         }
     });
     let Some((fs_name, _inner)) = inner else {
-        let _ = fs::remove_dir(&inner_mnt);
-        println!(
-            "  SKIP: real Darwin nested DMG-in-DMG CI-in-CS attach unavailable on host: {log}"
-        );
-        return;
+        panic!("real Darwin nested DMG-in-DMG CI-in-CS attach failed: {log}");
     };
     let err = c
         .check(&inner_mnt.join("Foo"), &outer.path.join("mountci/Foo"))
