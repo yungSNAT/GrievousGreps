@@ -10,6 +10,8 @@ interface Member {
   /** A partial method's declaration and implementation are one method, linked at its body. */
   partial?: boolean;
   body?: boolean;
+  /** Type parameter count and each parameter's modifiers and type as written: an override or `new` method repeats them. */
+  signature?: string;
   /** A field's or property's declared type, by its simple name; "event" for an event. */
   type?: string;
 }
@@ -29,7 +31,9 @@ const named = (node: Node, kind: string) => node.namedChildren.find(child => chi
 const modifiers = (node: Node) => node.namedChildren.filter(child => child.type === "modifier").map(child => child.text);
 const field = (node: Node, name: string) => node.childForFieldName(name)?.text;
 const typeKey = (space: string, name: string, arity: number) => `${space}.${name}\`${arity}`;
-const identifier = (name: string) => name.replace(/^@/, "");
+// C# holds 2 identifiers the same after `@` and Unicode escapes, so every comparison reads them decoded.
+const identifier = (name: string) => name.replace(/^@/, "")
+  .replace(/\\u([\da-fA-F]{4})|\\U(000[\da-fA-F]{5}|0010[\da-fA-F]{4})/g, (_, short, long) => String.fromCodePoint(parseInt(short ?? long, 16)));
 const simpleType = (type: string | undefined) => type?.split(/[<?]/)[0].split(/[.:]/).pop()!.trim();
 const countArguments = (list: Node | null | undefined) => list?.namedChildren.filter(n => !n.isExtra).length ?? 0;
 // Members under `#if` count in every configuration, so a conditional declaration still hides a base method.
@@ -100,25 +104,31 @@ export function csharpClasses(
       // `private protected` and `internal` reach a derived class in the same assembly, as a same-namespace base nearly always is.
       const inheritable = mods.some(m => m === "public" || m === "protected" || m === "internal");
       if (member.type !== "method_declaration") {
+        // An explicit interface implementation is no member by its simple name, so it neither hides nor is invoked.
+        if (named(member, "explicit_interface_specifier")) continue;
         const event = member.type === "event_field_declaration" || member.type === "event_declaration";
         const declaration = named(member, "variable_declaration");
         // A nested type is not invoked by a call, so a nested delegate's return type says nothing.
         const type = event ? "event" : member.type === "delegate_declaration" ? undefined : simpleType(field(declaration ?? member, "type"));
         const name = field(member, "name");
         if (name) members.push({ name: identifier(name), inheritable, type });
-        for (const v of declaration?.namedChildren.filter(n => n.type === "variable_declarator") ?? []) {
+        for (const v of declaration?.namedChildren.filter(n => n.type === "variable_declarator" && n.childForFieldName("name")) ?? []) {
           members.push({ name: identifier(field(v, "name")!), inheritable, type });
         }
         continue;
       }
       const parameters = member.childForFieldName("parameters")!;
       const fixed = parameters.namedChildren.filter(p => p.type === "parameter");
-      const variadic = parameters.children.some(p => p.type === "params");
+      const variadic = parameters.children.findIndex(p => p.type === "params");
       // An explicit interface implementation is no member by its simple name, though its calls are read.
       if (!named(member, "explicit_interface_specifier")) members.push({
         name: identifier(member.childForFieldName("name")!.text), id: ids.get(member.startIndex)!,
         required: fixed.filter(p => !p.children.some(c => c.type === "=")).length,
-        maximum: variadic ? undefined : fixed.length,
+        maximum: variadic < 0 ? fixed.length : undefined,
+        signature: [
+          countArguments(named(member, "type_parameter_list")), ...fixed.map(p => [...modifiers(p), field(p, "type")].join(" ")),
+          variadic < 0 ? "" : `params ${parameters.children[variadic + 1].text}`,
+        ].join(),
         inheritable, partial: mods.includes("partial"), body: !!member.childForFieldName("body"),
       });
       if (mods.includes("static")) continue;
@@ -187,7 +197,8 @@ export type CsharpCall = { kind: "method"; target: string } | { kind: "local" } 
  * chain, or no method because a local function or a delegate-typed member of that name is what is invoked.
  * null leaves the call to the name lookup, and is the answer to everything else, including a name
  * the chain does not declare: a part, base or import the index does not hold may declare it.
- * Arguments are counted, not typed: a method is chosen only when one alone accepts that many.
+ * Arguments are counted, not typed: a method is chosen only when one alone on the whole chain accepts that many,
+ * counting an override or `new` method with the signature of a base method as that method. Ambiguous calls stay unresolved.
  */
 export function csharpMethod(index: CsharpIndex, call: RawEdge): CsharpCall {
   if (call.recvType === undefined) return { kind: "local" };
@@ -196,23 +207,29 @@ export function csharpMethod(index: CsharpIndex, call: RawEdge): CsharpCall {
   // The caller's own declaration is its class, even when another project repeats the key.
   let parts = self.partial ? oneClass(index, self.key) : [self];
   const visited = new Set<string>();
+  let chosen: Member | undefined;
   for (let own = true; parts && !visited.has(parts[0].key); own = false) {
     visited.add(parts[0].key);
     // C# passes over inaccessible members and inapplicable methods before preferring the most derived class.
     const found = parts.flatMap(p => p.byName.get(name) ?? []).filter(m => own || m.inheritable);
     const values = found.filter(m => !m.id);
     // Only a delegate-typed field, property or event is invoked by the call; another type hides nothing.
-    if (values.length) return values.every(m => m.type === "event" || index.delegates.has(m.type!)) ? { kind: "delegate" } : null;
+    // A method found nearer hides them.
+    if (values.length && !chosen) return values.every(m => m.type === "event" || index.delegates.has(m.type!)) ? { kind: "delegate" } : null;
     const count = call.argCount!;
     const matches = found.filter(m => count >= m.required! && (m.maximum === undefined || count <= m.maximum));
     const bodies = matches.every(m => m.partial) ? matches.filter(m => m.body) : matches;
-    // Several that take the count need argument types to choose, which the name lookup decides instead.
-    if (matches.length) return bodies.length === 1 ? { kind: "method", target: bodies[0].id! } : null;
+    // Overloads that take the count need argument types to choose, here or on a base: C# takes the nearest
+    // one that the types fit, which may be a base's. The name lookup decides instead.
+    if (chosen ? matches.some(m => m.signature !== chosen!.signature) : bodies.length > 1) return null;
+    chosen ??= bodies[0];
     // Usually one part names the base; parts naming different ones are not read.
     const bases = new Set(parts.map(p => p.base));
     bases.delete(undefined);
     const [base] = bases;
     parts = bases.size === 1 && base ? oneClass(index, base) : undefined;
+    // A base name 2 classes declare could be either, so neither's methods are known.
+    if (!parts && base && index.byKey.has(base)) return null;
   }
-  return null;
+  return chosen ? { kind: "method", target: chosen.id! } : null;
 }

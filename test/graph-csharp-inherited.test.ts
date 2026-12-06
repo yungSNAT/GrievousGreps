@@ -409,6 +409,7 @@ local function under #if | Web/C.cs#Run -> none
 Web/B.cs: namespace App.Web; class B { protected void Describe() {} }
 Other/X.cs: namespace Other; class X { void Describe() {} }
 Web/C.cs: namespace App.Web; class C : B { void Run() {\n#if A\nvoid Describe() {}\n#endif\nDescribe(); } }
+
 field of another type named as a base method | Web/D6.cs#Run -> Web/B6.cs#Describe
 Web/B6.cs: namespace App.Web; class B6 { protected void Describe() {} }
 Web/D6.cs: namespace App.Web; class D6 : B6 { new int Describe; void Run() { Describe(); } }
@@ -419,6 +420,13 @@ Web/Ev.cs: namespace App.Web; class A2 { protected void Note() {} } class B2 : A
 nested delegate type named as a base method | Web/D7.cs#Run -> Web/B7.cs#Describe
 Web/B7.cs: namespace App.Web; class B7 { protected void Describe() {} }
 Web/D7.cs: namespace App.Web; class D7 : B7 { new delegate System.Action Describe(); void Run() { Describe(); } }
+
+explicit interface property named as a base method | Web/D.cs#M -> Web/B.cs#Describe
+Web/B.cs: namespace App.Web; class B { protected void Describe() {} }
+Web/D.cs: namespace App.Web; interface I { System.Action Describe { get; } } class D : B, I { System.Action I.Describe => null; void M() { Describe(); } }
+
+explicit interface event beside the class's own method | Web/D.cs#M -> Web/D.cs#Changed
+Web/D.cs: namespace App.Web; interface I { event System.Action Changed; } class D : I { event System.Action I.Changed { add { } remove { } } void Changed() { } void M() { Changed(); } }
 `;
   for (const block of cases.trim().split(/\n\s*\n/)) {
     const [head, ...files] = block.split(/\r?\n/);
@@ -481,6 +489,10 @@ test("A C# call whose name the method also uses another way keeps the name looku
 : B { object M(int[] xs) => from Describe in xs select 1 into y select Describe(); }
 : B { object M(object[] xs) => from Describe i in xs select Describe(); }
 : B { new int[] Describe; object M() => from x in Describe select Describe(); }
+: B { void M() { System.Action \u0044escribe = null; Describe(); } }
+: B { void M(System.Action \U00000044escribe) { Describe(); } }
+: B { void M() { System.Action @Describe = null; Describe(); } }
+: B { void M(object o) { switch (o) { case int n when Try(out var Describe): Describe(); break; } } }
 : B { void M() { { System.Action Describe = null; } Describe(); } }
 : B { void M() { Log(nameof(Describe)); Describe(); } }
 : B { void M() { Run(Describe); Describe(); } }`;
@@ -496,6 +508,48 @@ test("A C# call whose name the method also uses another way keeps the name looku
     assert.ok(extractGeneric("Web/D.cs", `namespace App.Web; class D ${rest}`, "c_sharp").rawEdges.some(e => e.csharpClass), rest);
     assert.deepEqual(call(rest, true), [], rest);
     assert.deepEqual(call(rest, false), ["Web/B.cs#Describe"], rest);
+  }
+});
+
+test("A C# call that overloads on the chain or 2 same-named bases leave open stays unresolved", async () => {
+  await warmGenericGrammars(["c_sharp"]);
+  const answers = (sources: Record<string, string>) => {
+    resolveAll(sources);
+    const raw = Object.entries(sources).flatMap(([path, source]) => extractGeneric(path, source, "c_sharp").rawEdges);
+    const index = indexCsharpClasses(raw);
+    return raw.filter(e => e.viaMember && e.name === "M").map(e => csharpMethod(index, e));
+  };
+  // Base method, derived method of the same name and count, call, and what C# calls by the language rules (not compiled).
+  for (const [base, derived, call, compiler] of [
+    ["void M(int x) {}", "void M(object x) {}", "M(5)", "D.M(object)"],
+    ["void M(object x) {}", "void M(int x) {}", "M(\"s\")", "B.M(object)"],
+    ["void M(object x) {}", "void M(int x) {}", "M(5)", "D.M(int)"],
+    ["void M() {}", "T M<T>() => default;", "M()", "B.M()"],
+    ["void M(int x) {}", "void M(ref int x) {}", "M(x)", "B.M(int)"],
+  ]) {
+    const sources = {
+      "Web/B.cs": `namespace App.Web; class B { protected ${base} }`,
+      "Web/D.cs": `namespace App.Web; class D : B { ${derived} void Run(int x) { ${call}; } }`,
+    };
+    assert.deepEqual(answers(sources), [null], `${derived} with ${base}: C# calls ${compiler}`);
+  }
+  // An override or a `new` method repeats the base's signature, so the nearest is taken.
+  assert.deepEqual(answers({
+    "Web/B.cs": "namespace App.Web; class B { protected virtual void M(int x) {} }",
+    "Web/D.cs": "namespace App.Web; class D : B { protected override void M(int x) {} void Run() { M(5); } }",
+  }), [{ kind: "method", target: "Web/D.cs#M" }]);
+  // A method found nearer hides a base field of the name.
+  assert.deepEqual(answers({
+    "Web/B.cs": "namespace App.Web; class B { protected System.Action M; }",
+    "Web/D.cs": "namespace App.Web; class D : B { void M(int x) {} void Run() { M(5); } }",
+  }), [{ kind: "method", target: "Web/D.cs#M" }]);
+  // 2 projects declare the base: either may be the one compiled, so neither is read, also past a method found nearer.
+  for (const own of ["", "void M(int x) {}"]) {
+    assert.deepEqual(answers({
+      "One/B.cs": "namespace App.Web; class B { protected void M(int x) {} }",
+      "Two/B.cs": "namespace App.Web; class B { protected void M(string x) {} }",
+      "One/D.cs": `namespace App.Web; class D : B { ${own} void Run() { M(5); } }`,
+    }), [null], own);
   }
 });
 
@@ -516,6 +570,9 @@ test("C# class indexing respects the namespace and supported base syntax", async
     "namespace App; class C : Base<> {}",
   ]) assert.equal(shapes(source)[0].base, null, source);
   assert.equal(shapes("namespace App; class C {}")[0].base, undefined);
+  for (const source of ["class D { var (a, b) = (1, 2); }", "class D { int (a, b); }", "class D { event System.Action (a, b); }"]) {
+    assert.ok(extractGeneric("Input.cs", source, "c_sharp").nodes.some(n => n.kind === "class" && n.name === "D"), source);
+  }
   // An alias that does not name the base leaves it readable.
   assert.equal(shapes("using Json = System.Text.Json.JsonSerializer; namespace App; class C : Base {}")[0].base, "App.Base`0");
   // C# looks in the class chain before a `using static` import, so the call is read.
