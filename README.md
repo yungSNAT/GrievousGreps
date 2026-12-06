@@ -34,7 +34,9 @@ Check your environment first without changing anything (`--check`), or force a b
 curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/yungSNAT/GrievousGreps/main/install.sh | sh -s -- --check
 ```
 
-Once a GitHub release is published, `install.sh` verifies the release archive's SHA-256 checksum and archive entries (rejecting absolute paths, `..` traversal and non-regular entries) and runs `--version` before replacing any existing files. Until the first GitHub release is published, `install.sh` falls back to cloning and building from source with `npm ci --ignore-scripts` and `npm run build` (`--release-only` disables that fallback).
+Once a GitHub release is published, `install.sh` installs its archive for your platform: Linux (x86_64 or aarch64, static musl binaries) or macOS (x86_64 or Apple silicon). Each archive holds the Node bundle and the `gg-docs` binary `trail docs` runs, built from the same commit. Before replacing any existing files, `install.sh` checks the archive's SHA-256 against the release's `SHA256SUMS`, rejects absolute paths, `..` traversal and non-regular entries, runs `trail --version` and `graft --version`, and requires each `gg-*` binary to report the same version as `trail`; if any check or step fails, the previous install stays in place. Updating is running the same command again. Until the first GitHub release is published, `install.sh` falls back to cloning and building from source with `npm ci --ignore-scripts` and `npm run build`, and builds `gg-docs` too when `cargo` is available (`--release-only` disables that fallback).
+
+What is not verified: `install.sh` does not check the release's build provenance or SBOM attestations, the macOS binaries are not notarised and the Windows binary is not signed. To check provenance yourself, download the archive and run `gh attestation verify grievousgreps-<target>.tar.gz --repo yungSNAT/GrievousGreps`. Windows has an archive (`grievousgreps-x86_64-pc-windows-msvc.tar.gz`) but no install script: check it with `Get-FileHash` against `SHA256SUMS`, unpack it with `tar -xzf` and run `node <folder>\dist\bin\trail.js`.
 
 GrievousGreps has no npm package yet, so building from source with `install.sh` needs Node 22.3 or later, `npm` and `git`: it installs dependencies with `npm ci --ignore-scripts` and copies the bundled prebuilt `.wasm` grammars, so no C++ toolchain is needed.
 
@@ -120,13 +122,13 @@ trail docs search claim lapse --json           # the same as JSON, for scripts
 
 It searches the enclosing git checkout unless you pass `--root`, skips what `.gitignore` ignores, and before every answer re-reads each file whose size or modification time has changed, so its answers follow your edits. `get` reads files up to 4 MiB, the index's limit. The index is one file per folder under `~/.trail/docs`, or `$TRAIL_HOME/docs`. It makes no network request.
 
-The search runs in `gg-docs`, a Rust program in `rust/gg-docs`. No release of it exists yet, so build it once in your checkout, which needs a Rust toolchain:
+The search runs in `gg-docs`, a Rust program in `rust/gg-docs`. A release archive carries it in its `bin/` folder. In a checkout, build it into `bin/` after `npm run build`, which needs a Rust toolchain:
 
 ```bash
-cargo build --release --locked --manifest-path rust/gg-docs/Cargo.toml
+npm run build:native
 ```
 
-`trail docs` uses the first of these that exists: the file `TRAIL_DOCS_BIN` names; a release binary at `rust/gg-docs/prebuilt/<version>/<target>/`, for `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-musl`; and `rust/gg-docs/target/release/`. A `--json` answer carries a `protocol` number, and the CLI refuses a binary that speaks another.
+`trail docs` runs the file `TRAIL_DOCS_BIN` names, unchecked, for development; otherwise `bin/gg-docs` in its own install, and only when that binary reports the same version as `trail --version`, commit included, so a binary from another build is refused rather than run. It never runs a `gg-docs` found only on your `PATH`. A `--json` answer carries a `protocol` number, and the CLI refuses a binary that speaks another.
 
 ## Measured recall
 

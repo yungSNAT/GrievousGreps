@@ -1320,7 +1320,7 @@ registerDiscoverCommands({
 });
 
 // `trail docs`: ranked search over the repository's Markdown and text, answered
-// by the gg-docs binary (src/docs/docs-cli.ts says how it is found). Apart from
+// by the gg-docs binary (src/util/gg-binary.ts says how it is found). Apart from
 // the graph: `ask` and the MCP tools are unchanged.
 const docs = grouped(program.command("docs"), GROUP.find).description(
   "Ranked search over the repository's Markdown and text, refreshed before every answer ($0, no LLM)",
@@ -1329,7 +1329,7 @@ const DOCS_ROOT = ["--root <dir>", "folder to search (default: the enclosing git
 
 async function docsAction(c: DocsCommand, root: string | undefined): Promise<void> {
   const { runDocs } = await import("./docs/docs-cli.js");
-  process.exitCode = runDocs(c, { root, pkgRoot: dirname(resolvePackageJsonPath(import.meta.url)) });
+  process.exitCode = runDocs(c, { root, pkgRoot: dirname(resolvePackageJsonPath(import.meta.url)), version: versionLine(import.meta.url) });
 }
 
 docs

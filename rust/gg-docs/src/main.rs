@@ -14,7 +14,9 @@ const PROTOCOL: u32 = 1;
 
 /// Ranked search over a folder's Markdown, refreshed before every query.
 #[derive(Parser)]
-#[command(version)]
+// A release build reports the `trail --version` it was built with (scripts/build-native.mjs), which
+// trail checks before running it; a plain cargo build reports the crate version.
+#[command(version = option_env!("GG_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))]
 struct Cli {
     /// Folder to search.
     #[arg(long, default_value = ".", global = true)]

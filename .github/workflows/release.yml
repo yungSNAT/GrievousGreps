@@ -1,0 +1,242 @@
+name: Release
+
+# One archive per target: the Node bundle with the gg-* binaries trail runs, built
+# from one commit on that target's own runner, unpacked and run there before
+# anything is staged. A v* tag also attests the archives and uploads them to the
+# tag's release, or to a new draft release for the tag when it has none. A manual
+# run, or a pull request that changes how the archives are built, is a dry run: it
+# uploads workflow artefacts only. Nothing here creates a tag, and builds restore
+# no cache, so nothing another workflow cached reaches an archive.
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/build-native.mjs
+      - rust/gg-docs/Cargo.lock
+      - rust/gg-docs/rust-toolchain.toml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tag is this package's version, on main
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if [ "${TAG}" != "v${version}" ]; then
+            echo "::error::Tag ${TAG} is not v${version}, the version in package.json."
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" FETCH_HEAD; then
+            echo "::error::${GITHUB_SHA} is not on main."
+            exit 1
+          fi
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: qualify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      ASSET: grievousgreps-${{ matrix.target }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install musl
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      # rustup installs the toolchain pinned in rust/gg-docs/rust-toolchain.toml.
+      - name: Install the toolchain
+        working-directory: rust/gg-docs
+        run: |
+          rustup toolchain install
+          rustup target add "${TARGET}"
+      - name: Install and build
+        run: bash scripts/ci-install.sh
+      - name: Build the gg-* binaries
+        run: |
+          if [ "${RUNNER_OS}" = Linux ]; then export TARGET_CC=musl-gcc; fi
+          node scripts/build-native.mjs --target "${TARGET}"
+      - name: Stage the archive
+        run: |
+          npm prune --omit=dev --ignore-scripts
+          mkdir -p "stage/${ASSET}"
+          # The package's files list, its manifest and production dependencies, and bin/.
+          # -p keeps modification times, which trail --version reads to name its commit.
+          cp -Rp dist models scripts README.md LICENSE package.json node_modules bin "stage/${ASSET}/"
+          # install.sh accepts only files and folders: npm's command links are not needed.
+          rm -rf "stage/${ASSET}/node_modules/.bin"
+          if [ -n "$(find stage -type l)" ]; then
+            find stage -type l
+            echo "::error::The archive would hold links, which install.sh refuses."
+            exit 1
+          fi
+          tar -C stage -czf "${ASSET}.tar.gz" "${ASSET}"
+      - name: Unpack the archive and run it here
+        run: |
+          mkdir unpacked
+          tar -xzf "${ASSET}.tar.gz" -C unpacked
+          root="unpacked/${ASSET}"
+          exe=""
+          if [ "${RUNNER_OS}" = Windows ]; then exe=".exe"; fi
+          trail_version="$(node "${root}/dist/bin/trail.js" --version)"
+          echo "trail ${trail_version}"
+          echo "${trail_version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\+gg\.[0-9a-f]{12}$'
+          docs_version="$("${root}/bin/gg-docs${exe}" --version)"
+          echo "${docs_version}"
+          test "${docs_version}" = "gg-docs ${trail_version}"
+          if [ "${RUNNER_OS}" = Linux ]; then file "${root}/bin/gg-docs" | grep -Eq 'static(ally linked|-pie linked)'; fi
+          mkdir -p fixture/notes
+          printf '# Claims\n\nA claim lapses after four hours.\n' > fixture/notes/claims.md
+          TRAIL_HOME="${RUNNER_TEMP}/trail-home" DO_NOT_TRACK=1 \
+            node "${root}/dist/bin/trail.js" docs search claim lapses --root fixture | tee search.txt
+          grep -q '^notes/claims\.md:1' search.txt
+          ls -l "${ASSET}.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.target }}
+          path: ${{ env.ASSET }}.tar.gz
+          if-no-files-found: error
+
+  # Checksums and SBOMs for every archive. Nothing is attested or published here.
+  stage:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: release
+      - name: Write the SBOMs
+        run: |
+          npm sbom --package-lock-only --omit=dev --sbom-format=cyclonedx > release/grievousgreps-npm.cdx.json
+          cd rust/gg-docs
+          rustup toolchain install
+          cargo install cargo-cyclonedx --locked --version 0.5.10
+          cargo cyclonedx --format json --override-filename gg-docs-sbom
+          cp gg-docs-sbom.json ../../release/gg-docs.cdx.json
+      - name: Write SHA256SUMS
+        run: |
+          test "$(find release -name 'grievousgreps-*.tar.gz' | wc -l)" -eq 5
+          (cd release && sha256sum -- * > ../SHA256SUMS) && mv SHA256SUMS release/
+          cat release/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staged-release
+          path: release/
+          if-no-files-found: error
+
+  attest:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: stage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staged-release
+          path: release
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*.tar.gz
+      - name: Attest the npm SBOM to each archive
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: release/*.tar.gz
+          sbom-path: release/grievousgreps-npm.cdx.json
+      - name: Attest the gg-docs SBOM to each archive
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: release/*.tar.gz
+          sbom-path: release/gg-docs.cdx.json
+
+  # The only job that can write to the repository: it uploads, and never tags.
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: release-publish
+    permissions:
+      contents: write
+    steps:
+      - name: Check the tag still names the built commit
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # An annotated tag lists its commit on the peeled ^{} line.
+          refs="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}" "refs/tags/${TAG}" "refs/tags/${TAG}^{}")"
+          tagged="$(printf '%s\n' "${refs}" | awk '$2 ~ /\^\{\}$/ {peeled = $1} NR == 1 {first = $1} END {print (peeled != "" ? peeled : first)}')"
+          if [ "${tagged}" != "${GITHUB_SHA}" ]; then
+            echo "::error::Tag ${TAG} now names ${tagged}, not ${GITHUB_SHA}."
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staged-release
+          path: release
+      - name: Upload to the tag's release, or to a new draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release/* --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "${TAG}" release/* --repo "${GITHUB_REPOSITORY}" --draft --verify-tag \
+              --title "GrievousGreps ${TAG}" \
+              --notes "See CHANGELOG.md. Check an archive with: sha256sum -c SHA256SUMS --ignore-missing, then gh attestation verify <archive> --repo ${GITHUB_REPOSITORY}."
+          fi

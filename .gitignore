@@ -40,3 +40,6 @@ coverage-*.lcov
 
 # Module copies the Rust parity recorders load; deleted after each run.
 src/blast/.parity-*
+
+# The gg-* binaries `npm run build:native` writes; a release archive carries its own.
+/bin/

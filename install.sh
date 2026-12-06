@@ -4,9 +4,11 @@
 #
 # When a GitHub release is published (or GG_VERSION / GG_DOWNLOAD_URL names one), this script
 # verifies the archive's SHA-256 checksum and archive entries (no absolute paths, ".." components
-# or non-regular entries) and smoke-tests the extracted command before replacing any existing files.
+# or non-regular entries) and smoke-tests the extracted commands, and that each gg-* binary reports
+# the same version as trail, before replacing any existing files.
 # When GitHub has no published release yet, it falls back to building from source with git and
-# Node >= 22.3.0 unless --release-only / GG_INSTALL_METHOD=release is set.
+# Node >= 22.3.0 unless --release-only / GG_INSTALL_METHOD=release is set; with cargo available, a
+# source install also builds the gg-* binaries.
 #
 # Options:
 #   -h, --help          Show this help and exit
@@ -1195,7 +1197,8 @@ EOF
 		mkdir -p -- "$STAGE_BIN_DIR"
 		rm -rf -- "$STAGING_APP" "$OLD_APP"
 
-		cp -RP -- "$src_bundle" "$STAGING_APP" || fail "could not stage bundle in $STAGING_APP; nothing was installed."
+		# -p keeps modification times: trail --version names its commit only while dist/build-commit.txt is not older than its code.
+		cp -RPp -- "$src_bundle" "$STAGING_APP" || fail "could not stage bundle in $STAGING_APP; nothing was installed."
 		write_wrapper "$STAGE_BIN_DIR/trail" "$APP_DIR/dist/bin/trail.js"
 		write_wrapper "$STAGE_BIN_DIR/graft" "$APP_DIR/dist/bin/graft.js"
 
@@ -1246,10 +1249,16 @@ EOF
 	verify_staged_bundle() {
 		bundle_dir="$1"
 		label="$2"
-		node "$bundle_dir/dist/bin/trail.js" --version </dev/null >/dev/null 2>&1 ||
+		trail_ver=$(node "$bundle_dir/dist/bin/trail.js" --version </dev/null 2>/dev/null) ||
 			fail "$label trail failed --version smoke check; nothing was installed."
 		node "$bundle_dir/dist/bin/graft.js" --version </dev/null >/dev/null 2>&1 ||
 			fail "$label graft failed --version smoke check; nothing was installed."
+		# Each gg-* binary must come from the same build as trail, which checks this again before running it.
+		for native in "$bundle_dir"/bin/gg-*; do
+			[ -f "$native" ] || continue
+			[ "$("$native" --version </dev/null 2>/dev/null)" = "${native##*/} $trail_ver" ] ||
+				fail "$label ${native##*/} does not report version $trail_ver; nothing was installed."
+		done
 	}
 
 	verify_installed_commands() {
@@ -1318,6 +1327,13 @@ EOF
 		(cd "$src_dir" && npm ci --ignore-scripts --no-audit --no-fund </dev/null && npm run build </dev/null) || fail "source build failed."
 		[ -f "$src_dir/dist/bin/trail.js" ] && [ -f "$src_dir/dist/bin/graft.js" ] ||
 			fail "source build succeeded without dist/bin/trail.js and dist/bin/graft.js."
+		if cargo --version </dev/null >/dev/null 2>&1; then
+			info "Building the gg-* binaries with cargo..."
+			(cd "$src_dir" && CARGO_TARGET_DIR="$TMP_DIR/cargo-target" npm run build:native </dev/null) ||
+				fail "building the gg-* binaries failed; nothing was installed."
+		else
+			warn "cargo is not available, so 'trail docs' will not work: install a release archive, or rerun with a Rust toolchain."
+		fi
 
 		verify_staged_bundle "$src_dir" "built"
 

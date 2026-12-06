@@ -6,69 +6,18 @@
  * untouched, so the binary's formatter is the only one. A `--json` answer is
  * one object whose `protocol` must equal {@link DOCS_PROTOCOL}, and every call
  * passes `--protocol` too, so a binary speaking another version refuses before
- * it reads anything. Nothing here touches the network: the binary is the one
- * TRAIL_DOCS_BIN names, a prebuilt copy in the checkout or a local cargo build.
+ * it reads anything. Nothing here touches the network: util/gg-binary.ts finds
+ * the binary.
  */
 import { spawnSync } from "../util/program.js";
-import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { brand, tag } from "../brand.js";
 import { checkoutRoot } from "../notes/home.js";
+import { findGgBinary } from "../util/gg-binary.js";
 
 /** The `--json` protocol this CLI reads; gg-docs bumps it on any incompatible change. */
 export const DOCS_PROTOCOL = 1;
-
-/** The prebuilt target for a platform. Other platforms build gg-docs from source. */
-export function docsTarget(platform: string = process.platform, arch: string = process.arch): string | undefined {
-  if (arch !== "x64") return undefined;
-  if (platform === "win32") return "x86_64-pc-windows-msvc";
-  if (platform === "linux") return "x86_64-unknown-linux-musl";
-  return undefined;
-}
-
-/** `rust/gg-docs/VERSION`, when it holds one plain version: it becomes part of a path. */
-function crateVersion(crate: string): string | undefined {
-  try {
-    const version = readFileSync(join(crate, "VERSION"), "utf8").trim();
-    return /^\d+\.\d+\.\d+$/.test(version) ? version : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The gg-docs binary for this checkout, first match wins: TRAIL_DOCS_BIN; a
- * prebuilt copy at `rust/gg-docs/prebuilt/<VERSION>/<target>/`, so a pull that
- * changes VERSION stops using the old one; a `cargo build --release` in the
- * crate. Otherwise what to do about it.
- */
-export function findDocsBinary(
-  pkgRoot: string,
-  env: NodeJS.ProcessEnv = process.env,
-  platform: string = process.platform,
-  arch: string = process.arch,
-): { bin: string } | { error: string } {
-  const named = env.TRAIL_DOCS_BIN;
-  if (named) {
-    return existsSync(named) ? { bin: resolve(named) } : { error: `✗ TRAIL_DOCS_BIN names no file: ${named}` };
-  }
-  const exe = platform === "win32" ? "gg-docs.exe" : "gg-docs";
-  const crate = join(pkgRoot, "rust", "gg-docs");
-  const target = docsTarget(platform, arch);
-  const version = crateVersion(crate);
-  const prebuilt = target && version ? join(crate, "prebuilt", version, target, exe) : undefined;
-  const built = join(crate, "target", "release", exe);
-  for (const bin of [prebuilt, built]) if (bin && existsSync(bin)) return { bin };
-  const lines = [
-    `✗ ${brand()} docs needs the gg-docs binary, and none was found at:`,
-    ...[prebuilt, built].filter((p) => p !== undefined).map((p) => `    ${p}`),
-    `  Build it (needs a Rust toolchain): cargo build --release --locked --manifest-path ${join(crate, "Cargo.toml")}`,
-  ];
-  if (prebuilt) lines.push(`  Or put a gg-docs ${version} binary for ${target} at the first path above.`);
-  lines.push("  Or set TRAIL_DOCS_BIN to a gg-docs binary.");
-  return { error: lines.join("\n") };
-}
 
 /**
  * The folder to search: the one named, else the enclosing git checkout, else
@@ -134,13 +83,13 @@ function badCount(c: DocsCommand): string | undefined {
 }
 
 /** Runs one docs command and returns the exit code: the binary's own, or 1 when it could not answer. */
-export function runDocs(c: DocsCommand, opts: { root?: string; pkgRoot: string }): number {
+export function runDocs(c: DocsCommand, opts: { root?: string; pkgRoot: string; version: string }): number {
   const bad = badCount(c);
   if (bad) {
     console.error(bad);
     return 1;
   }
-  const found = findDocsBinary(opts.pkgRoot);
+  const found = findGgBinary("gg-docs", opts.pkgRoot, opts.version);
   if ("error" in found) {
     console.error(found.error);
     return 1;

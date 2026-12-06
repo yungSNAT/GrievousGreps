@@ -248,3 +248,17 @@ Edited.
         21
     );
 }
+
+#[test]
+fn version_is_the_build_version_trail_checks() {
+    let out = Command::new(env!("CARGO_BIN_EXE_gg-docs"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let want = option_env!("GG_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("gg-docs {want}\n")
+    );
+}
