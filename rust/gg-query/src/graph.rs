@@ -627,12 +627,30 @@ pub fn with_savings(body: &str, saved: Option<&Savings>) -> String {
     )
 }
 
-/// Deterministic approximation of JavaScript's `localeCompare` (case-insensitive primary,
-/// lowercase before uppercase on equal letters, byte tiebreak).
+/// Printable ASCII in the order JavaScript's `localeCompare` (ICU root collation)
+/// sorts it once case is folded: punctuation and symbols, then digits, then letters.
+const ASCII_COLLATION: &[u8] =
+    b" _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// Primary weight of an already lowercased character: its place in
+/// [`ASCII_COLLATION`], or after every ASCII character by code point.
+fn collation_rank(c: char) -> u32 {
+    ASCII_COLLATION
+        .iter()
+        .position(|&b| char::from(b) == c)
+        .map_or(ASCII_COLLATION.len() as u32 + u32::from(c), |i| i as u32)
+}
+
+/// Deterministic approximation of JavaScript's `localeCompare`: ICU's ASCII order
+/// case-insensitively first, lowercase before uppercase on equal letters, byte tiebreak.
 pub fn js_locale_cmp(a: &str, b: &str) -> Ordering {
     let al = a.to_lowercase();
     let bl = b.to_lowercase();
-    match al.cmp(&bl) {
+    match al
+        .chars()
+        .map(collation_rank)
+        .cmp(bl.chars().map(collation_rank))
+    {
         Ordering::Equal => {
             for (ca, cb) in a.chars().zip(b.chars()) {
                 if ca != cb {
