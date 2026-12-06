@@ -229,4 +229,39 @@ describe("private filesystem helpers", () => {
 
     assert.ok(readFileSync(lock, "utf8").startsWith(`${process.pid} `));
   });
+
+  // The second look at an expired lock, taken under the takeover guard, is where a racing process shows
+  // itself. Two processes only meet there by chance, so these replace what the second look finds.
+  for (const [name, change] of [
+    ["replaced by another file", (s: fs.Stats) => ({ ...s, ino: s.ino + 1 })],
+    ["refreshed by its holder", (s: fs.Stats) => ({ ...s, mtimeMs: Date.now() })],
+  ] as const) {
+    test(`withLock leaves an expired lock that was ${name} before the takeover`, () => {
+      const dir = join(root, `raced-${name.split(" ")[0]}`);
+      mkdirSync(dir);
+      const path = join(dir, "state.txt");
+      const lock = `${path}.lock`;
+      writeFileSync(lock, "holder");
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(lock, old, old);
+      const realLstatSync = fs.lstatSync;
+      let looks = 0;
+      const lstat = mock.method(fs, "lstatSync", (...args: Parameters<typeof realLstatSync>) => {
+        const stat = realLstatSync(...args);
+        return args[0] === lock && ++looks === 2 ? change(stat as fs.Stats) : stat;
+      });
+
+      try {
+        syncBuiltinESMExports();
+        assert.deepEqual(withLock(path, () => assert.fail("the lock is not ours"), 0), { ok: false });
+        assert.equal(looks, 2);
+      } finally {
+        lstat.mock.restore();
+        syncBuiltinESMExports();
+      }
+
+      assert.equal(readFileSync(lock, "utf8"), "holder");
+      assert.deepEqual(readdirSync(dir), ["state.txt.lock"], "the takeover guard is released");
+    });
+  }
 });
