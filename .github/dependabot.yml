@@ -61,3 +61,9 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+  - package-ecosystem: cargo
+    directory: /rust/gg-install-tests
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

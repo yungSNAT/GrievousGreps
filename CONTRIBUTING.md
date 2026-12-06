@@ -27,6 +27,7 @@ npx tsc --noEmit -p viewer/tsconfig.json
 npm test
 node --test benchmark/test/tsc-truth.test.mjs
 shellcheck -s sh install.sh scripts/test-install.sh
+(cd rust/gg-install-tests && cargo test)
 sh scripts/test-install.sh
 ```
 

@@ -1,0 +1,15 @@
+[package]
+name = "gg-install-tests"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+description = "Offline tests for install.sh: each case starts the installer under sh in its own temporary workspace"
+
+[dependencies]
+tempfile = "3"
+
+[lints.clippy]
+ref_option = "warn"
+too_many_lines = "warn"
