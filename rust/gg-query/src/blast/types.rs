@@ -71,9 +71,10 @@ pub struct TestReach {
     pub depth: usize,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub changed: bool,
+    pub symbols: Vec<String>,
+    /// After `symbols`, where the TypeScript report spreads it in.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub inferred: bool,
-    pub symbols: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -63,7 +63,10 @@ pub(super) fn group_by_module(
     index: &ModuleIndex,
 ) -> (Vec<ImpactedModule>, Vec<ImpactedModule>) {
     let changed_paths: HashSet<&str> = changed.iter().map(|c| c.path.as_str()).collect();
-    let mut by_key: HashMap<String, ImpactedModule> = HashMap::new();
+    // First-seen order, as the TypeScript `Map` keeps it: modules that tie on size
+    // and label stay in that order after the stable sort below.
+    let mut slot: HashMap<String, usize> = HashMap::new();
+    let mut modules: Vec<ImpactedModule> = Vec::new();
     for hit in impacted {
         if changed_paths.contains(hit.path.as_str()) {
             continue;
@@ -71,22 +74,26 @@ pub(super) fn group_by_module(
         let key = index
             .concept_of(&hit.path)
             .map_or_else(|| dir_label(&hit.path), str::to_string);
-        let mod_entry = by_key.entry(key.clone()).or_insert_with(|| ImpactedModule {
-            label: key.clone(),
-            label_source: LabelSource::Symbol,
-            key,
-            files: Vec::new(),
-            symbols: Vec::new(),
-            from: Vec::new(),
-            owners: None,
+        let at = *slot.entry(key.clone()).or_insert_with(|| {
+            modules.push(ImpactedModule {
+                label: key.clone(),
+                label_source: LabelSource::Symbol,
+                key,
+                files: Vec::new(),
+                symbols: Vec::new(),
+                from: Vec::new(),
+                owners: None,
+            });
+            modules.len() - 1
         });
+        let mod_entry = &mut modules[at];
         mod_entry.symbols.push(hit.clone());
         if !mod_entry.files.contains(&hit.path) {
             mod_entry.files.push(hit.path.clone());
         }
     }
     let (mut prod, mut tests) = (Vec::new(), Vec::new());
-    for mut m in by_key.into_values() {
+    for mut m in modules {
         finalize_module(&mut m, origins, index);
         if is_test_only(&m) {
             tests.push(m);

@@ -814,14 +814,14 @@
     {
       "path": "test/a.test.ts",
       "depth": 2,
-      "inferred": true,
       "symbols": [
         "a",
         "b",
         "c",
         "d",
         "e"
-      ]
+      ],
+      "inferred": true
     },
     {
       "path": "test/b.test.ts",
