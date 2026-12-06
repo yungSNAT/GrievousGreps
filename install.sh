@@ -1483,7 +1483,7 @@ EOF
 		# -o (no-same-owner in GNU tar, bsdtar and BusyBox): files belong to whoever runs this, never to the
 		# archive's owner, even as root; then no file keeps a set-id bit or group or world write.
 		tar -xzof "$archive" -C "$extract_dir" </dev/null || fail "failed to extract $asset; nothing was installed."
-		chmod -R u-s,g-s,go-w -- "$extract_dir" || fail "could not set safe modes on $asset; nothing was installed."
+		chmod -R u-s,g-s,go-w "$extract_dir" || fail "could not set safe modes on $asset; nothing was installed."
 
 		if [ -d "$extract_dir/$chosen_stem" ]; then
 			payload="$extract_dir/$chosen_stem"
