@@ -5,9 +5,10 @@
 > so an agent can check what a change reaches before it edits. Its caller lists are not
 > complete: check a short or empty list with `trail grep`.
 
-Version `0.28.0+gg`, with no npm package: build it from source with `npm ci`, `npm run build`
-and `npm link`, after removing any upstream copy, since both install the `trail` and `graft`
-commands. Node 22.3 or later. MIT, as upstream.
+Version `0.28.0+gg`, released with archives for Linux, macOS and Windows and no npm package:
+on Linux or macOS install it with `install.sh`, or build it from source with `npm ci`,
+`npm run build` and `npm link`, after removing any upstream copy, since both install the
+`trail` and `graft` commands. Node 22.3 or later. MIT, as upstream.
 
 ## Start
 
