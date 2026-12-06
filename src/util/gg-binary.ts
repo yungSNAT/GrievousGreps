@@ -29,7 +29,7 @@ export function findGgBinary(
     "  or in a checkout run: npm run build && npm run build:native (needs a Rust toolchain),",
     `  or set ${variable} to a ${name} binary.`,
   ].join("\n");
-  if (!existsSync(bin)) return { error: `✗ ${brand()} needs ${name}, and ${bin} is not there.\n${fix}` };
+  if (!existsSync(bin)) return { error: `✗ ${brand()} needs ${name}, and ${bin} is missing.\n${fix}` };
   const run = spawnSync(bin, ["--version"], { encoding: "utf8", windowsHide: true });
   const said = run.status === 0 ? run.stdout.trim() : "";
   if (said === `${name} ${version}`) return { bin };

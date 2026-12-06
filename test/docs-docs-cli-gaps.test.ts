@@ -131,7 +131,7 @@ describe("runDocs", () => {
       const r = capture(() => runDocs({ sub: "status" }, { pkgRoot, root: dir, version: "0.0.0" }));
       assert.equal(r.value, 1);
       assert.equal(r.errors.length, 1);
-      assert.match(r.errors[0], /needs gg-docs, and .* is not there/);
+      assert.match(r.errors[0], /needs gg-docs, and .* is missing/);
       assert.match(r.errors[0], /set TRAIL_DOCS_BIN/);
     });
   });

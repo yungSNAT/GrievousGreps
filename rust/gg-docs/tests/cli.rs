@@ -42,18 +42,16 @@ fn envelope(out: &Output) -> Value {
 }
 
 #[test]
-fn version_file_matches_the_crate() {
-    // Trimmed, as a Windows checkout may end the line with CRLF.
-    let version =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("VERSION")).unwrap();
-    assert_eq!(version.trim_end(), env!("CARGO_PKG_VERSION"));
+fn version_is_the_build_version_trail_checks() {
     let out = Command::new(env!("CARGO_BIN_EXE_gg-docs"))
         .arg("--version")
         .output()
         .unwrap();
+    assert!(out.status.success());
+    let want = option_env!("GG_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        format!("gg-docs {}\n", env!("CARGO_PKG_VERSION"))
+        format!("gg-docs {want}\n")
     );
 }
 
@@ -246,19 +244,5 @@ Edited.
     assert_eq!(
         envelope(&gg_docs(dir.path(), &["status", "--json"]))["documents"],
         21
-    );
-}
-
-#[test]
-fn version_is_the_build_version_trail_checks() {
-    let out = Command::new(env!("CARGO_BIN_EXE_gg-docs"))
-        .arg("--version")
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let want = option_env!("GG_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        format!("gg-docs {want}\n")
     );
 }

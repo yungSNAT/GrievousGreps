@@ -43,7 +43,7 @@ test("findGgBinary: none in bin/ names the path and every fix, and a binary on P
   fake(join(onPath, "gg-docs.exe"), "gg-docs 1.0.0");
   const found = findGgBinary("gg-docs", join(dir, "pkg"), "1.0.0", { PATH: onPath, Path: onPath });
   assert.ok("error" in found);
-  assert.ok(found.error.includes(`gg-docs, and ${join(dir, "pkg", "bin", process.platform === "win32" ? "gg-docs.exe" : "gg-docs")} is not there`), found.error);
+  assert.ok(found.error.includes(`gg-docs, and ${join(dir, "pkg", "bin", process.platform === "win32" ? "gg-docs.exe" : "gg-docs")} is missing`), found.error);
   assert.match(found.error, /install\.sh/);
   assert.match(found.error, /npm run build && npm run build:native/);
   assert.match(found.error, /set TRAIL_DOCS_BIN to a gg-docs binary/);
