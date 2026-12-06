@@ -407,4 +407,6 @@ jobs:
             shellcheck -s sh install.sh scripts/test-install.sh
           fi
       - name: Run offline installer tests
+        env:
+          GG_TEST_SUDO: "1"
         run: sh scripts/test-install.sh

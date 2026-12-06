@@ -1197,7 +1197,9 @@ EOF
 		mkdir -p -- "$STAGE_BIN_DIR"
 		rm -rf -- "$STAGING_APP" "$OLD_APP"
 
-		# -p keeps modification times: trail --version names its commit only while dist/build-commit.txt is not older than its code.
+		# -p keeps modification times: trail --version names its commit only while dist/build-commit.txt is not
+		# older than its code. The owner it keeps is the installer's: this run built the source bundle or
+		# extracted the archive with -o, and extraction stripped set-id and group or world write bits.
 		cp -RPp -- "$src_bundle" "$STAGING_APP" || fail "could not stage bundle in $STAGING_APP; nothing was installed."
 		write_wrapper "$STAGE_BIN_DIR/trail" "$APP_DIR/dist/bin/trail.js"
 		write_wrapper "$STAGE_BIN_DIR/graft" "$APP_DIR/dist/bin/graft.js"
@@ -1472,10 +1474,16 @@ EOF
 		if grep -Eq '^[^-d]' "$tar_verbose"; then
 			fail "archive contains unsupported entry type (only files and directories are allowed); nothing was installed."
 		fi
+		if grep -Eq '^[^ ]*[sStT]' "$tar_verbose"; then
+			fail "archive contains setuid, setgid or sticky entries; nothing was installed."
+		fi
 
 		extract_dir="$TMP_DIR/extract"
 		mkdir -p -- "$extract_dir"
-		tar -xzf "$archive" -C "$extract_dir" </dev/null || fail "failed to extract $asset; nothing was installed."
+		# -o (no-same-owner in GNU tar, bsdtar and BusyBox): files belong to whoever runs this, never to the
+		# archive's owner, even as root; then no file keeps a set-id bit or group or world write.
+		tar -xzof "$archive" -C "$extract_dir" </dev/null || fail "failed to extract $asset; nothing was installed."
+		chmod -R u-s,g-s,go-w -- "$extract_dir" || fail "could not set safe modes on $asset; nothing was installed."
 
 		if [ -d "$extract_dir/$chosen_stem" ]; then
 			payload="$extract_dir/$chosen_stem"

@@ -36,6 +36,16 @@ test("findGgBinary: TRAIL_<NAME>_BIN is taken as named, and a missing one is an 
   });
 });
 
+test("findGgBinary: a relative TRAIL_<NAME>_BIN is refused, so nothing in the working folder runs", (t) => {
+  const dir = scratch(t);
+  fake(join(dir, "pkg", "bin", "gg-docs"), "gg-docs 1.0.0");
+  for (const named of ["gg-docs", join(".", "gg-docs"), join("tools", "gg-docs")]) {
+    assert.deepEqual(findGgBinary("gg-docs", join(dir, "pkg"), "1.0.0", { TRAIL_DOCS_BIN: named }), {
+      error: `✗ TRAIL_DOCS_BIN must be an absolute path: ${named}`,
+    });
+  }
+});
+
 test("findGgBinary: none in bin/ names the path and every fix, and a binary on PATH is not used", (t) => {
   const dir = scratch(t);
   const onPath = join(dir, "path");
@@ -67,7 +77,23 @@ test("findGgBinary: a version mismatch or a failing --version is refused, not ru
   assert.match(stale.error, /npm run build:native/);
   fake(bin, "gg-docs 0.28.0+gg.ba9876543210", 3);
   const failing = findGgBinary("gg-docs", dir, "0.28.0+gg.ba9876543210", {});
-  assert.ok("error" in failing && failing.error.includes('reports "nothing"'), JSON.stringify(failing));
+  assert.ok("error" in failing && failing.error.includes('reports "nothing", but'), JSON.stringify(failing));
+});
+
+test("findGgBinary: a binary that cannot start or hangs is refused with the reason", unix, (t) => {
+  const dir = scratch(t);
+  const bin = fake(join(dir, "bin", "gg-docs"), "gg-docs 1.0.0");
+  chmodSync(bin, 0o644);
+  const denied = findGgBinary("gg-docs", dir, "1.0.0", {});
+  assert.ok("error" in denied && denied.error.includes('reports "nothing" (spawnSync'), JSON.stringify(denied));
+  assert.match(denied.error, /EACCES/);
+  writeFileSync(bin, "#!/bin/sh\nexec sleep 30\n");
+  chmodSync(bin, 0o755);
+  const started = Date.now();
+  const hung = findGgBinary("gg-docs", dir, "1.0.0", {}, "linux", 200);
+  assert.ok(Date.now() - started < 10_000, "the --version probe was not stopped");
+  assert.ok("error" in hung && hung.error.includes('reports "nothing" (spawnSync'), JSON.stringify(hung));
+  assert.match(hung.error, /ETIMEDOUT/);
 });
 
 test("findGgBinary: a real program that is not this build is refused on every platform", (t) => {

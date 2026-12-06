@@ -2,10 +2,10 @@ name: Release
 
 # One archive per target: the Node bundle with the gg-* binaries trail runs, built
 # from one commit on that target's own runner, unpacked and run there before
-# anything is staged. A v* tag also attests the archives and uploads them to the
-# tag's release, or to a new draft release for the tag when it has none. A manual
-# run, or a pull request that changes how the archives are built, is a dry run: it
-# uploads workflow artefacts only. Nothing here creates a tag, and builds restore
+# anything is staged. A pushed v* tag also attests the archives and uploads them to
+# the tag's release, or to a new draft release for the tag when it has none. A
+# manual run (on any ref, a tag included), or a pull request that changes what the
+# archives are built from, is a dry run: it uploads workflow artefacts only. Nothing here creates a tag, and builds restore
 # no cache, so nothing another workflow cached reaches an archive.
 on:
   push:
@@ -14,9 +14,16 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - package.json
+      - package-lock.json
       - scripts/build-native.mjs
+      - scripts/ci-install.sh
+      - scripts/stamp-commit.mjs
+      - src/cli-meta.ts
+      - rust/gg-docs/Cargo.toml
       - rust/gg-docs/Cargo.lock
       - rust/gg-docs/rust-toolchain.toml
+      - rust/gg-docs/src/**
   workflow_dispatch:
 
 permissions:
@@ -174,7 +181,7 @@ jobs:
           if-no-files-found: error
 
   attest:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs: stage
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -204,7 +211,7 @@ jobs:
 
   # The only job that can write to the repository: it uploads, and never tags.
   publish:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs: attest
     runs-on: ubuntu-latest
     timeout-minutes: 15
