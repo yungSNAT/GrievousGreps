@@ -125,10 +125,8 @@ export function csharpClasses(
         name: identifier(member.childForFieldName("name")!.text), id: ids.get(member.startIndex)!,
         required: fixed.filter(p => !p.children.some(c => c.type === "=")).length,
         maximum: variadic < 0 ? fixed.length : undefined,
-        signature: [
-          countArguments(named(member, "type_parameter_list")), ...fixed.map(p => [...modifiers(p), field(p, "type")].join(" ")),
-          variadic < 0 ? "" : `params ${parameters.children[variadic + 1].text}`,
-        ].join(),
+        signature: `${countArguments(named(member, "type_parameter_list"))}|${fixed.map(p => `${modifiers(p)} ${field(p, "type")}`)}|${
+          variadic < 0 ? "" : parameters.children[variadic + 1].text}`,
         inheritable, partial: mods.includes("partial"), body: !!member.childForFieldName("body"),
       });
       if (mods.includes("static")) continue;
