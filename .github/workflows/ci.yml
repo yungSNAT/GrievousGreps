@@ -262,7 +262,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [gg-bench, gg-docs, gg-index, gg-query]
+        crate: [gg-bench, gg-docs, gg-index, gg-install-tests, gg-query]
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
@@ -384,12 +384,14 @@ jobs:
       - name: Exercise every breadth grammar
         run: node --import tsx --test test/generic-node24.test.ts
 
-  # Checked POSIX installer (linted with shellcheck, then run against offline mock releases and git fallback).
+  # Checked POSIX installer: linted with shellcheck, then rust/gg-install-tests
+  # (text guards, options, directory overlaps, real Darwin volumes on macOS) and
+  # the shell harness against offline mock releases and git fallback.
   install-sh:
     name: install.sh (${{ matrix.os }})
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -404,5 +406,19 @@ jobs:
           if [ "$(uname -s)" = "Linux" ] || command -v shellcheck >/dev/null 2>&1; then
             shellcheck -s sh install.sh scripts/test-install.sh
           fi
+      # rustup installs the toolchain pinned in rust/gg-install-tests/rust-toolchain.toml.
+      - name: Install the toolchain
+        working-directory: rust/gg-install-tests
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/gg-install-tests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run the installer's Rust tests
+        working-directory: rust/gg-install-tests
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
       - name: Run offline installer tests
         run: sh scripts/test-install.sh
