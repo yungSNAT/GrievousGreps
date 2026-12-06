@@ -620,7 +620,7 @@ export function resolveEdges(
   for (let e of mounted ? [...rawEdges, ...mounted.edges] : rawEdges) {
     if (e.viaMember && /\.cs$/i.test(e.file)) {
       const call = csharpMethod(csharp, e);
-      if (call) {
+      if (call.kind !== "lookup") {
         if (call.kind === "method") add(e.source, call.target, "calls", byId.get(call.target)!.path === e.file ? "extracted" : "inferred");
         continue;
       }

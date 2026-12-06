@@ -7,10 +7,9 @@ interface Member {
   required?: number;
   maximum?: number;
   inheritable?: boolean;
-  /** A partial method's declaration and implementation are one method, linked at its body. */
-  partial?: boolean;
-  body?: boolean;
-  /** Type parameter count and each parameter's modifiers and type as written: an override or `new` method repeats them. */
+  /** Marked `override` or `new`, so it is the base method of its signature or hides it. */
+  hides?: boolean;
+  /** Each parameter's modifiers and type, kept only when every type is predefined: only then does a spelling name one type. */
   signature?: string;
   /** A field's or property's declared type, by its simple name; "event" for an event. */
   type?: string;
@@ -21,6 +20,8 @@ export interface CsharpClass {
   name: string;
   /** A `delegate` type declaration, recorded so a field or property of that type is known to be invocable. */
   delegate?: boolean;
+  /** An interface declaration: a base list that starts with one has no base class. */
+  interface?: boolean;
   /** Absent without a base list; null when its first entry names no class this lookup can find. */
   base?: string | null;
   partial: boolean;
@@ -36,7 +37,7 @@ const identifier = (name: string) => name.replace(/^@/, "")
   .replace(/\\u([\da-fA-F]{4})|\\U(000[\da-fA-F]{5}|0010[\da-fA-F]{4})/g, (_, short, long) => String.fromCodePoint(parseInt(short ?? long, 16)));
 const simpleType = (type: string | undefined) => type?.split(/[<?]/)[0].split(/[.:]/).pop()!.trim();
 const countArguments = (list: Node | null | undefined) => list?.namedChildren.filter(n => !n.isExtra).length ?? 0;
-// Members under `#if` count in every configuration, so a conditional declaration still hides a base method.
+// Members under `#if` count in every configuration: a conditional field still hides a base method, and a conditional method is one more overload.
 const membersOf = (node: Node | null): Node[] => node?.namedChildren.flatMap(n => n.type.startsWith("preproc_") ? membersOf(n) : [n]) ?? [];
 
 /** The named nodes with no named children under each node: identifiers, lambda parameters, keywords and literals. */
@@ -85,8 +86,13 @@ export function csharpClasses(
   const fileNamespace = spaces[0]?.childForFieldName("name")?.text ?? "";
   const aliases = new Set(root.descendantsOfType("using_directive")
     .filter(n => n.children.some(c => c.type === "=")).map(n => identifier(field(n, "name")!)));
-  for (const decl of root.descendantsOfType("delegate_declaration")) {
-    raw.push({ source: rel, file: rel, relation: "extends", csharpClass: { key: "", name: identifier(field(decl, "name")!), delegate: true, partial: false, members: [] } });
+  for (const decl of root.descendantsOfType(["delegate_declaration", "interface_declaration"])) {
+    const name = identifier(field(decl, "name")!);
+    const delegate = decl.type === "delegate_declaration";
+    const space = namespaceOf(decl, fileNamespace);
+    if (!delegate && space === undefined) continue;
+    const key = delegate ? "" : `${modifiers(decl).includes("file") ? rel : ""}${typeKey(space!, name, countArguments(named(decl, "type_parameter_list")))}`;
+    raw.push({ source: rel, file: rel, relation: "extends", csharpClass: { key, name, delegate, interface: !delegate, partial: false, members: [] } });
   }
   for (const decl of root.descendantsOfType("class_declaration")) {
     const space = namespaceOf(decl, fileNamespace);
@@ -94,7 +100,8 @@ export function csharpClasses(
     // A nested class is not read; calls in it keep the name lookup.
     if (space === undefined || !id) continue;
     const name = identifier(decl.childForFieldName("name")!.text);
-    const key = typeKey(space, name, countArguments(named(decl, "type_parameter_list")));
+    // A `file` type is seen only in its file, where no key names it as a base.
+    const key = `${modifiers(decl).includes("file") ? rel : ""}${typeKey(space, name, countArguments(named(decl, "type_parameter_list")))}`;
     const members: Member[] = [];
     const base = classBase(decl, space, aliases);
     const shape = { key, name, base, members, partial: modifiers(decl).includes("partial") };
@@ -120,14 +127,16 @@ export function csharpClasses(
       const parameters = member.childForFieldName("parameters")!;
       const fixed = parameters.namedChildren.filter(p => p.type === "parameter");
       const variadic = parameters.children.findIndex(p => p.type === "params");
+      const predefined = !named(member, "type_parameter_list") && variadic < 0 && fixed.every(p => p.childForFieldName("type")?.type === "predefined_type");
       // An explicit interface implementation is no member by its simple name, though its calls are read.
       if (!named(member, "explicit_interface_specifier")) members.push({
         name: identifier(member.childForFieldName("name")!.text), id: ids.get(member.startIndex)!,
         required: fixed.filter(p => !p.children.some(c => c.type === "=")).length,
         maximum: variadic < 0 ? fixed.length : undefined,
-        signature: `${countArguments(named(member, "type_parameter_list"))}|${fixed.map(p => `${modifiers(p)} ${field(p, "type")}`)}|${
-          variadic < 0 ? "" : parameters.children[variadic + 1].text}`,
-        inheritable, partial: mods.includes("partial"), body: !!member.childForFieldName("body"),
+        // Everything written before each parameter's name: attributes, modifiers and the type.
+        signature: predefined ? fixed.map(p => p.children.filter(c => c.endIndex <= p.childForFieldName("name")!.startIndex).map(c => c.text).join(" ")).join(",") : undefined,
+        // A method under `#if` may be compiled out, so it hides nothing for certain.
+        hides: !member.parent!.type.startsWith("preproc_") && (mods.includes("override") || mods.includes("new")), inheritable,
       });
       if (mods.includes("static")) continue;
       // Local scopes are not modelled. A name the method or a primary constructor uses other than as a bare call or
@@ -168,10 +177,15 @@ export function indexCsharpClasses(edges: RawEdge[]) {
   const byId = new Map<string, Declaration>();
   const byKey = new Map<string, Declaration[]>();
   const delegates = new Set(["Action", "Func"]);
+  const interfaces = new Set<string>();
   for (const { source, file, csharpClass: shape } of edges) {
     if (!shape) continue;
     if (shape.delegate) {
       delegates.add(shape.name);
+      continue;
+    }
+    if (shape.interface) {
+      interfaces.add(shape.key);
       continue;
     }
     const declaration = { ...shape, id: source, folder: file.slice(0, Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\")) + 1), byName: new Map<string, Member[]>() };
@@ -179,7 +193,7 @@ export function indexCsharpClasses(edges: RawEdge[]) {
     byId.set(source, declaration);
     push(byKey, shape.key, declaration);
   }
-  return { byId, byKey, delegates };
+  return { byId, byKey, delegates, interfaces };
 }
 
 /** A key's declarations when they are one class: a single declaration, or partial parts in one folder. */
@@ -188,46 +202,62 @@ export function oneClass({ byKey }: CsharpIndex, key: string): Declaration[] | u
   return list && (list.length === 1 || list.every(d => d.partial && d.folder === list[0].folder)) ? list : undefined;
 }
 
-export type CsharpCall = { kind: "method"; target: string } | { kind: "local" } | { kind: "delegate" } | null;
+/** Why a call keeps the name lookup: each names the condition of `csharpMethod` that failed. */
+export type Unresolved = "partial" | "base" | "member" | "overload" | "object" | "undeclared";
+export type CsharpCall = { kind: "method"; target: string } | { kind: "local" } | { kind: "delegate" } | { kind: "lookup"; reason: Unresolved };
+
+const objectMethod = (name: string, signature = ""): Member => {
+  const count = signature ? signature.split(",").length : 0;
+  return { name, signature, required: count, maximum: count, inheritable: true };
+};
+// Every chain ends at `object`, whose methods are known without the index.
+const objectMethods = [
+  objectMethod("Equals", "object"), objectMethod("Equals", "object,object"), objectMethod("ReferenceEquals", "object,object"),
+  objectMethod("GetHashCode"), objectMethod("GetType"), objectMethod("ToString"), objectMethod("MemberwiseClone"), objectMethod("Finalize"),
+];
 
 /**
- * What an unqualified call settles on positive evidence alone: the method found on the caller's class
- * chain, or no method because a local function or a delegate-typed member of that name is what is invoked.
- * null leaves the call to the name lookup, and is the answer to everything else, including a name
- * the chain does not declare: a part, base or import the index does not hold may declare it.
- * Arguments are counted, not typed: a method is chosen only when one alone on the whole chain accepts that many,
- * counting an override or `new` method with the signature of a base method as that method. Ambiguous calls stay unresolved.
+ * The one rule for an unqualified call in an instance method. It names a method only when all of these hold, and
+ * otherwise leaves the call to the name lookup ({ kind: "lookup" } with the condition that failed):
+ * 1. partial: no class from the caller's up to the root is partial, since a part may be generated or unindexed.
+ * 2. base: every base is one indexed class keyed by its simple name in the deriving class's namespace, and the
+ *    root's base is `object` (no base list, or one that starts with an interface the repository declares).
+ *    An external class, a base in a parent namespace or through a `using`, an alias, a qualified name,
+ *    a key 2 classes declare and a cycle all fail.
+ * 3. member: the nearest member of the name is a method, or a delegate-typed field, property or event, which is
+ *    what the call invokes ({ kind: "delegate" }); any other member of the name hides what C# reads past.
+ * 4. overload: of the accessible methods of the name on the chain and on `object` that take the argument count,
+ *    exactly one exists, or each nearer one is marked `override` or `new` and repeats the farthest one's
+ *    signature in predefined types only. Generic classes and methods pass only through the first case.
+ * 5. object: the method chosen is the repository's, not one of `object`'s.
+ * A local function in a block that encloses the call is what it invokes ({ kind: "local" }).
  */
 export function csharpMethod(index: CsharpIndex, call: RawEdge): CsharpCall {
   if (call.recvType === undefined) return { kind: "local" };
-  const self = index.byId.get(call.recvType)!;
-  const name = identifier(call.name!);
-  // The caller's own declaration is its class, even when another project repeats the key.
-  let parts = self.partial ? oneClass(index, self.key) : [self];
-  const visited = new Set<string>();
-  let chosen: Member | undefined;
-  for (let own = true; parts && !visited.has(parts[0].key); own = false) {
-    visited.add(parts[0].key);
+  const lookup = (reason: Unresolved): CsharpCall => ({ kind: "lookup", reason });
+  const name = identifier(call.name!), count = call.argCount!;
+  const takes = (m: Member) => count >= m.required! && (m.maximum === undefined || count <= m.maximum);
+  const found: Member[] = [];
+  const keys = new Set<string>();
+  for (let level = index.byId.get(call.recvType)!, own = true; ; own = false) {
+    if (level.partial) return lookup("partial");
+    keys.add(level.key);
     // C# passes over inaccessible members and inapplicable methods before preferring the most derived class.
-    const found = parts.flatMap(p => p.byName.get(name) ?? []).filter(m => own || m.inheritable);
-    const values = found.filter(m => !m.id);
-    // Only a delegate-typed field, property or event is invoked by the call; another type hides nothing.
-    // A method found nearer hides them.
-    if (values.length && !chosen) return values.every(m => m.type === "event" || index.delegates.has(m.type!)) ? { kind: "delegate" } : null;
-    const count = call.argCount!;
-    const matches = found.filter(m => count >= m.required! && (m.maximum === undefined || count <= m.maximum));
-    const bodies = matches.every(m => m.partial) ? matches.filter(m => m.body) : matches;
-    // Overloads that take the count need argument types to choose, here or on a base: C# takes the nearest
-    // one that the types fit, which may be a base's. The name lookup decides instead.
-    if (chosen ? matches.some(m => m.signature !== chosen!.signature) : bodies.length > 1) return null;
-    chosen ??= bodies[0];
-    // Usually one part names the base; parts naming different ones are not read.
-    const bases = new Set(parts.map(p => p.base));
-    bases.delete(undefined);
-    const [base] = bases;
-    parts = bases.size === 1 && base ? oneClass(index, base) : undefined;
-    // A base name 2 classes declare could be either, so neither's methods are known.
-    if (!parts && base && index.byKey.has(base)) return null;
+    const members = (level.byName.get(name) ?? []).filter(m => own || m.inheritable);
+    // Fields, properties, events and nested types; a method found nearer hides them.
+    const values = members.filter(m => m.required === undefined);
+    if (values.length && !found.length) return values.every(m => m.type === "event" || index.delegates.has(m.type!)) ? { kind: "delegate" } : lookup("member");
+    found.push(...members.filter(m => m.required !== undefined && takes(m)));
+    const base = level.base;
+    if (base === undefined || (base && index.interfaces.has(base) && !index.byKey.has(base))) break;
+    const next = base ? index.byKey.get(base) : undefined;
+    if (next?.length !== 1 || index.interfaces.has(base!) || keys.has(base!)) return lookup("base");
+    level = next[0];
   }
-  return chosen ? { kind: "method", target: chosen.id! } : null;
+  found.push(...objectMethods.filter(m => m.name === name && takes(m)));
+  const [chosen] = found;
+  if (!chosen) return lookup("undeclared");
+  const one = found.length === 1 || found.every((m, i) => m.signature !== undefined && m.signature === chosen.signature && (m.hides || i === found.length - 1));
+  if (!one) return lookup("overload");
+  return chosen.id ? { kind: "method", target: chosen.id } : lookup("object");
 }

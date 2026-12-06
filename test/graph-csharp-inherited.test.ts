@@ -30,8 +30,8 @@ function resolveAll(sources: Record<string, string>) {
       continue;
     }
     const calls = answers.filter(a => a.source === e.source && a.name === names.get(e.target)).map(a => a.call);
-    assert.ok(calls.length && calls.every(c => c && (c.kind !== "method" || kept.has(`${e.source} calls ${c.target}`))), `dropped ${key(e)}`);
-    for (const kind of new Set(calls.map(c => c!.kind))) seen[kind]++;
+    assert.ok(calls.length && calls.every(c => c.kind !== "lookup" && (c.kind !== "method" || kept.has(`${e.source} calls ${c.target}`))), `dropped ${key(e)}`);
+    for (const kind of new Set(calls.map(c => c.kind as Exclude<typeof c.kind, "lookup">))) seen[kind]++;
   }
   const was = new Set(before.map(key));
   for (const e of edges.filter(e => e.relation === "calls" && !was.has(key(e)))) {
@@ -177,11 +177,11 @@ test("C# calls reach their declared class hierarchy across files", async () => {
   assert.deepEqual(targets("WithMany"), ["Base.cs#Many"]);
   assert.deepEqual(targets("VariadicCaller"), ["Base.cs#Describe"]);
   assert.deepEqual(targets("Store"), ["Base.cs#Assign"]);
-  assert.deepEqual(targets("Partial"), ["Partial.cs#Describe"]);
   assert.deepEqual(targets("FromGeneric"), [only("Derived.cs", "Describe")]);
-  // A partial class is every part in its folder; a duplicated class key is only its own declaration.
+  // A partial class may have a part the index does not hold, so its calls keep the name lookup:
+  // `Second` is the one method of its name, `Describe` is not. A duplicated class key is only its own declaration.
   assert.deepEqual(targets("Split/One.cs#First"), ["Split/Two.cs#Second"]);
-  assert.deepEqual(targets("Split/Two.cs#Third"), ["Base.cs#Describe"]);
+  assert.deepEqual(targets("Split/Two.cs#Third"), []);
   assert.deepEqual(targets("Spread/Near.cs#Near"), ["Spread/Near.cs#Close"]);
   assert.deepEqual(targets("Spread/Near.cs#Far"), []);
   assert.deepEqual(targets("Duplicate.cs#Self"), ["Duplicate.cs#Describe"]);
@@ -199,9 +199,9 @@ test("C# calls reach their declared class hierarchy across files", async () => {
   // Positive controls: these classes parse and walk (`Label` is ambiguous by name alone).
   assert.deepEqual(targets("Primary.cs#PrimaryControl"), ["Base.cs#Label"]);
   assert.deepEqual(targets("Explicit.cs#ExplicitControl"), ["Base.cs#Label"]);
-  // A base with no matching arity, a key 2 projects declare, or a name the chain does not declare settles
+  // A base with no matching arity, a key 2 projects declare, a partial base, or a name the chain does not declare settles
   // nothing: the name lookup decides, and here it takes this file's one `Describe` method.
-  for (const name of ["WrongArity", "Ambiguous", "Unknown"]) {
+  for (const name of ["WrongArity", "Ambiguous", "Unknown", "Partial"]) {
     assert.deepEqual(targets(name), [only("Derived.cs", "Describe")], name);
   }
   // A call with an explicit receiver keeps the name lookup; the inheritance walk would drop it.
@@ -284,11 +284,11 @@ Web/Aliased.cs: using Json = System.Text.Json.JsonSerializer; namespace App.Web;
 own overload with another argument count (read chain) | Web/Special.cs#Run -> Web/Logger.cs#Write
 Web/Special.cs: namespace App.Web; class Special : Logger { void Write(string m, int level) {} void Run() { Write("x"); } }
 
-partial part under #if (read chain) | A/One.cs#Run -> A/Two.cs#Helper
+partial part under #if | A/One.cs#Run -> A/Two.cs#Helper
 A/One.cs: namespace App.Web; partial class P { void Run() { Helper(); } }
 A/Two.cs: namespace App.Web;\n#if WINDOWS\npartial class P { void Helper() {} }\n#endif
 
-namespace block under #if (read chain) | A/One.cs#Run -> A/Two.cs#Helper
+namespace block under #if | A/One.cs#Run -> A/Two.cs#Helper
 A/One.cs: namespace App.Web; partial class P { void Run() { Helper(); } }
 A/Two.cs: #if WINDOWS\nnamespace App.Web { partial class P { void Helper() {} } }\n#endif
 
@@ -296,17 +296,17 @@ partial part in a file with a parse error | A/One.cs#Run -> A/Two.cs#Helper
 A/One.cs: namespace App.Web; partial class P { void Run() { Helper(); } }
 A/Two.cs: namespace App.Web; partial class P { void Helper() {} } class Torn { void T( }
 
-partial base with a part under #if (read chain) | Web/D.cs#Run -> Web/PB2.cs#Helper
+partial base with a part under #if | Web/D.cs#Run -> Web/PB2.cs#Helper
 Web/D.cs: namespace App.Web; class D : PB { void Run() { Helper(); } }
 Web/PB1.cs: namespace App.Web; partial class PB { }
 Web/PB2.cs: namespace App.Web;\n#if WINDOWS\npartial class PB { protected void Helper() {} }\n#endif
 
-nearer new method in a part under #if (read chain) | A/One.cs#Run -> A/Two.cs#Describe
+nearer new method in a part under #if | A/One.cs#Run -> none
 Web/B.cs: namespace App.Web; class B { protected void Describe() {} }
 A/One.cs: namespace App.Web; partial class P : B { void Run() { Describe(); } }
 A/Two.cs: namespace App.Web;\n#if WINDOWS\npartial class P { new void Describe() {} }\n#endif
 
-partial method declared in one part and implemented in another (read chain) | A/One.cs#Run -> A/Two.cs#Hook
+partial method declared in one part and implemented in another | A/One.cs#Run -> A/One.cs#Hook
 A/One.cs: namespace App.Web; partial class P { partial void Hook(); void Run() { Hook(); } }
 A/Two.cs: namespace App.Web; partial class P { partial void Hook() { } }
 
@@ -337,7 +337,7 @@ Web/D.cs: namespace App.Web; class D : PB { void Run() { Helper(); } }
 Web/PB1.cs: namespace App.Web; partial class PB { }
 Web/PB2.cs: #if WINDOWS\nnamespace App.Web;\npartial class PB { protected void Helper() {} }\n#endif
 
-nearer new method in a part whose file-scoped namespace is under #if | A/One.cs#Run -> A/Two.cs#Describe
+nearer new method in a part whose file-scoped namespace is under #if | A/One.cs#Run -> none
 Web/B.cs: namespace App.Web; class B { protected void Describe() {} }
 A/One.cs: namespace App.Web; partial class P : B { void Run() { Describe(); } }
 A/Two.cs: #if WINDOWS\nnamespace App.Web;\npartial class P { new void Describe() {} }\n#endif
